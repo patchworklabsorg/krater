@@ -4,6 +4,7 @@ its time and memory stay small whatever it's given. The CLI's copy is run on all
 from __future__ import annotations
 
 import base64
+import functools
 import importlib.util
 import inspect
 import json
@@ -110,10 +111,16 @@ KEYS = {
 }
 
 
+@functools.cache
+def _one(kind: str) -> str:
+    """The same key for each shape: a new RSA key takes a while."""
+    return KEYS[kind]()
+
+
 @pytest.mark.parametrize("shape", _shapes(""))
 @pytest.mark.parametrize("kind", KEYS)
 def test_a_key_is_found_in_every_shape(kind, shape) -> None:
-    assert _found(_shapes(KEYS[kind]())[shape])
+    assert _found(_shapes(_one(kind))[shape])
 
 
 def test_a_key_after_a_header_that_is_only_named_is_found() -> None:
@@ -216,6 +223,7 @@ UNITS = (
 
 
 @pytest.mark.parametrize("unit", UNITS, ids=[repr(u[:40]) + f"x{len(u)}" for u in UNITS])
+@pytest.mark.timed
 def test_time_and_memory_dont_depend_on_what_repeats(unit) -> None:
     for start in STARTS:
         text = start + unit * (1_000_000 // len(unit))
@@ -232,6 +240,7 @@ def test_time_and_memory_dont_depend_on_what_repeats(unit) -> None:
 @pytest.mark.parametrize(
     "unit", ["\n", " ", "Comment: a\n", f"{HEADER}\n", FILLED, "A"], ids=["n", "s", "c", "h", "f", "A"]
 )
+@pytest.mark.timed
 def test_ten_megabytes(unit) -> None:
     text = f"{HEADER}\n" + unit * (10_000_000 // len(unit))
     started = time.process_time()

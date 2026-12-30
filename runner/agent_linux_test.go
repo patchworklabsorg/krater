@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -17,6 +18,20 @@ import (
 type testMachine struct {
 	*linuxHost
 	krater string
+	dead   *atomic.Bool // its agent does nothing more about its jobs, although the test's program goes on
+}
+
+type mortalProcess struct {
+	jobProcess
+	dead *atomic.Bool
+}
+
+func (p mortalProcess) Wait() int {
+	code := p.jobProcess.Wait()
+	if p.dead.Load() {
+		select {}
+	}
+	return code
 }
 
 func (h testMachine) GPUs() ([]GPU, string, error) {
@@ -37,7 +52,11 @@ func (h testMachine) Start(id, folder, runner string, spec JobSpec) (jobProcess,
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return nil, err
 	}
-	return h.linuxHost.Start(id, folder, runner, spec)
+	p, err := h.linuxHost.Start(id, folder, runner, spec)
+	if err != nil {
+		return nil, err
+	}
+	return mortalProcess{p, h.dead}, nil
 }
 
 // realAgent is an agent with this machine's cgroups, sandbox and relay, whose runner is this program.
@@ -96,7 +115,7 @@ func (r *realAgent) again(t *testing.T, c *AgentConfig, state string) *Agent {
 	if err != nil {
 		t.Fatal(err)
 	}
-	host := testMachine{&linuxHost{config: c, state: state, exe: exe, service: testService}, r.f.server.URL}
+	host := testMachine{&linuxHost{config: c, state: state, exe: exe, service: testService}, r.f.server.URL, &atomic.Bool{}}
 	a := &Agent{Config: c, Token: siteToken, State: state, HTTP: r.k.Client(), Host: host}
 	if err := a.Setup(); err != nil {
 		t.Fatal(err)
@@ -168,6 +187,7 @@ func TestSandboxTheAgentRunsJobs(t *testing.T) {
 	f := newFakeKrater(t)
 	f.command = "echo $CUDA_VISIBLE_DEVICES; exit 0"
 	r := newRealAgent(t, f, nil)
+	r.shells.passed = true // that test has its own; this Krater gives jobs while it runs, which the real one doesn't
 	stop := r.start(t)
 	within(t, 2*time.Minute, "the machine is available", func() bool { return len(r.k.seen()) > 0 && r.k.last().Available })
 
@@ -279,6 +299,7 @@ func TestSandboxAnAgentThatStartsAgainEndsWhatRuns(t *testing.T) {
 		t.Fatalf("processes %v, %v", pids, err)
 	}
 
+	r.Host.(testMachine).dead.Store(true)
 	next := r.again(t, r.Config, r.State)
 	if _, err := os.Lstat(string(job)); err == nil {
 		t.Error("the old job still has a cgroup")
@@ -299,7 +320,7 @@ func TestSandboxTheAgentEndsOneOldJobOnly(t *testing.T) {
 	const old, fresh = "66666666-6666-4666-8666-666666666666", "77777777-7777-4777-8777-777777777777"
 	var running []*hostProcess
 	for _, id := range []string{old, fresh} {
-		p, err := host.start(jobCgroupPrefix+id, t.TempDir(), r.spec([]GPUDevice{r.machines[0].GPUs[0].GPUDevice}, 1<<30), exec.Command("sleep", "1000"))
+		p, err := host.start(jobCgroupPrefix+id, t.TempDir(), r.spec([]GPUDevice{r.machines[0].GPUs[0].GPUDevice}, 1<<30, nil), exec.Command("sleep", "1000"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -322,6 +343,19 @@ func TestSandboxTheAgentEndsOneOldJobOnly(t *testing.T) {
 	}
 }
 
+// Two that end a job at once: the second one's cgroup goes away while it waits for the processes to end.
+func TestACgroupThatGoesAwayMeanwhileHasEnded(t *testing.T) {
+	c := cgroup(t.TempDir()).child("job")
+	must(t, os.Mkdir(string(c), 0o755))
+	must(t, c.write("cgroup.events", "populated 1\n"))
+	must(t, os.Chmod(filepath.Join(string(c), "cgroup.events"), 0o644))
+	time.AfterFunc(50*time.Millisecond, func() { _ = os.RemoveAll(string(c)) })
+	began := time.Now()
+	if err := c.kill(3 * time.Second); err != nil || time.Since(began) > 2*time.Second {
+		t.Errorf("%v after %s", err, time.Since(began))
+	}
+}
+
 // The real escape test decides: here the echo's address is one that a job must not reach, the relay doesn't know this
 // machine, or the network rules can't be made.
 func TestSandboxAMachineThatFailsTheEscapeTestTakesNoJobs(t *testing.T) {
@@ -341,10 +375,11 @@ func TestSandboxAMachineThatFailsTheEscapeTestTakesNoJobs(t *testing.T) {
 			if err := os.Mkdir(folder, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			if got := r.Host.Prove(context.Background(), folder, r.spec([]GPUDevice{r.machines[0].GPUs[0].GPUDevice}, 1<<30)); got != c.want {
+			if got := r.Host.Prove(context.Background(), folder, r.spec([]GPUDevice{r.machines[0].GPUs[0].GPUDevice}, 1<<30, nil), false); got != c.want {
 				t.Fatalf("the escape test ended with %d, not %d", got, c.want)
 			}
 			_ = os.RemoveAll(folder)
+			r.shells = shellProof{}
 			r.start(t)
 			within(t, 2*time.Minute, "the test ran", func() bool {
 				r.mu.Lock()
@@ -353,6 +388,13 @@ func TestSandboxAMachineThatFailsTheEscapeTestTakesNoJobs(t *testing.T) {
 			})
 			if report, _ := r.request(r.machines[0]); report.Available != (c.want == 0) {
 				t.Errorf("available: %v", report.Available)
+			}
+			if c.want == 0 {
+				within(t, 2*time.Minute, "the test with a shell ran, and it holds too", func() bool {
+					r.pollAll()
+					report, _ := r.request(r.machines[0])
+					return report.ShellProven
+				})
 			}
 			if _, err := os.Lstat(string(testService.child(proveCgroup))); err == nil {
 				t.Error("the escape test left its cgroup")
@@ -397,7 +439,7 @@ func TestAnAccountThatCanBecomeRootStartsNoJob(t *testing.T) {
 	if _, err := h.start("job-x", t.TempDir(), JobSpec{}, exec.Command("/bin/touch", marker)); !errors.Is(err, errAccount) {
 		t.Errorf("a job: %v", err)
 	}
-	if code := h.Prove(context.Background(), t.TempDir(), JobSpec{}); code != ExitUnsafe {
+	if code := h.Prove(context.Background(), t.TempDir(), JobSpec{}, false); code != ExitUnsafe {
 		t.Errorf("an escape test: %d", code)
 	}
 	if _, err := os.Lstat(marker); err == nil {
@@ -465,5 +507,29 @@ func TestOnlyAPersonAtTheMachineCounts(t *testing.T) {
 	}
 	if seated(filepath.Join(t.TempDir(), "none")) {
 		t.Error("a machine without logind is in use")
+	}
+}
+
+func TestTheDiskWatchKeepsItsLastCountForTheMetrics(t *testing.T) {
+	folder := t.TempDir()
+	for _, dir := range []string{"data", "work"} {
+		must(t, os.Mkdir(filepath.Join(folder, dir), 0o700))
+	}
+	must(t, os.WriteFile(filepath.Join(folder, "cgroup.procs"), nil, 0o600)) // the folder stands in for the job's cgroup
+	w := &diskWatch{limits: Limits{DiskBytes: 1 << 30}, folder: folder, box: cgroup(folder)}
+	if _, _, ok := w.use(); ok {
+		t.Error("a count before the first one")
+	}
+	must(t, os.WriteFile(filepath.Join(folder, "data", "file"), make([]byte, 1<<20), 0o600))
+	if why := w.ownFault(); why != "" {
+		t.Fatal(why)
+	}
+	used, total, ok := w.use()
+	if !ok || used < 1<<20 || used > 2<<20 || total != 1<<30 {
+		t.Errorf("use: %d of %d, %v", used, total, ok)
+	}
+	must(t, os.WriteFile(filepath.Join(folder, "work", "more"), make([]byte, 1<<20), 0o600))
+	if again, _, _ := w.use(); again != used {
+		t.Errorf("it counted again: %d", again)
 	}
 }

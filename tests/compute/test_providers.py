@@ -9,7 +9,6 @@ from datetime import timedelta
 import pytest
 
 from krater import providers
-from krater.compute import runner_api
 from krater.config import Settings, get_settings
 from krater.models import ComputeEscalation, ComputeJobKind, ComputeJobState, ComputeOutbid
 from krater.services.errors import ValidationFailed
@@ -20,7 +19,7 @@ from krater.vast.errors import (
     VastSearchQuotaError,
     VastUnavailableError,
 )
-from tests.compute.test_scheduler import NOW, _instance, _pass, _runner_starts, _submit, _token
+from tests.compute.test_scheduler import NOW, _instance, _pass, _submit
 
 
 @pytest.fixture
@@ -102,11 +101,6 @@ def test_on_demand_only_and_interruptible_only_providers(db_session, member, pro
     _submit(db_session, member, project, interruptible=False)  # on demand is fine
 
 
-def test_a_provider_that_can_do_it_all_refuses_nothing(db_session, member, project, without) -> None:  # noqa: F811
-    without()
-    _submit(db_session, member, project, kind=ComputeJobKind.BOX, command=None)
-
-
 def test_rentals_record_their_provider(db_session, member, project, client) -> None:  # noqa: F811
     job = _submit(db_session, member, project)
     _pass(db_session, client)
@@ -126,34 +120,6 @@ def test_a_pass_leaves_another_providers_machines_alone(db_session, member, proj
     db_session.refresh(job)
     assert job.state is ComputeJobState.STARTING  # not watched by Vast's pass
     assert row.provider_instance_id in fake.instances  # nor swept: its label is live
-
-
-def test_the_runner_keeps_its_switch_off_where_the_provider_cant_stop_it(
-    db_session, member, project, client, fake, without
-) -> None:  # noqa: E501, F811
-    job = _submit(db_session, member, project)
-    _pass(db_session, client)
-    row = _instance(db_session, job)
-    without(self_stop=True)
-
-    info = runner_api.start(
-        db_session, runner_api.authenticate(db_session, _token(fake, row)), now=NOW, settings=get_settings()
-    )
-
-    assert info.self_stop_after_seconds == -1
-
-
-def test_the_runner_gets_the_policys_switch_where_the_provider_can(db_session, member, project, client, fake) -> None:  # noqa: F811
-    job = _submit(db_session, member, project)
-    _pass(db_session, client)
-    _runner_starts(db_session, fake, _instance(db_session, job), NOW)
-    info = runner_api.start(
-        db_session,
-        runner_api.authenticate(db_session, _token(fake, _instance(db_session, job))),
-        now=NOW,
-        settings=Settings(compute_mode="vast"),
-    )
-    assert info.self_stop_after_seconds == 180 * 60
 
 
 def test_a_self_stopping_provider_must_name_how() -> None:

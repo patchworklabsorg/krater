@@ -13,8 +13,10 @@ from __future__ import annotations
 import math
 import re
 import uuid
-from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -23,6 +25,8 @@ from krater import providers
 from krater.compute import image_copy, image_import, image_scan, sif, sif_upload
 from krater.config import get_settings
 from krater.models import (
+    ComputeCluster,
+    ComputeClusterState,
     ComputeEscalation,
     ComputeEvent,
     ComputeInstance,
@@ -37,9 +41,9 @@ from krater.models import (
     Project,
     SifUpload,
 )
-from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES
+from krater.models.compute_job import ACTIVE_JOB_STATES, FINISHED_JOB_STATES, one_row_each
 from krater.providers import gpus
-from krater.registry import ImageUnavailable, Registry, RegistryError, WrongPlatform, parse_reference
+from krater.registry import DOCKER_HUB, ImageUnavailable, Registry, RegistryError, WrongPlatform, parse_reference
 from krater.services import (
     audit,
     budget,
@@ -50,9 +54,11 @@ from krater.services import (
     definition_files,
     funding_holds,
     image_checks,
+    job_models,
     private_keys,
     provider_settings,
     smoke,
+    sweeps,
     teams,
     workspaces,
 )
@@ -63,7 +69,6 @@ from krater.storage import ObjectStore
 from krater.weave import WeaveClient
 
 MICROUSD_PER_CENT = 10_000
-BYTES_PER_GB = 1_000_000_000
 #: How a stop the member asked for is described; a stop Krater decided on (idle, a silent runner) gets a Slack notice.
 MEMBER_STOP_PREFIX = "stopped by "
 #: `actor=None` audit events about a member's box, posted to the project channel by `krater.services.slack_notify`.
@@ -82,12 +87,17 @@ AUDIT_JOB_IDLE = "compute_job_idle"
 AUDIT_CHECKPOINT_OVERDUE = "compute_checkpoint_overdue"
 #: How a member's own cancel reads (`cancel_job`): no channel notice for it, they know.
 MEMBER_CANCEL_REASON = "Cancelled by a team member."
-#: Machines that hold a place under a project's "machines at once" limit (`max_machines`): all but a stopped box.
+#: Machines that hold a place under a project's "machines at once" limit (`max_machines`): all but a stopped box
+#: that nobody asked to resume (`machines_in_use`).
 LIMITED_STATES = (
     ComputeInstanceState.CREATING,
     ComputeInstanceState.PROVISIONING,
     ComputeInstanceState.RUNNING,
     ComputeInstanceState.PAUSED,
+)
+IN_USE = sa.or_(
+    ComputeInstance.state.in_(LIMITED_STATES),
+    sa.and_(ComputeInstance.state == ComputeInstanceState.STOPPED, ComputeInstance.start_requested_at.is_not(None)),
 )
 _IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._\-/:@]*$")
 #: What the job form starts with: public, with a shell and Python, and PyTorch with CUDA for a GPU. A box that needs
@@ -95,7 +105,11 @@ _IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._\-/:@]*$")
 #: cheapest offers) has no kernels in older PyTorch builds ("no kernel image is available"); this one ran on an RTX
 #: 5060 Ti in the 2026-11-19 staging test.
 DEFAULT_IMAGE = "pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime"
-_EXAMPLE_IMAGES = f"such as {DEFAULT_IMAGE} or ubuntu:24.04"
+_EXAMPLE_IMAGES = f"such as {DEFAULT_IMAGE} or python:3.12-slim"
+#: Docker Hub's images with none of curl, wget and Python in any tag: a job's machine can't fetch Krater's runner there
+#: (`krater.compute.launch`), so the job never starts, and costs money until Krater gives up. A box is set up by
+#: the provider, which installs what it needs.
+_BARE_IMAGES = frozenset({"library/ubuntu", "library/debian"})
 #: A web address someone pasted for an image: Docker Hub's and GitHub's pages, or any URL.
 _LINK_RE = re.compile(r"^(?:[a-z]+://|(?:www\.)?(?:hub\.docker\.com|github\.com)/)", re.IGNORECASE)
 
@@ -136,6 +150,18 @@ def image_error(image: str) -> str | None:
     except RegistryError:
         return f"{image} isn't an image name Docker can read. Enter one {_EXAMPLE_IMAGES}."
     return None
+
+
+def bare_image_error(image: str) -> str | None:
+    """Says so when a job can't start on `image`, whose name `image_error` found fine."""
+    named = parse_reference(image)
+    if named.registry != DOCKER_HUB or named.repository not in _BARE_IMAGES:
+        return None
+    return (
+        f"A job can't start on plain {named.repository.removeprefix('library/')}: it has none of curl, wget and "
+        "Python, and Krater needs one of them. Use python:3.12-slim, or build an image of your own on it. (A box can "
+        "use it.)"
+    )
 
 
 def check_image(
@@ -234,6 +260,18 @@ class JobSpec:
     data_out_gb: int | None = None
     # Names (or folders ending in /) from the project's inputs to copy onto the machine (`compute_inputs`).
     inputs: tuple[str, ...] = ()
+    # Start from the stored checkpoints of this finished job of the project: its id, or the first characters of it.
+    checkpoints_from: str | None = None
+    # Set by `prepare`, not by the member (`compute_inputs.start_from`).
+    checkpoint_sources: tuple[str, ...] = ()
+    checkpoint_bytes: int = 0
+    # The model whose weights the machines get before the command (`krater.services.job_models`): `owner/name` on
+    # Hugging Face, or a folder of the inputs. `split_model`: each machine of a cluster gets only its own layers.
+    model: str | None = None
+    split_model: bool = False
+    # Set by `job_models.choose`, not by the member: the model's row, and the most that one machine stores of it.
+    model_id: uuid.UUID | None = None
+    model_bytes: int = 0
     # A smoke test of this many minutes (`krater.services.smoke`); None for the full run.
     smoke_minutes: int | None = None
     # Upload changed checkpoint files every this many minutes; None for the default. More often loses less work when
@@ -257,11 +295,21 @@ class JobSpec:
     definition_id: uuid.UUID | None = None
     # Run a SIF that the project's team uploaded (`krater.compute.sif_upload`), in the same way.
     sif_id: uuid.UUID | None = None
+    # A cluster job (docs/compute/clusters.md): it runs on this many machines together, each of them whole.
+    machines: int = 1
+    # The commands of the machines, by number from 1, that run another one than `command`.
+    machine_commands: Mapping[int, str] = field(default_factory=dict)
+
+    @property
+    def needs_store(self) -> bool:
+        """Whether checking it takes a look at the project's stored files."""
+        return bool(self.inputs or self.model or self.checkpoints_from)
 
 
 @dataclass(frozen=True)
 class TransferEstimate:
-    """The most a job's estimated data transfer can cost: its GB in and out at the transfer price cap."""
+    """The most a job's estimated data transfer can cost: its GB in and out at the transfer price cap. For several
+    `jobs` queued together, all of theirs."""
 
     in_gb: int
     out_gb: int
@@ -270,6 +318,7 @@ class TransferEstimate:
     budget_cents: int
     remaining_cents: int
     warn_percent: int
+    jobs: int = 1
 
     @property
     def percent_of_budget(self) -> int:
@@ -287,6 +336,12 @@ class TransferEstimate:
             f"This job's data transfer could cost up to ${self.cost_cents / 100:,.2f}: {self.in_gb:,} GB into the "
             f"machine and {self.out_gb:,} GB out, at up to ${per_tb:,.2f} per TB each way (the most Krater pays). "
         )
+        if self.jobs > 1:
+            text = (
+                f"The data transfer of these {self.jobs} jobs could cost up to ${self.cost_cents / 100:,.2f} in all: "
+                f"{self.in_gb:,} GB into the machines and {self.out_gb:,} GB out, at up to ${per_tb:,.2f} per TB each "
+                "way (the most Krater pays). "
+            )
         if self.cost_cents > max(self.remaining_cents, 0):
             text += f"That's more than the ${max(self.remaining_cents, 0) / 100:,.2f} left in the project's budget. "
         else:
@@ -298,15 +353,15 @@ class TransferEstimate:
 
 
 def transfer_estimate(
-    session: Session, project: Project, spec: JobSpec, *, inputs_bytes: int = 0
+    session: Session, project: Project, spec: JobSpec, *, inputs_bytes: int = 0, jobs: int = 1
 ) -> TransferEstimate | None:
-    """What `spec`'s estimated data transfer (with its inputs, `inputs_bytes`) could cost at most, or `None` without
-    an estimate."""
+    """What `spec`'s estimated data transfer (with its inputs, `inputs_bytes`) could cost at most, for `jobs` like it,
+    or `None` without an estimate."""
     if spec.data_in_gb is None and spec.data_out_gb is None and not inputs_bytes:
         return None
     policy = compute_settings.effective_policy(session, project)
-    in_gb = (spec.data_in_gb or 0) + math.ceil(inputs_bytes / BYTES_PER_GB)
-    out_gb = spec.data_out_gb or 0
+    in_gb = jobs * ((spec.data_in_gb or 0) + math.ceil(inputs_bytes / image_checks.BYTES_PER_GB))
+    out_gb = jobs * (spec.data_out_gb or 0)
     cost_microusd = (in_gb + out_gb) * policy.transfer_cap_microusd_per_gb
     return TransferEstimate(
         in_gb=in_gb,
@@ -316,20 +371,66 @@ def transfer_estimate(
         budget_cents=budget.ceiling_cents(session, project),
         remaining_cents=budget.remaining_cents(session, project),
         warn_percent=policy.transfer_warn_percent,
+        jobs=jobs,
     )
 
 
 def inputs_size(store: ObjectStore | None, project: Project, spec: JobSpec) -> int:
-    """The total size of the inputs `spec` asks for; raises `ValidationFailed` for one that isn't stored."""
+    """The total size of the inputs, the model and another job's checkpoints that a machine gets for `spec`; raises
+    `ValidationFailed` for an input that isn't stored."""
+    given = spec.model_bytes + spec.checkpoint_bytes
     if not spec.inputs:
-        return 0
+        return given
     if store is None:
         raise ValidationFailed({"inputs": "Krater's storage isn't set up, so a job can't take inputs."})
-    return compute_inputs.resolve(store, project.id, spec.inputs)
+    return given + compute_inputs.resolve(store, project.id, spec.inputs)
 
 
-def _can_launch_for(actor: Actor, project: Project) -> bool:
+def can_launch_for(actor: Actor, project: Project) -> bool:
+    if project.admin_test and not actor.is_admin:
+        return False  # they were an admin when it was made (`krater.services.admin_tests`)
     return teams.on_team(project, actor.user.id)
+
+
+def _start_from(session: Session, project: Project, spec: JobSpec, store: ObjectStore | None) -> JobSpec:
+    if not (spec.checkpoints_from or "").strip():
+        return replace(spec, checkpoints_from=None, checkpoint_sources=(), checkpoint_bytes=0)
+    why = None
+    if spec.kind is ComputeJobKind.BOX:
+        why = "A box continues a workspace, not a job's checkpoints. Name them as an input instead."
+    elif spec.machines != 1:
+        why = "A job on several machines can't start from another job's checkpoints. Name them as an input instead."
+    elif store is None:
+        why = "Krater's storage isn't set up, so a job can't take another one's checkpoints."
+    if why is not None:
+        raise ValidationFailed({"checkpoints_from": why})
+    sources, size = compute_inputs.start_from(session, store, project, spec.checkpoints_from)
+    return replace(spec, checkpoints_from=sources[0], checkpoint_sources=sources, checkpoint_bytes=size)
+
+
+def prepare(
+    session: Session, weave_client: object, project: Project, spec: JobSpec, *, store: ObjectStore | None = None
+) -> JobSpec:
+    """`spec` with what its provider decides: the provider itself when `project` may use only one, and the price where
+    it is fixed (`provider_settings.machine_rate`). A member who gives no price there, or a max at or above it, pays the
+    fixed one. Finds the model it names too (`job_models.choose`), and the jobs whose files it takes, which need the
+    `store`."""
+    spec = replace(spec, inputs=compute_inputs.resolve_jobs(session, project, spec.inputs))
+    spec = _start_from(session, project, spec, store)
+    spec = job_models.choose(session, project, spec, store, now=datetime.now(UTC))
+    chosen = provider_settings.resolve(session, weave_client, project, spec.provider)
+    if chosen is None:
+        return spec
+    spec = replace(spec, provider=chosen.name)
+    rate = provider_settings.machine_rate(session, chosen.name)
+    if rate is None:
+        return spec
+    if 0 < spec.max_microusd < rate:
+        title = chosen.title_for(session, project)
+        raise ValidationFailed(
+            {"max": f"{title} costs ${rate / 1_000_000:.2f} an hour for each machine. Leave the price out."}
+        )
+    return replace(spec, target_microusd=rate, max_microusd=rate, on_outbid=ComputeOutbid.MOVE)
 
 
 def validate_spec(
@@ -343,12 +444,43 @@ def validate_spec(
     """Raise `ValidationFailed` for what `submit_job` would refuse in `spec` itself (for estimating before queueing),
     and, given a `registry`, for an image it refuses (`check_image`). A spec that names a SIF of the team needs the
     `project` and `session` it is for. Returns what the image's checks warn of."""
-    _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT)
+    _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT, session=session)
     own = _own_sif(session, project, spec)
     return _image_report(registry, spec, own, session=session, now=datetime.now(UTC))
 
 
-def _validate(spec: JobSpec, *, cap_microusd: int) -> None:
+#: A program's file in a command. The look-behind keeps a long run of letters from being tried from each of them.
+_PROGRAM = re.compile(r"(?<![\w.-])([\w.-]{1,200})\.(?:py|sh|ipynb|jl|R|js)\b")
+
+
+def default_name(session: Session, project_id: uuid.UUID, kind: ComputeJobKind, command: str | None) -> str:
+    """What the web form calls a job whose name was left blank: the program that its command runs, so `train` for
+    `python src/train.py --lr 3e-4`. Boxes are numbered, since a box's workspace takes its name and outlives it."""
+    if kind is ComputeJobKind.BOX:
+        boxes = sa.select(sa.func.count()).where(ComputeJob.project_id == project_id, ComputeJob.kind == kind)
+        return f"box-{(session.scalar(boxes) or 0) + 1}"
+    program = _PROGRAM.search(command or "")
+    return program[1] if program else "job"
+
+
+def count_live(session: Session, project_id: uuid.UUID) -> list[tuple[str, int]]:
+    """How many of the project's jobs and boxes run, wait, are paused or stopped: `[("running", 2), ("queued", 1)]`."""
+    states = [ComputeJobState.RUNNING, ComputeJobState.STARTING, ComputeJobState.QUEUED]
+    states += [ComputeJobState.PAUSED, ComputeJobState.STOPPED]
+    stmt = sa.select(ComputeJob.state, sa.func.count()).where(
+        ComputeJob.project_id == project_id, ComputeJob.state.in_(states), one_row_each()
+    )
+    found = {state: count for state, count in session.execute(stmt.group_by(ComputeJob.state))}
+    return [(state.value, found[state]) for state in states if state in found]
+
+
+def _runtime_error(minutes: int, longest: int) -> str | None:
+    if 1 <= minutes <= longest:
+        return None
+    return f"Choose a max runtime of 1 minute to {provider_settings.runtime_text(longest)}."
+
+
+def _validate(spec: JobSpec, *, cap_microusd: int, session: Session | None = None) -> None:
     errors: dict[str, str] = {}
     if not spec.name.strip() or len(spec.name) > 200:
         errors["name"] = "Give the job a name of up to 200 characters."
@@ -362,6 +494,8 @@ def _validate(spec: JobSpec, *, cap_microusd: int) -> None:
             errors["definition"] = "A definition file is for jobs, not boxes."
     elif (image_problem := image_error(spec.image)) is not None:
         errors["image"] = image_problem
+    elif spec.kind is ComputeJobKind.JOB and (bare := bare_image_error(spec.image)) is not None:
+        errors["image"] = bare
     if spec.kind is ComputeJobKind.JOB and (spec.workspace_id is not None or spec.workspace_name or spec.end_holder):
         errors["workspace"] = "Only a box has a workspace."
     if spec.workspace_name:
@@ -404,8 +538,9 @@ def _validate(spec: JobSpec, *, cap_microusd: int) -> None:
         errors["max"] = f"The project's hourly cap is ${cap_microusd / 1_000_000:.2f}/h."
     if not 1 <= spec.max_wait_minutes <= 7 * 24 * 60:
         errors["max_wait_minutes"] = "Choose a max wait of 1 minute to 7 days."
-    if not 1 <= spec.max_runtime_minutes <= 7 * 24 * 60:
-        errors["max_runtime_minutes"] = "Choose a max runtime of 1 minute to 7 days."
+    longest = provider_settings.max_runtime(session, spec.provider or "vast")
+    if (too_long := _runtime_error(spec.max_runtime_minutes, longest)) is not None:
+        errors["max_runtime_minutes"] = too_long
     for name, value, way in (("data_in_gb", spec.data_in_gb, "into"), ("data_out_gb", spec.data_out_gb, "out of")):
         if value is not None and not 0 <= value <= MAX_DATA_GB:
             errors[name] = f"Estimate 0 to {MAX_DATA_GB:,} GB of data {way} the machine, or leave it blank."
@@ -434,8 +569,38 @@ def _validate(spec: JobSpec, *, cap_microusd: int) -> None:
             f"Choose a spend cap of $0.01 to ${MAX_SPEND_CAP_CENTS // 100:,}, or leave it blank for none."
         )
     _check_provider(spec, errors)
+    _check_machines(session, spec, errors)
     if errors:
         raise ValidationFailed(errors)
+
+
+def _check_machines(session: Session | None, spec: JobSpec, errors: dict[str, str]) -> None:
+    """What only a cluster job has."""
+    if spec.machines == 1:
+        if spec.machine_commands:
+            errors["machine_commands"] = "A command for one machine is for a job on several machines."
+        return
+    provider = spec_provider(spec)
+    most = provider_settings.max_cluster_machines(session, provider.name) if provider is not None else None
+    title = provider.title if provider is not None else "Krater"
+    if most is None:
+        errors["machines"] = f"{title} runs each job on one machine."
+    elif not 2 <= spec.machines <= most:
+        errors["machines"] = f"Choose 1 to {most} machines."
+    elif spec.kind is ComputeJobKind.BOX:
+        errors["machines"] = "A box is one machine."
+    elif spec.num_gpus == 0:
+        errors["num_gpus"] = "The machines of a cluster job have GPUs."
+    wrong = [number for number in spec.machine_commands if not 1 <= number <= spec.machines]
+    if wrong:
+        errors["machine_commands"] = f"The machines are numbered from 1 to {spec.machines}: there is no {wrong[0]}."
+    for number, command in spec.machine_commands.items():
+        if not command.strip():
+            errors["machine_commands"] = f"Enter the command of machine {number}."
+        elif len(command) > 2000:
+            errors["machine_commands"] = "Each command can be up to 2,000 characters; put longer scripts in the image."
+        elif private_keys.errors({"command": command}, message=private_keys.FOUND_IN_JOB):
+            errors["machine_commands"] = private_keys.FOUND_IN_JOB
 
 
 def spec_provider(spec: JobSpec) -> providers.ProviderInfo | None:
@@ -485,7 +650,10 @@ def _check_provider(spec: JobSpec, errors: dict[str, str]) -> None:
         errors["on_max_wait"] = f"{title} sets its own prices: there is no bid to raise."
     if spec.num_gpus == 0 and not provider.cpu_only:
         errors["num_gpus"] = f"{title} has no CPU-only machines: choose a GPU."
-    if provider.gpu_names is not None:
+    if spec.num_gpus > 0 and provider.gpu_names == frozenset():
+        errors["num_gpus"] = f"{title} has no GPUs: choose a CPU-only job, or another provider."
+        errors.pop("gpu_names", None)  # naming one wouldn't help
+    elif provider.gpu_names is not None:
         missing = [name for name in spec.gpu_names if gpus.canonical(name) not in provider.gpu_names]
         if missing:
             errors["gpu_names"] = f"{title} has no {', '.join(missing)}."
@@ -510,38 +678,107 @@ def submit_job(
     hourly cap (`launch_rules.hourly_cap_cents`). Raises `ConfirmationRequired` when the job's estimated data
     transfer could cost a large share of the budget, unless `confirm_transfer_cost`. Given a `registry`, an image it
     refuses is a `ValidationFailed` (`check_image`); the shell submitter (`krater.compute.submit`) passes none."""
-    if not _can_launch_for(actor, project):
+    [job] = submit_jobs(
+        session,
+        actor,
+        project=project,
+        spec=spec,
+        sweep=sweeps.Sweep(),
+        cap_cents=cap_cents,
+        now=now,
+        weave_client=weave_client,
+        confirm_transfer_cost=confirm_transfer_cost,
+        store=store,
+        registry=registry,
+    )
+    return job
+
+
+def submit_jobs(
+    session: Session,
+    actor: Actor,
+    *,
+    project: Project,
+    spec: JobSpec,
+    sweep: sweeps.Sweep,
+    cap_cents: int,
+    now: datetime,
+    weave_client: WeaveClient,
+    confirm_transfer_cost: bool = False,
+    store: ObjectStore | None = None,
+    registry: Registry | None = None,
+) -> list[ComputeJob]:
+    """Queue each job of `sweep` over `spec`, all of them or none, by the rules of `submit_job`. The jobs differ only
+    in their names and commands, so the rest is checked once, and the data transfer is one question for all of them. A
+    smoke test queues only the first: one job that starts and runs shows that for all of them."""
+    if not can_launch_for(actor, project):
         raise NotAllowed("Only the project's team can run jobs on its budget.")
+    return queue_jobs(
+        session,
+        actor,
+        submitter_id=actor.user.id,
+        project=project,
+        spec=spec,
+        sweep=sweep,
+        cap_cents=cap_cents,
+        now=now,
+        weave_client=weave_client,
+        confirm_transfer_cost=confirm_transfer_cost,
+        store=store,
+        registry=registry,
+    )
+
+
+def queue_jobs(
+    session: Session,
+    actor: Actor,
+    *,
+    submitter_id: uuid.UUID,
+    project: Project,
+    spec: JobSpec,
+    sweep: sweeps.Sweep,
+    cap_cents: int,
+    now: datetime,
+    weave_client: WeaveClient,
+    confirm_transfer_cost: bool = False,
+    store: ObjectStore | None = None,
+    registry: Registry | None = None,
+) -> list[ComputeJob]:
+    """`submit_jobs` without its question whether `actor` may: the caller must have settled that (`submit_jobs`, and
+    `krater.services.job_copies` for an admin). Every other rule holds here, for everyone. The jobs belong to
+    `submitter_id`, whom the notices about them name."""
     if project.status not in LAUNCHABLE_STATUSES:
         raise InvalidState(f"A {project.status.value} project can't run jobs.")
     # The provider first: the project's allowed list and the provider's gates, then (in `_validate`) what it can do.
-    chosen = provider_settings.resolve(session, weave_client, project, spec.provider)
-    if chosen is not None:
-        spec = replace(spec, provider=chosen.name)
+    spec = prepare(session, weave_client, project, spec, store=store)
     own = _own_sif(session, project, spec)
     if own is not None:
         spec = replace(spec, image=own.definition.label if isinstance(own, DefinitionBuild) else own.label)
-    _validate(spec, cap_microusd=cap_cents * MICROUSD_PER_CENT)
+    runs = sweeps.expand(spec, sweep)
+    smoke_of_sweep = spec.smoke_minutes is not None and len(runs) > 1
+    for run in runs:
+        _validate(run, cap_microusd=cap_cents * MICROUSD_PER_CENT, session=session)
+    runs = runs[:1] if smoke_of_sweep else runs
     report = _image_report(registry, spec, own, session=session, now=now)
     # A CPU-only machine has no GPU driver: the image's CUDA version is nothing to filter hosts on.
     spec = replace(spec, min_cuda_major=None if spec.num_gpus == 0 else report.min_cuda_major)
     funding_holds.require_not_held(project)
     clearance.require_team_cleared(session, weave_client, project)
     inputs_bytes = inputs_size(store, project, spec)
-    estimate = transfer_estimate(session, project, spec, inputs_bytes=inputs_bytes)
+    # A fixed price has the data in it.
+    fixed = provider_settings.machine_rate(session, spec.provider or "vast") is not None
+    estimate = None if fixed else transfer_estimate(session, project, spec, inputs_bytes=inputs_bytes, jobs=len(runs))
     if estimate is not None and estimate.needs_confirmation and not confirm_transfer_cost:
         raise ConfirmationRequired(estimate.message())
     imported, copied = _own_image(session, project, spec, report, now=now)
-    if get_settings().compute_image_scans and (runs := own or imported or copied) is not None:
-        image_scan.try_again(session, runs)
-    job = ComputeJob(
+    if get_settings().compute_image_scans and (used := own or imported or copied) is not None:
+        image_scan.try_again(session, used)
+    shape = dict(
         project_id=project.id,
-        submitter_id=actor.user.id,
+        submitter_id=submitter_id,
         kind=spec.kind,
-        name=spec.name.strip(),
         provider=spec.provider or "vast",
         image=spec.image,
-        command=spec.command,
         gpu_names=list(spec.gpu_names),
         min_gpu_ram_gb=spec.min_gpu_ram_gb,
         num_gpus=spec.num_gpus,
@@ -559,6 +796,12 @@ def submit_job(
         data_out_gb=spec.data_out_gb,
         input_names=list(spec.inputs),
         inputs_bytes=inputs_bytes,
+        checkpoint_sources=list(spec.checkpoint_sources) or None,
+        checkpoint_source_bytes=spec.checkpoint_bytes if spec.checkpoint_sources else None,
+        model_name=spec.model,
+        model_id=spec.model_id,
+        model_split=spec.split_model,
+        model_share_bytes=spec.model_bytes if spec.model else None,
         smoke_minutes=spec.smoke_minutes,
         checkpoint_upload_minutes=spec.checkpoint_upload_minutes,
         max_spend_cents=spec.max_spend_cents,
@@ -572,6 +815,8 @@ def submit_job(
         # While compute is stopped, say so from the start, as the scheduler's next pass would.
         state_reason=f"Waiting: {halted}."
         if (halted := compute_halt.current(session)) is not None
+        else "Waiting for a free machine."
+        if fixed
         else "Waiting for an offer at or under its "
         + (
             "limit."
@@ -581,22 +826,72 @@ def submit_job(
         queued_at=now,
         wait_started_at=now,
     )
-    session.add(job)
+    payload = sweeps.keep(spec, sweep) if smoke_of_sweep else {}
+    jobs = []
+    for index, run in enumerate(runs):
+        shape["queued_at"] = now + timedelta(microseconds=index)  # in the sweep's order, for the queue and the lists
+        if run.machines > 1:
+            job = _add_cluster(session, dict(shape), run)
+        else:
+            job = ComputeJob(name=run.name.strip(), command=run.command, **shape)
+            session.add(job)
+        jobs.append(job)
     session.flush()
-    session.add(ComputeEvent(job_id=job.id, kind="queued", message="Queued.", payload={}, at=now))
-    for warning in report.warnings:
-        session.add(ComputeEvent(job_id=job.id, kind=IMAGE_WARNING, message=warning, payload={}, at=now))
-    # Not stored on the job: what the API's submit answers with (the events above keep them).
-    job.image_warnings = report.warnings
+    for job in jobs:
+        session.add(ComputeEvent(job_id=job.id, kind="queued", message="Queued.", payload=payload, at=now))
+        for warning in report.warnings:
+            session.add(ComputeEvent(job_id=job.id, kind=IMAGE_WARNING, message=warning, payload={}, at=now))
+        # Not stored on the job: what the API's submit answers with (the events above keep them).
+        job.image_warnings = report.warnings
     if spec.kind is ComputeJobKind.BOX:
+        [box] = jobs  # a sweep has none
         if spec.workspace_id is not None:
             workspaces.attach(
-                session, actor, job=job, workspace_id=spec.workspace_id, end_holder=spec.end_holder, now=now
+                session, actor, job=box, workspace_id=spec.workspace_id, end_holder=spec.end_holder, now=now
             )
         else:
-            workspaces.start_new(session, job, name=spec.workspace_name)
+            workspaces.start_new(session, box, name=spec.workspace_name)
     session.flush()
-    return job
+    return jobs
+
+
+def _add_cluster(session: Session, shape: dict, spec: JobSpec) -> ComputeJob:
+    """A cluster and the row of each of its machines. Returns machine 1's, whose page is the cluster's."""
+    cluster = ComputeCluster(
+        project_id=shape["project_id"],
+        submitter_id=shape["submitter_id"],
+        provider=shape["provider"],
+        name=spec.name.strip(),
+        machines=spec.machines,
+        # For all machines together; one of them alone has none.
+        max_spend_cents=shape.pop("max_spend_cents"),
+        state=ComputeClusterState.QUEUED,
+        state_reason=shape["state_reason"],
+    )
+    session.add(cluster)
+    session.flush()
+    jobs = [
+        ComputeJob(
+            name=f"{spec.name.strip()[:180]} (machine {number})",
+            command=spec.machine_commands.get(number, spec.command),
+            cluster_id=cluster.id,
+            cluster_number=number,
+            **shape,
+        )
+        for number in range(1, spec.machines + 1)
+    ]
+    session.add_all(jobs)
+    session.flush()
+    return jobs[0]
+
+
+def cluster_commands(job: ComputeJob) -> tuple[str | None, dict[int, str]]:
+    """The command of a job's machines, and by number the ones of the machines with another, as they were submitted."""
+    if job.cluster is None:
+        return job.command, {}
+    commands = [row.command for row in job.cluster.members]
+    usual = Counter(commands).most_common(1)[0][0]
+    return usual, {number: command for number, command in enumerate(commands, start=1) if command != usual}
 
 
 def _own_sif(session: Session | None, project: Project | None, spec: JobSpec) -> sif.OwnSif | None:
@@ -619,10 +914,15 @@ def _image_report(
     if own is None:
         return check_image(registry, spec.image, spec=spec, session=session, now=now)
     uploaded = isinstance(own, SifUpload)
-    if own.sif_bytes > spec.disk_gb * BYTES_PER_GB:
-        needed, what = math.ceil(own.sif_bytes / BYTES_PER_GB) + 10, "uploaded" if uploaded else "built"
+    if own.sif_bytes > spec.disk_gb * image_checks.BYTES_PER_GB:
+        needed, what = math.ceil(own.sif_bytes / image_checks.BYTES_PER_GB) + 10, "uploaded" if uploaded else "built"
         raise ValidationFailed({"disk_gb": f"The {what} file alone is bigger than this disk. Ask for {needed} GB."})
-    return image_checks.ImageReport(warnings=[sif_upload.CHECKS_SKIPPED] if uploaded else [], size_bytes=own.sif_bytes)
+    warnings = []
+    if uploaded:
+        warnings.append(sif_upload.CHECKS_SKIPPED)
+        if sif_upload.unscanned(session, own, get_settings()):
+            warnings.append(sif_upload.NOT_SCANNED)
+    return image_checks.ImageReport(warnings=warnings, size_bytes=own.sif_bytes)
 
 
 def _own_image(
@@ -648,17 +948,63 @@ def _own_image(
 def _who(actor: Actor, job: ComputeJob) -> str:
     """How a job's history names who acted. Not their name: Krater stores none (docs/weave-integration.md).
     The event payload keeps the actor's user id."""
-    return "a team member" if _can_launch_for(actor, job.project) else "an admin"
+    return "a team member" if can_launch_for(actor, job.project) else "an admin"
 
 
-def cancel_job(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) -> ComputeJob:
-    """Cancel `job`, by its team or an admin. Its machine, if any, is destroyed on the scheduler's next pass."""
-    if not (actor.is_admin or _can_launch_for(actor, job.project)):
+#: The audit actions for what an admin does to a job of a team they aren't on, each with a reason.
+AUDIT_OVERRIDES = {
+    action: f"compute_job_{action}" for action in ("cancel", "end", "stop", "resume", "move", "stay", "limits")
+}
+MAX_REASON = 1000
+
+
+def is_override(actor: Actor, project: Project) -> bool:
+    """Whether `actor` acts on the project's jobs as an admin and not as its team: that takes a reason, which the team
+    reads."""
+    return actor.is_admin and not can_launch_for(actor, project)
+
+
+def override_reason(actor: Actor, job: ComputeJob, reason: str | None) -> str:
+    """The reason of an admin's action on a team's job, checked; "" for the team's own, which needs none."""
+    if not is_override(actor, job.project):
+        return ""
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValidationFailed(
+            {"reason": "Give a reason: you aren't on this project's team, and they read it (krater: --reason)."}
+        )
+    if len(reason) > MAX_REASON:
+        raise ValidationFailed({"reason": f"Give a reason of up to {MAX_REASON:,} characters."})
+    return reason
+
+
+def _because(reason: str) -> str:
+    return f" Reason: {reason}" if reason else ""
+
+
+def _record_override(session: Session, actor: Actor, job: ComputeJob, action: str, reason: str, **payload) -> None:
+    """The audit event of an admin's action; nothing for the team's own."""
+    if reason:
+        payload = {"job_id": str(job.id), **payload}
+        audit.record(session, actor, AUDIT_OVERRIDES[action], project=job.project, payload=payload, reason=reason)
+
+
+def cancel_job(
+    session: Session, actor: Actor, *, job: ComputeJob, now: datetime, reason: str | None = None
+) -> ComputeJob:
+    """Cancel `job`, by its team or, with a `reason`, an admin. Its machine, if any, is destroyed on the scheduler's
+    next pass."""
+    if not (actor.is_admin or can_launch_for(actor, job.project)):
         raise NotAllowed("Only the project's team or an admin can cancel this job.")
+    reason = override_reason(actor, job, reason)
+    if job.cluster_id is not None:
+        _cancel_cluster(session, actor, job=job, now=now, reason=reason)
+        _record_override(session, actor, job, "cancel", reason)
+        return job
     if job.state in FINISHED_JOB_STATES:
         raise InvalidState(f"The job is already {job.state.value}.")
     job.state = ComputeJobState.CANCELLED
-    job.state_reason = f"Cancelled by {_who(actor, job)}."
+    job.state_reason = f"Cancelled by {_who(actor, job)}.{_because(reason)}"
     job.ended_at = now
     job.hold_cents = 0
     session.add(
@@ -666,21 +1012,46 @@ def cancel_job(session: Session, actor: Actor, *, job: ComputeJob, now: datetime
             job_id=job.id, kind="cancelled", message=job.state_reason, payload={"by": str(actor.user.id)}, at=now
         )
     )
+    _record_override(session, actor, job, "cancel", reason)
     session.flush()
     return job
+
+
+def _cancel_cluster(session: Session, actor: Actor, *, job: ComputeJob, now: datetime, reason: str) -> None:
+    """Cancel the whole cluster of `job`: one machine alone can't leave it."""
+    from krater.compute import clusters
+
+    cluster = clusters.lock(session, job.cluster_id)
+    if cluster.is_final:
+        raise InvalidState(f"The job is already {cluster.state.value}.")
+    why = f"Cancelled by {_who(actor, job)}.{_because(reason)}"
+    clusters.event(session, job, "cancelled", why, now=now, by=str(actor.user.id))
+    clusters.end(session, cluster, ComputeClusterState.CANCELLED, why, now=now)
 
 
 # -- Boxes ---------------------------------------------------------------------------------------------------
 
 
 def machines_in_use(session: Session, project: Project) -> int:
-    """How many of `project`'s machines count against its "machines at once" limit."""
+    """How many of `project`'s machines count against its "machines at once" limit. A cluster's don't: how many it may
+    have is a setting of its provider (`provider_settings`)."""
     return session.scalar(
         sa.select(sa.func.count())
         .select_from(ComputeInstance)
         .join(ComputeJob, ComputeJob.id == ComputeInstance.job_id)
-        .where(ComputeJob.project_id == project.id, ComputeInstance.state.in_(LIMITED_STATES))
+        .where(
+            ComputeJob.project_id == project.id,
+            ComputeJob.cluster_id.is_(None),
+            IN_USE,
+        )
     )
+
+
+def _lock_job(session: Session, job: ComputeJob) -> None:
+    """Lock `job` and read it again. Before the project's lock, never after it: the scheduler and the spend accrual take
+    the two in this order, and in the other one each could wait for the other."""
+    session.flush()  # the re-read would drop what isn't written yet
+    session.refresh(job, with_for_update=True)
 
 
 def _live_instance(job: ComputeJob):
@@ -691,13 +1062,14 @@ def _live_instance(job: ComputeJob):
 def _box_for(actor: Actor, job: ComputeJob) -> None:
     if job.kind is not ComputeJobKind.BOX:
         raise InvalidState("Only boxes can be stopped and resumed.")
-    if not (actor.is_admin or _can_launch_for(actor, job.project)):
+    if not (actor.is_admin or can_launch_for(actor, job.project)):
         raise NotAllowed("Only the project's team or an admin can do that to this box.")
 
 
-def stop_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) -> None:
+def stop_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime, reason: str | None = None) -> None:
     """Stop a running box: its runner saves /workspace, then the scheduler stops the machine (the disk is kept)."""
     _box_for(actor, job)
+    reason = override_reason(actor, job, reason)
     row = _live_instance(job)
     if job.state is not ComputeJobState.RUNNING or row is None:
         raise InvalidState("Only a running box can be stopped.")
@@ -709,11 +1081,12 @@ def stop_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) 
                 job_id=job.id,
                 instance_id=row.id,
                 kind="stop_requested",
-                message=f"Stopping the box: {row.stop_reason}.",
+                message=f"Stopping the box: {row.stop_reason}.{_because(reason)}",
                 payload={"by": str(actor.user.id)},
                 at=now,
             )
         )
+        _record_override(session, actor, job, "stop", reason)
     session.flush()
 
 
@@ -726,10 +1099,19 @@ def _require_under_spend_cap(job: ComputeJob) -> None:
         )
 
 
-def resume_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime, weave_client: WeaveClient) -> None:
+def resume_box(
+    session: Session,
+    actor: Actor,
+    *,
+    job: ComputeJob,
+    now: datetime,
+    weave_client: WeaveClient,
+    reason: str | None = None,
+) -> None:
     """Ask the scheduler to start a stopped box on its machine again (only works while the machine's GPU is free).
     Starting it pays for its GPU again, so the team must be cleared in Weave, as for a new job."""
     _box_for(actor, job)
+    reason = override_reason(actor, job, reason)
     row = _live_instance(job)
     if job.state is not ComputeJobState.STOPPED or row is None:
         raise InvalidState("Only a stopped box can be resumed.")
@@ -738,16 +1120,23 @@ def resume_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime
         raise InvalidState(f"A {job.project.status.value} project can't run boxes.")
     funding_holds.require_not_held(job.project)
     compute_halt.require_running(session)
+    clearance.require_team_cleared(session, weave_client, job.project)
+    # Not before that question to Weave, which can take a while.
+    _lock_job(session, job)
+    session.refresh(row)
+    if job.state is not ComputeJobState.STOPPED or not row.is_live:
+        raise InvalidState("Only a stopped box can be resumed.")
+    if row.start_requested_at is not None:
+        return  # asked twice
+    # Under the project's row lock, so two starts can't take the same place or hold the same dollars.
+    session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
     limit = compute_settings.effective_policy(session, job.project).max_machines
     if machines_in_use(session, job.project) >= limit:
         raise InvalidState(
             f"The project already has {limit} machines at once, its limit. Resume this box once one of them ends."
         )
-    clearance.require_team_cleared(session, weave_client, job.project)
-    # Stopped, it held only its disk (`stopped_box_hold_cents`): running again needs a run's hold, as a new job does,
-    # under the project's row lock so two starts can't hold the same dollars.
-    session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
-    free = budget.remaining_cents(session, job.project) - _others_held(session, job)
+    # Stopped, it held only its disk (`stopped_box_hold_cents`): running again needs a run's hold, as a new job does.
+    free = budget.remaining_cents(session, job.project) - held_cents(session, job.project_id, besides=job)
     hour_cents = math.ceil(row.full_microusd / MICROUSD_PER_CENT)
     if free < hour_cents:
         raise InvalidState(
@@ -758,31 +1147,28 @@ def resume_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime
     job.hold_cents = max(job.hold_cents, (job.spend_cents or 0) + min(wanted, free))
     row.start_requested_at = now
     job.state_reason = "Resuming on the same machine."
+    message = f"Resuming on the same machine: asked by an admin.{_because(reason)}" if reason else job.state_reason
     session.add(
-        ComputeEvent(
-            job_id=job.id, instance_id=row.id, kind="resume_requested", message=job.state_reason, payload={}, at=now
-        )
+        ComputeEvent(job_id=job.id, instance_id=row.id, kind="resume_requested", message=message, payload={}, at=now)
     )
+    _record_override(session, actor, job, "resume", reason)
     session.flush()
 
 
-#: How an End box the member asked for reads in the stop's reason.
-END_REASON = "ending"
-
-
-def end_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) -> None:
+def end_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime, reason: str | None = None) -> None:
     """End a box after saving /workspace ("End box"), by its team or an admin. A running box's runner saves first and
     the scheduler then cancels it and destroys its machine (`Scheduler._end_box`), as a regular stop of all compute
     saves first; a box that can't save now (queued, starting, paused, or stopped, whose stop saved already) ends at
     once. "End now" (`cancel_job`) skips the save, as an emergency stop does, and also cuts short an End box that is
     still saving. Either way the box's workspace stays (`krater.services.workspaces`)."""
     _box_for(actor, job)
+    reason = override_reason(actor, job, reason)
     if job.state in FINISHED_JOB_STATES:
         raise InvalidState(f"The box is already {job.state.value}.")
     row = _live_instance(job)
     if job.state is not ComputeJobState.RUNNING or row is None or row.runner_starts == 0:
-        cancel_job(session, actor, job=job, now=now)
-        job.state_reason = f"Ended by {_who(actor, job)}."
+        cancel_job(session, actor, job=job, now=now, reason=reason)
+        job.state_reason = f"Ended by {_who(actor, job)}.{_because(reason)}"
         return
     if job.end_requested_at is None:
         job.end_requested_at = now
@@ -792,20 +1178,22 @@ def end_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) -
                 job_id=job.id,
                 instance_id=row.id,
                 kind="end_requested",
-                message=f"Ending, after a save of /workspace: asked by {_who(actor, job)}.",
+                message=f"Ending, after a save of /workspace: asked by {_who(actor, job)}.{_because(reason)}",
                 payload={"by": str(actor.user.id)},
                 at=now,
             )
         )
+        _record_override(session, actor, job, "end", reason)
     session.flush()
 
 
-def move_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) -> None:
+def move_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime, reason: str | None = None) -> None:
     """Give up a stopped box's machine and start it elsewhere from its last saved workspace. The member's choice:
     Krater never destroys a stopped box's disk on its own before the destroy time, since it may hold newer work."""
     from krater.compute.scheduler import MOVED_BY_MEMBER
 
     _box_for(actor, job)
+    reason = override_reason(actor, job, reason)
     row = _live_instance(job)
     if job.state is not ComputeJobState.STOPPED or row is None:
         raise InvalidState("Only a stopped box can be moved.")
@@ -813,27 +1201,16 @@ def move_box(session: Session, actor: Actor, *, job: ComputeJob, now: datetime) 
     row.destroy_requested_at = now
     row.destroy_reason = MOVED_BY_MEMBER
     job.state_reason = "Moving: starting elsewhere from the last saved workspace."
+    message = f"{job.state_reason} Asked by an admin.{_because(reason)}" if reason else job.state_reason
     session.add(
-        ComputeEvent(
-            job_id=job.id, instance_id=row.id, kind="move_requested", message=job.state_reason, payload={}, at=now
-        )
+        ComputeEvent(job_id=job.id, instance_id=row.id, kind="move_requested", message=message, payload={}, at=now)
     )
+    _record_override(session, actor, job, "move", reason)
     session.flush()
 
 
-#: The audit action for an admin changing a job's limits (a team member's change is in the job's history only).
-AUDIT_JOB_LIMITS = "compute_job_limits"
-MAX_RUNTIME_MINUTES = 7 * 24 * 60
 #: `change_limits`'s `max_spend_cents` when the request leaves the cap as it is.
 UNCHANGED = object()
-
-
-def _rate_microusd(job: ComputeJob) -> int | None:
-    """What the job's current machine costs an hour, if it has one."""
-    live = [
-        i for i in job.instances if i.state not in (ComputeInstanceState.DESTROYED, ComputeInstanceState.CREATE_FAILED)
-    ]
-    return live[-1].full_microusd if live else None
 
 
 def stopped_box_hold_cents(job: ComputeJob, row: ComputeInstance, *, destroy_hours: int) -> int:
@@ -844,15 +1221,34 @@ def stopped_box_hold_cents(job: ComputeJob, row: ComputeInstance, *, destroy_hou
     return (job.spend_cents or 0) + math.ceil(row.disk_microusd * destroy_hours / MICROUSD_PER_CENT)
 
 
-def _others_held(session: Session, job: ComputeJob) -> int:
-    rows = session.execute(
-        sa.select(ComputeJob.hold_cents, ComputeJob.spend_cents).where(
-            ComputeJob.project_id == job.project_id,
-            ComputeJob.state.in_(ACTIVE_JOB_STATES),
-            ComputeJob.id != job.id,
-        )
+#: The jobs whose hold counts. A queued job has none, but for one that has left its machine for another that is held for
+#: it (`krater.compute.moves`): another job must not take its budget in between.
+HOLDS_BUDGET = sa.or_(
+    ComputeJob.state.in_(ACTIVE_JOB_STATES),
+    sa.and_(ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.hold_cents > 0),
+)
+
+
+def held_cents(session: Session, project_id: uuid.UUID, *, besides: ComputeJob | None = None) -> int:
+    """The budget that a project's active jobs, but for `besides`, may still spend. A new job can't count on it."""
+    stmt = sa.select(ComputeJob.hold_cents, ComputeJob.spend_cents).where(
+        ComputeJob.project_id == project_id, HOLDS_BUDGET
     )
-    return sum(max(0, hold - (spent or 0)) for hold, spent in rows)
+    if besides is not None:
+        stmt = stmt.where(ComputeJob.id != besides.id)
+    return sum(max(0, hold - (spent or 0)) for hold, spent in session.execute(stmt))
+
+
+def _ran_minutes(jobs: list[ComputeJob]) -> int:
+    """Whole minutes, rounded up, that count towards the max runtime of `jobs`' machines now. The longest of them. A
+    machine that Krater stopped (a box) starts a new run when it is resumed."""
+    rows = [one for job in jobs if (one := _live_instance(job)) is not None]
+    seconds = [row.run_seconds or 0 for row in rows if row.state is not ComputeInstanceState.STOPPED]
+    return math.ceil(max(seconds, default=0) / 60)
+
+
+#: A job in one of these has a machine that is billed as a run.
+_RUNS_ON = (ComputeJobState.STARTING, ComputeJobState.RUNNING, ComputeJobState.PAUSED)
 
 
 def change_limits(
@@ -863,31 +1259,42 @@ def change_limits(
     now: datetime,
     max_runtime_minutes: int | None = None,
     max_spend_cents=UNCHANGED,
+    reason: str | None = None,
 ) -> list[str]:
     """Change an unfinished job's max runtime and spend cap (None removes the cap), by its team or an admin. Raising
     the runtime of a job with a machine raises its budget hold as far as the project's free budget allows, as when
     it was rented. A box stopped at its cap can be resumed once the cap is raised. Returns what changed, in words."""
-    if not (actor.is_admin or _can_launch_for(actor, job.project)):
+    if not (actor.is_admin or can_launch_for(actor, job.project)):
         raise NotAllowed("Only the project's team or an admin can change this job.")
+    reason = override_reason(actor, job, reason)
+    if job.cluster is None:  # the hold of a cluster's jobs stays as it is, so nothing here needs the project's lock
+        _lock_job(session, job)
     if job.state in FINISHED_JOB_STATES:
         raise InvalidState(f"The job is already {job.state.value}.")
+    # A cluster has one cap for all its machines, and each of them the same max runtime.
+    cluster = job.cluster
+    capped = cluster if cluster is not None else job
     errors: dict[str, str] = {}
     changed: list[str] = []
     if max_runtime_minutes is not None and max_runtime_minutes != job.max_runtime_minutes:
         if job.smoke_minutes:
             errors["max_runtime_minutes"] = "A smoke test stops after its own minutes; rerun it without --smoke."
-        elif not 1 <= max_runtime_minutes <= MAX_RUNTIME_MINUTES:
-            errors["max_runtime_minutes"] = "Choose a max runtime of 1 minute to 7 days."
+        elif too_long := _runtime_error(max_runtime_minutes, provider_settings.max_runtime(session, job.provider)):
+            errors["max_runtime_minutes"] = too_long
+        elif max_runtime_minutes <= (ran := _ran_minutes(cluster.members if cluster is not None else [job])):
+            errors["max_runtime_minutes"] = (
+                f"It has already run {ran} minute{'' if ran == 1 else 's'}: give more than that, or cancel it."
+            )
         else:
             changed.append(f"max runtime {job.max_runtime_minutes} → {max_runtime_minutes} minutes")
-    if max_spend_cents is not UNCHANGED and max_spend_cents != job.max_spend_cents:
-        spent = job.spend_cents or 0
+    if max_spend_cents is not UNCHANGED and max_spend_cents != capped.max_spend_cents:
+        spent = sum(one.spend_cents or 0 for one in (cluster.members if cluster is not None else [job]))
         if max_spend_cents is not None and not 1 <= max_spend_cents <= MAX_SPEND_CAP_CENTS:
             errors["max_spend"] = "Give a spend cap of $0.01 to $100,000, or none."
         elif max_spend_cents is not None and max_spend_cents <= spent:
             errors["max_spend"] = f"It has already cost ${spent / 100:,.2f}: give a cap above that, or cancel it."
         else:
-            before = "none" if job.max_spend_cents is None else f"${job.max_spend_cents / 100:,.2f}"
+            before = "none" if capped.max_spend_cents is None else f"${capped.max_spend_cents / 100:,.2f}"
             after = "none" if max_spend_cents is None else f"${max_spend_cents / 100:,.2f}"
             changed.append(f"spend cap {before} → {after}")
     if errors:
@@ -895,32 +1302,31 @@ def change_limits(
     if not changed:
         return []
     if max_runtime_minutes is not None:
-        job.max_runtime_minutes = max_runtime_minutes
+        for one in cluster.members if cluster is not None else [job]:
+            one.max_runtime_minutes = max_runtime_minutes
     if max_spend_cents is not UNCHANGED:
-        job.max_spend_cents = max_spend_cents
+        capped.max_spend_cents = max_spend_cents
     note = ""
-    rate = _rate_microusd(job)
-    if rate is not None and max_runtime_minutes is not None:
-        wanted = math.ceil(rate * max_runtime_minutes / 60 / MICROUSD_PER_CENT)
-        free = budget.remaining_cents(session, job.project) - _others_held(session, job)
+    live = _live_instance(job)
+    rate = live.full_microusd if live else None
+    # A stopped box holds only its disk until it is resumed, which takes a run's hold (`resume_box`).
+    if rate is not None and max_runtime_minutes is not None and cluster is None and job.state in _RUNS_ON:
+        # A hold covers what the job spent, on earlier machines too, and what it may still spend. Under the project's
+        # row lock, so that two jobs can't hold the same dollars.
+        session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
+        minutes_left = max_runtime_minutes - _ran_minutes([job])
+        wanted = (job.spend_cents or 0) + math.ceil(rate * minutes_left / 60 / MICROUSD_PER_CENT)
+        free = budget.remaining_cents(session, job.project) - held_cents(session, job.project_id, besides=job)
         job.hold_cents = max(job.hold_cents, min(wanted, free + (job.spend_cents or 0)))
         if job.hold_cents < wanted:
             note = (
                 f" The project's free budget covers about ${job.hold_cents / 100:,.2f} of it; it stops when the "
                 "budget runs out."
             )
-    who = _who(actor, job)
-    message = f"Limits changed by {who}: {'; '.join(changed)}.{note}"
+    message = f"Limits changed by {_who(actor, job)}: {'; '.join(changed)}.{note}{_because(reason)}"
     session.add(
         ComputeEvent(job_id=job.id, kind="limits_changed", message=message, payload={"by": str(actor.user.id)}, at=now)
     )
-    if who == "an admin":
-        audit.record(
-            session,
-            actor,
-            AUDIT_JOB_LIMITS,
-            project=job.project,
-            payload={"job_id": str(job.id), "changed": changed},
-        )
+    _record_override(session, actor, job, "limits", reason, changed=changed)
     session.flush()
     return changed

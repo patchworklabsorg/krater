@@ -1,22 +1,91 @@
 name: CI
 
 on:
+  # A branch is tested through its pull request. Every push to a branch used to run all of this a second time.
   push:
-    # The merge queue's own branches run on merge_group instead.
-    branches-ignore: ['gh-readonly-queue/**']
+    branches: [main]
     tags: ['**']
   pull_request:
   # The merge queue tests each pull request on top of main. Without this
   # trigger the required checks never report and the queue stops.
   merge_group:
 
+# A new push to a pull request stops the run of the push before it. Runs on main, on tags and in the merge queue have a
+# group of their own (run_id), so nothing stops them: a deploy waits for every check of a commit on main.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Least privilege: jobs read the code; one that needs more (the image push) asks for it itself.
 permissions:
   contents: read
 
 jobs:
-  test:
+  changes:
+    # Which of the slow Go jobs a pull request needs. They take 30 minutes of machine time together, and most pull
+    # requests touch neither program. Main and the merge queue don't ask: `runner` always runs there.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.changed.outputs.runner }}
+      relay: ${{ steps.changed.outputs.relay }}
+      gateway: ${{ steps.changed.outputs.gateway }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # the pull request's test commit and its first parent, the tip of main
+      - name: See what changed
+        id: changed
+        run: |
+          files=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)
+          echo "$files"
+          # The sandbox job tests with the relay, so relay/ counts as the runner's too.
+          for job in 'runner ^(runner/|relay/|\.github/workflows/ci\.yml$)' 'relay ^(relay/|\.github/workflows/ci\.yml$)' \
+            'gateway ^(gateway/|\.github/workflows/ci\.yml$)'; do
+            if grep -qE "${job#* }" <<<"$files"; then needed=true; else needed=false; fi
+            echo "${job%% *}=$needed" | tee -a "$GITHUB_OUTPUT"
+          done
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+        with:
+          version: "0.8.17"
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Lint (ruff check)
+        run: uv run ruff check .
+
+      - name: Format check (ruff format)
+        run: uv run ruff format --check .
+
+      # The command bar is a vendored copy of patchworklabsorg/needle, registry included, and that registry
+      # is the CORS allowlist. A hand edit here would keep working and quietly drift from every other app.
+      - name: Check the vendored command bar
+        run: bash scripts/check-vendored-needle.sh krater/web/static/vendor/needle
+
+      - name: Run the krater CLI's tests (cli/, its own package)
+        working-directory: cli
+        run: uv run --frozen --group dev pytest
+
+  tests:
+    # The suite, split over four machines by scripts/test_shard.py, and a fifth for the tests with a time limit.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1", "2", "3", "4", timed]
 
     services:
       postgres:
@@ -29,9 +98,9 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -U root"
-          --health-interval 5s
+          --health-interval 2s
           --health-timeout 5s
-          --health-retries 10
+          --health-retries 25
 
     env:
       KRATER_ENV: test
@@ -54,33 +123,76 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      - name: Lint (ruff check)
-        run: uv run ruff check .
-
-      - name: Format check (ruff format)
-        run: uv run ruff format --check .
-
+      # One process for each of the runner's 4 CPUs, each with a database of its own (tests/conftest.py).
       - name: Run tests
-        run: uv run pytest
+        if: matrix.part != 'timed'
+        run: |
+          files=$(python3 scripts/test_shard.py ${{ matrix.part }} 4)
+          uv run pytest -n 4 --dist worksteal -m "not live and not timed" --durations=15 $files
 
-      - name: Run the krater CLI's tests (cli/, its own package)
-        working-directory: cli
-        run: uv run --frozen --group dev pytest
+      # Their limits are tight, and four busy processes slow each other down.
+      - name: Run the tests with a time limit
+        if: matrix.part == 'timed'
+        run: uv run pytest -m timed
 
-  runner:
-    # The Go runner Krater starts on rented machines (runner/, standard library only).
+  test:
+    # The one check that the ruleset of main requires. It must run and fail when a part fails: GitHub takes a skipped
+    # check for a passed one.
+    if: always()
+    needs: [lint, tests]
     runs-on: ubuntu-latest
+    steps:
+      - name: Every part passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          [ "$RESULTS" = "success success" ]
+
+  runner-tests:
+    # The Go runner Krater starts on rented machines (runner/), split over three machines by
+    # runner/shard.sh. Skipped only when `changes` says for sure that a pull request doesn't touch it; the merge queue
+    # runs it in any case.
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.runner == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
-      - name: Vet and test
+          go-version: "1.26"
+      - name: Vet
+        if: matrix.part == 1
         working-directory: runner
         run: |
           test -z "$(gofmt -l .)"
           go vet ./...
-          go test -race ./...
+      - name: Test
+        working-directory: runner
+        run: |
+          go test -race -c -o runner.test .
+          pattern=$(bash shard.sh ./runner.test . ${{ matrix.part }} 3)
+          ./runner.test -test.v -test.paniconexit0 -test.timeout 10m -test.run "$pattern"
+
+  runner:
+    # The one check of the runner that the ruleset of main requires. It must run and fail when a part fails: GitHub takes
+    # a skipped check for a passed one. The parts may be skipped only when `changes` said so.
+    if: always()
+    needs: [changes, runner-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part passed
+        env:
+          TESTS: ${{ needs.runner-tests.result }}
+          TOUCHED: ${{ needs.changes.outputs.runner }}
+        run: |
+          echo "tests: $TESTS, runner touched: ${TOUCHED:-not asked}"
+          [ "$TESTS" = success ] || { [ "$TESTS" = skipped ] && [ "$TOUCHED" = false ]; }
 
   import-worker:
     # Builds real SIFs in the compose file's import worker, and checks it has no way out but the egress proxy. On pull
@@ -107,8 +219,9 @@ jobs:
 
   relay:
     # The way out for partner compute's jobs (relay/, docs/compute/relay.md), with real traffic between namespaces. On
-    # pull requests only: a deploy waits for every check of a commit on main.
-    if: github.event_name == 'pull_request'
+    # pull requests only: a deploy waits for every check of a commit on main. And only on those that change it (`changes`).
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.relay == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -128,17 +241,42 @@ jobs:
           go build -o krater-relay .
           sudo KRATER_DISPOSABLE=1 python3 test_relay.py ./krater-relay
 
-  sandbox:
-    # The sandbox of partner compute with real Apptainer (docs/compute/runner.md "Testing the sandbox"). On the Ubuntu
-    # release that partner machines run; the script changes the machine, which is thrown away. On pull requests only: it
-    # needs Docker Hub, and a deploy waits for every check of a commit on main.
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
+  gateway:
+    # What joins a member and the runner for a shell in a job (gateway/, docs/compute/shell.md).
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.gateway == 'true') }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25"
+          go-version: "1.26"
+          cache-dependency-path: gateway/go.sum
+      - name: Vet and test
+        working-directory: gateway
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race ./...
+
+  sandbox:
+    # The sandbox of partner compute with real Apptainer (docs/compute/runner.md "Testing the sandbox"). On the Ubuntu
+    # release that partner machines run; the script changes the machine, which is thrown away. On pull requests only: it
+    # needs Docker Hub, and a deploy waits for every check of a commit on main. And only on those that change the runner
+    # or the relay (`changes`). Split over five machines by runner/shard.sh: the tests run one at a time.
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.runner == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
       - name: Test the sandbox
         working-directory: runner
         env:
@@ -146,7 +284,36 @@ jobs:
         run: |
           go test -c -o runner.test .
           (cd ../relay && go build -o krater-relay .)
+          KRATER_TESTS=$(bash shard.sh ./runner.test Sandbox ${{ matrix.part }} 5)
+          export KRATER_TESTS
           KRATER_DISPOSABLE=1 bash test-sandbox.sh runner.test ../relay/krater-relay
+
+  agent-update:
+    # The updates of partner machines without a person (docs/compute/partner.md), with real systemd. It changes the
+    # machine, which is thrown away. Not on main: it needs Ubuntu's and Apptainer's servers, and a deploy waits for every
+    # check there. Everywhere else, so that no skipped run stands in for a failed one.
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the updates
+        working-directory: runner
+        run: sudo KRATER_DISPOSABLE=1 bash test-update.sh
+
+  agent-share:
+    # A partner machine's second agent, for staging, and the helper that lends it the machine (docs/compute/partner.md
+    # "Shared with staging"). Not on main, as above.
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [loan, asks, ends]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the loans
+        working-directory: runner
+        run: sudo KRATER_DISPOSABLE=1 bash test-share.sh ${{ matrix.part }}
 
   image:
     # The portal's image for weft, built here rather than on weft, whose builds starved the host for minutes

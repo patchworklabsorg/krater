@@ -21,6 +21,7 @@ from slack_sdk.http_retry.builtin_handlers import ConnectionErrorRetryHandler
 from slack_sdk.webhook import WebhookClient
 
 from krater.config import Settings
+from krater.slack.blocks import fit
 from krater.slack.errors import SlackChannelMissingError, SlackRequestFailedError, SlackUnavailableError
 from krater.slack.types import SlackUserInfo
 
@@ -197,9 +198,10 @@ class LiveSlackClient:
 
     # -- Messages --------------------------------------------------------------------------------------
 
-    def post_message(self, channel_id: str, *, blocks: list[dict], text: str) -> str:
+    def post_message(self, channel_id: str, *, blocks: list[dict], text: str, thread_ts: str | None = None) -> str:
+        reply = {"thread_ts": thread_ts} if thread_ts else {}
         try:
-            response = self._client.chat_postMessage(channel=channel_id, blocks=blocks, text=text)
+            response = self._client.chat_postMessage(channel=channel_id, blocks=fit(blocks), text=text, **reply)
         except SlackApiError as exc:
             raise _request_failed("chat.postMessage", exc) from exc
         except _NETWORK_ERRORS as exc:
@@ -212,7 +214,7 @@ class LiveSlackClient:
         never_sent = ConnectionErrorRetryHandler(error_types=[URLError])
         client = WebClient(token=self._client.token, base_url=self._client.base_url, retry_handlers=[never_sent])
         try:
-            response = client.chat_postMessage(channel=channel_id, blocks=blocks, text=text)
+            response = client.chat_postMessage(channel=channel_id, blocks=fit(blocks), text=text)
         except SlackApiError as exc:
             raise _request_failed("chat.postMessage", exc) from exc
         except _NETWORK_ERRORS as exc:
@@ -221,7 +223,7 @@ class LiveSlackClient:
 
     def update_message(self, channel_id: str, ts: str, *, blocks: list[dict], text: str) -> None:
         try:
-            self._client.chat_update(channel=channel_id, ts=ts, blocks=blocks, text=text)
+            self._client.chat_update(channel=channel_id, ts=ts, blocks=fit(blocks), text=text)
         except SlackApiError as exc:
             raise _request_failed("chat.update", exc) from exc
         except _NETWORK_ERRORS as exc:

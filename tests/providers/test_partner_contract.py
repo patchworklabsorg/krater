@@ -3,12 +3,12 @@ test's database, with machines whose agents have just polled."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
 
 from krater import providers
-from tests.partner.support import Clock, Lever, make_client, make_sites, poll, price
+from tests.partner.support import Clock, Lever, make_client, make_sites, poll
 from tests.providers.contract import *  # noqa: F403
 from tests.providers.contract import Harness
 
@@ -19,7 +19,6 @@ NOW = datetime(2026, 10, 11, 8, 0, tzinfo=UTC)
 @pytest.fixture
 def harness(db_session) -> Harness:
     sites = make_sites()
-    price(db_session, NOW - timedelta(hours=1))
     poll(db_session, sites, NOW, machine="m-1")
     poll(db_session, sites, NOW, machine="m-2")
     lever = Lever()

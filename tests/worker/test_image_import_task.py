@@ -114,7 +114,7 @@ def test_one_failed_import_opens_the_alert(db_session) -> None:
 
     ops_alerts.record_failure(db_session, "image_import", "Import x failed", now=datetime(2026, 12, 21, tzinfo=UTC))
     db_session.flush()
-    row = db_session.get(OpsAlert, "task:image_import") or db_session.query(OpsAlert).one()
+    row = db_session.get(OpsAlert, "image_import")
     assert row.opened_at is not None
 
 
@@ -273,7 +273,7 @@ def test_the_import_worker_clears_its_folder_at_start_and_exits_with_an_error_if
     with patch("krater.worker.imports.ImportWorker") as worker, patch.object(worker_app.app, "open_async"):
         worker.return_value.run, worker.return_value.broke = AsyncMock(), broke
         assert import_worker.main() == int(broke)
-    assert worker.call_args.kwargs == {"queues": ["images"], "concurrency": 2, "shutdown_graceful_timeout": 0}
+    assert worker.call_args.kwargs == {"queues": ["images"], "concurrency": 3, "shutdown_graceful_timeout": 0}
     assert not (tmp_path / "krater-sif-old").exists()
 
 

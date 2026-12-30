@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
+import dataclasses
+from datetime import UTC, datetime
+
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from krater.models import ApprovalPolicy, ApprovalStage, QuiltOutbox, QuiltOutboxState
+from krater.models import (
+    ApprovalPolicy,
+    ApprovalStage,
+    BudgetEntry,
+    BudgetEntryKind,
+    QuiltOutbox,
+    QuiltOutboxState,
+    SpendSnapshot,
+    SpendSource,
+)
 from krater.services import guardian
+from krater.services import projects as project_service
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 
 
@@ -49,6 +62,43 @@ def test_admin_page_lists_configured_policies(client: TestClient, login_as, db_s
     assert response.status_code == 200
     assert "Every stage uses the default" not in response.text
     assert "Proposal" in response.text
+
+
+def test_more_projects_need_no_more_queries(client: TestClient, login_as, db_session, submitted_project) -> None:
+    said: list[str] = []
+    listen = (db_session.connection(), "before_cursor_execute", lambda *args: said.append(args[2]))
+
+    def _queries() -> int:
+        login_as(ADMIN_SUB)
+        db_session.expire_all()
+        said.clear()
+        sa.event.listen(*listen)
+        response = client.get("/admin")
+        sa.event.remove(*listen)
+        assert response.status_code == 200 and "Project 0" in response.text
+        return len(said)
+
+    member = login_as(MEMBER_SUB)
+    projects = [submitted_project(member, title=f"Project {n}") for n in range(2)]
+    few = _queries()
+    member = login_as(MEMBER_SUB)
+    projects += [submitted_project(member, title=f"Project {n}") for n in range(2, 9)]
+    assert _queries() == few
+
+    kind, source = BudgetEntryKind.INITIAL_APPROVAL, next(iter(SpendSource))
+    for cents in (12_300, 700):
+        db_session.add(BudgetEntry(project_id=projects[3].id, amount_cents=cents, kind=kind, actor_id=member.id))
+    for minute, cents in enumerate((100, 900, 400)):
+        taken = datetime(2026, 12, 24, 12, minute, tzinfo=UTC)
+        db_session.add(
+            SpendSnapshot(project_id=projects[3].id, estimated_spend_cents=cents, taken_at=taken, source=source)
+        )
+    db_session.flush()
+    for one, many in zip(projects, project_service.project_summaries(db_session, projects), strict=True):
+        alone = project_service.project_summary(db_session, project=one)
+        assert dataclasses.replace(alone, policy_explanation=None) == many
+    assert (many.ceiling_cents, many.spend_cents) == (0, 0)
+    assert project_service.project_summaries(db_session, projects[3:4])[0].remaining_cents == 13_000 - 400
 
 
 # --------------------------------------------------------------------------------------------------

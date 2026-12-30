@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import httpx
-import pytest
 from sqlalchemy.orm import Session
 
 from krater.services import compute_settings, price_history
@@ -154,11 +153,6 @@ def test_latest_returns_the_newest_sample_per_series(db_session: Session) -> Non
     ]
 
 
-@pytest.mark.parametrize("percent,expected", [(10, 1), (50, 5), (100, 10)])
-def test_nearest_rank(percent: int, expected: int) -> None:
-    assert price_history._nearest_rank(list(range(1, 11)), percent) == expected
-
-
 def test_searches_are_paced(db_session: Session) -> None:
     fake = FakeVast()
     pauses: list[float] = []
@@ -175,6 +169,25 @@ def test_searches_are_paced(db_session: Session) -> None:
 
     assert len(fake.search_bodies) == 4
     assert pauses == [1.0, 1.0, 1.0]  # between searches, not before the first
+
+
+def test_a_run_that_was_cut_off_is_finished_by_one_for_the_same_time(db_session: Session) -> None:
+    fake = FakeVast()
+    gpus = ["RTX 3060", "RTX 4090"]
+    first = price_history.record(
+        db_session,
+        fake.client(),
+        gpu_names=gpus,
+        disk_gb=32,
+        now=NOW,
+        should_stop=lambda: len(fake.search_bodies) == 3,
+    )
+    assert (first.written, first.stopped_early, first.cut_off) == (3, True, True)
+
+    second = price_history.record(db_session, fake.client(), gpu_names=gpus, disk_gb=32, now=NOW)
+
+    assert (second.written, second.stopped_early, second.cut_off) == (1, False, False)
+    assert len(fake.search_bodies) == 4
 
 
 def test_a_run_leaves_half_the_search_quota_to_the_scheduler(db_session: Session) -> None:

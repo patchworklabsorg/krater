@@ -9,7 +9,6 @@ import sqlalchemy as sa
 
 from krater.compute import metrics
 from krater.models import ComputeInstanceState, ComputeMetric
-from krater.services.errors import ValidationFailed
 from krater.web.charts import metric_chart_svg
 from tests.compute.test_runner_api import _auth, http, machine  # noqa: F401  (fixtures)
 
@@ -194,12 +193,6 @@ def test_a_machine_can_store_only_so_much(machine, db_session, monkeypatch) -> N
     third = metrics.record(db_session, row, {"boot": "c", "records": [_record(1)]}, now=now)
 
     assert (first, second, third) == (2, 1, 0)
-
-
-def test_a_bad_envelope_raises_for_the_route(machine, db_session) -> None:  # noqa: F811
-    _, row, _ = machine
-    with pytest.raises(ValidationFailed):
-        metrics.record(db_session, row, {"boot": "", "records": []}, now=datetime.now(UTC))
 
 
 def test_old_rows_are_deleted(machine, db_session) -> None:  # noqa: F811

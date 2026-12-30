@@ -40,6 +40,9 @@ type StopRequest struct {
 	// Asked once the command ended, about an Interrupted stop (optional): blank, or why the job itself is at fault. Then
 	// its end is reported and it doesn't go on elsewhere.
 	Fault func() string
+	// The project's shared folder was over its limit. That is no job's fault by itself, but Krater knows how often it
+	// ended this job's attempts, and says whether it goes on elsewhere (API.SharedFull). Of an Interrupted stop.
+	Shared bool
 	// When the machine must be clear: the last uploads end before it. Zero: no such moment.
 	By time.Time
 }

@@ -94,7 +94,7 @@ func agentMain(args []string) int {
 	if host.service, err = delegatedCgroup(); err != nil {
 		return fail(err)
 	}
-	agent := &Agent{Config: config, Token: token, State: *state, Host: host,
+	agent := &Agent{Config: config, Token: token, State: *state, Host: host, loan: loan{path: lendAnswer},
 		HTTP: &http.Client{Transport: storageClient().Transport}}
 	if err := agent.Setup(); err != nil {
 		return fail(err)
@@ -170,6 +170,12 @@ func findHosts(c *AgentConfig) error {
 	for field, host := range map[string]string{"krater_url": hostOf(c.KraterURL), "echo_url": hostOf(c.EchoURL), "relay.endpoint": relay} {
 		if _, err := net.DefaultResolver.LookupHost(ctx, host); err != nil {
 			return fmt.Errorf("the host in %s has no address here: %w", field, err)
+		}
+	}
+	for _, each := range c.Relay.More { // jobs can do without
+		host, _, _ := net.SplitHostPort(each)
+		if _, err := net.DefaultResolver.LookupHost(ctx, host); err != nil {
+			logf("a host in relay.more_endpoints has no address here: %v", err)
 		}
 	}
 	return nil
@@ -253,6 +259,8 @@ func parseSMI(data []byte) ([]GPU, string, error) {
 
 // InUse says if a person is logged in at the machine itself (logind gives such a session a seat). Remote sessions
 // don't count, nor does the login screen.
+func (h *linuxHost) Addresses() ([]localAddress, error) { return localAddresses("/sys/class/net") }
+
 func (h *linuxHost) InUse() bool { return seated("/run/systemd/sessions") }
 
 func seated(dir string) bool {
@@ -387,7 +395,7 @@ func (p *hostProcess) Tail() string {
 	return string(data)
 }
 
-func (h *linuxHost) Prove(ctx context.Context, folder string, spec JobSpec) int {
+func (h *linuxHost) Prove(ctx context.Context, folder string, spec JobSpec, shell bool) int {
 	// A copy, because a job sees the path of its runner, and this program's own can be anywhere (neutral_linux.go).
 	exe := filepath.Join(h.state, "runners", "agent")
 	program, err := os.ReadFile(h.exe)
@@ -399,7 +407,11 @@ func (h *linuxHost) Prove(ctx context.Context, folder string, spec JobSpec) int 
 		logf("the escape test can't be prepared: %v", err)
 		return ExitNotReady
 	}
-	p, err := h.start(proveCgroup, folder, spec, exec.Command(exe, "sandbox-check", "--echo", h.config.EchoURL, folder))
+	args := []string{"sandbox-check", "--echo", h.config.EchoURL}
+	if shell {
+		args = append(args, "--shell")
+	}
+	p, err := h.start(proveCgroup, folder, spec, exec.Command(exe, append(args, folder)...))
 	if err != nil {
 		logf("the escape test can't be started: %v", err)
 		if errors.Is(err, errNotReady) {

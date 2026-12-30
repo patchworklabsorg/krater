@@ -13,7 +13,7 @@ For members:
   secrets and the `krater` command.
 - [Run only when compute is cheap](run-when-cheap.md): make a job wait for a GPU price you choose.
 
-For reviewers and admins:
+For reviewers and admins (Krater lists and shows these only to them, and the two about OSPool only to admins):
 
 - [Reviewing and running Krater](reviewing-and-admin.md): reviewing proposals and top-ups, granting less or more, funding holds, overrides,
   compute settings and alerts.

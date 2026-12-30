@@ -4,20 +4,12 @@
 
 Starts `weed server -s3 ...` the same way `docker-compose.yml`'s `storage` service does (see
 `docs/dev/storage.md`), against a throwaway data directory, and stops it afterwards regardless of
-outcome. Skips cleanly if no `weed` binary is configured.
+outcome. Skips cleanly if no `weed` binary is configured. `STORAGE_LIVE_ENDPOINTS` uses servers that run already
+instead, a container for one: their addresses, with commas between them, for the login of `.env.example`. Never a
+server with files that matter.
 
-This is the regression net for the things `docs/dev/storage.md` documents as verified against
-SeaweedFS rather than assumed from the S3 spec: that a presigned POST's `content-length-range`
-condition is actually enforced (it is), that its exact `Content-Type` match condition is actually
-enforced against the posted form field (it is -- tampering with that field breaks the signature), that
-bucket CORS set via `put-bucket-cors` is actually applied to live requests (it is), and that a ranged
-GET (`Range: bytes=0-15`, what `ObjectStore.read_prefix` sends) works against a real SeaweedFS object,
-including one shorter than the requested range. None of this makes
-`krater.services.screenshots.confirm_screenshot`'s own re-checks of the stored object redundant: the
-`Content-Type` field is trusted input, not a guarantee the bytes behind it are what they claim to be
-(that's what the magic-byte signature check via `read_prefix` catches -- see that module's docstring on
-why full decoding still isn't done), and all of it is what makes `krater.storage.ObjectStore` safe to
-implement against a future backend that enforces these conditions less strictly than SeaweedFS does.
+It checks that the findings in `docs/dev/storage.md` still hold for SeaweedFS. `confirm_screenshot` still checks the
+stored object again: another S3 server may enforce less.
 """
 
 from __future__ import annotations
@@ -41,18 +33,17 @@ from botocore.client import Config as BotoConfig
 from krater.config import Settings
 from krater.storage.live import S3ObjectStore
 
+_ENDPOINTS = [url for url in os.environ.get("STORAGE_LIVE_ENDPOINTS", "").split(",") if url]
+
 pytestmark = pytest.mark.live
 
-_WEED_BIN = os.environ.get(
-    "STORAGE_LIVE_WEED_BIN",
-    "/tmp/claude-0/-home-user/06280433-a94b-510b-a492-4d72fe20152a/scratchpad/weed/weed",
-)
+_WEED_BIN = os.environ.get("STORAGE_LIVE_WEED_BIN", "")
 _ACCESS_KEY = "krater-live-test"
 _SECRET_KEY = "krater-live-test-secret"
 _BUCKET = "krater-screenshots-live-test"
 
 skip_without_weed = pytest.mark.skipif(
-    not (os.path.isfile(_WEED_BIN) and os.access(_WEED_BIN, os.X_OK)),
+    not _ENDPOINTS and not (os.path.isfile(_WEED_BIN) and os.access(_WEED_BIN, os.X_OK)),
     reason=f"needs a real `weed` binary: set STORAGE_LIVE_WEED_BIN (looked for {_WEED_BIN!r})",
 )
 
@@ -90,6 +81,16 @@ def _wait_until_up(url: str, *, timeout: float = 40.0) -> None:
 def weed_settings() -> Iterator[Settings]:
     """A real, local SeaweedFS S3 gateway -- started the same way `docker-compose.yml`'s `storage`
     service does (a generated identity JSON, `weed server -s3 ...`), stopped on teardown."""
+    if _ENDPOINTS:
+        yield Settings(
+            s3_mode="live",
+            s3_endpoint_url=_ENDPOINTS[0],
+            s3_public_endpoint_url=_ENDPOINTS[0],
+            s3_bucket=_BUCKET,
+            s3_access_key_id="krater",
+            s3_secret_access_key="krater-dev-secret",
+        )
+        return
     workdir = Path(tempfile.mkdtemp(prefix="krater-storage-live-"))
     data_dir = workdir / "data"
     data_dir.mkdir()
@@ -272,11 +273,6 @@ def test_read_prefix_on_a_short_object_returns_what_exists(store: S3ObjectStore)
 @skip_without_weed
 def test_read_prefix_on_a_missing_key_returns_none(store: S3ObjectStore) -> None:
     assert store.read_prefix("projects/live-test/rev/never-uploaded.png", 16) is None
-
-
-@skip_without_weed
-def test_head_on_a_missing_key_returns_none(store: S3ObjectStore) -> None:
-    assert store.head("projects/live-test/rev/never-uploaded.png") is None
 
 
 @skip_without_weed

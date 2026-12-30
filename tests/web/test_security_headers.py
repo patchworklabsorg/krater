@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from krater.config import get_settings
@@ -41,17 +42,34 @@ def test_csp_includes_the_s3_public_origin(client: TestClient, monkeypatch) -> N
     assert "form-action 'self' http://storage.example.com:8333" in csp
 
 
-def test_csp_lets_the_browser_upload_to_the_image_store_only_with_scans_on(client: TestClient, monkeypatch) -> None:
+@pytest.mark.parametrize("on", ["compute_image_scans", "compute_sif_uploads_unscanned"])
+def test_csp_lets_the_browser_upload_to_the_image_store_only_with_uploads_on(
+    client: TestClient, monkeypatch, on
+) -> None:
     settings = get_settings()
     monkeypatch.setattr(settings, "compute_mode", "vast")
     monkeypatch.setattr(settings, "s3_public_endpoint_url", "https://files.example.com")
+    monkeypatch.setattr(settings, "compute_image_s3_endpoint_url", "http://images:8333")
     monkeypatch.setattr(settings, "compute_image_s3_public_endpoint_url", "https://images.example.com/")
     assert "images.example.com" not in client.get("/").headers["Content-Security-Policy"]
 
-    monkeypatch.setattr(settings, "compute_image_scans", True)
+    monkeypatch.setattr(settings, on, True)
     csp = client.get("/").headers["Content-Security-Policy"]
-    assert "connect-src 'self' https://files.example.com https://images.example.com;" in csp
+    # The command bar's peers follow on the same directive, so match the start of it rather than the whole.
+    assert "connect-src 'self' https://files.example.com https://images.example.com " in csp
     assert csp.count("images.example.com") == 1  # to connect to, and nothing else
+
+
+def test_csp_lets_the_browser_reach_a_compute_store_of_its_own(client: TestClient, monkeypatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "s3_public_endpoint_url", "https://files.example.com")
+    monkeypatch.setattr(settings, "compute_s3_endpoint_url", "https://jobs.example.com")
+
+    csp = client.get("/").headers["Content-Security-Policy"]
+    assert "connect-src 'self' https://files.example.com https://jobs.example.com " in csp
+    # A form's redirect to a file: `POST /admin/archives/{id}/files/{id}`.
+    assert "form-action 'self' https://files.example.com https://jobs.example.com;" in csp
+    assert csp.count("jobs.example.com") == 2
 
 
 def test_csp_falls_back_to_self_only_without_a_configured_s3_origin(client: TestClient, monkeypatch) -> None:
@@ -82,7 +100,12 @@ def test_error_pages_also_carry_the_headers(client: TestClient) -> None:
 # No inline scripts / event-handler attributes anywhere in the templates that actually render.
 # --------------------------------------------------------------------------------------------------
 
-_INLINE_SCRIPT = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>", re.IGNORECASE)
+# A `<script>` with no `src`, except a data block. `type="application/json"` is not executed: the browser
+# treats it as data for another script to read, and `script-src` does not apply to it (the ⌘K command bar
+# gets its app registry that way). Any other type, or none, is an inline script and is blocked by the CSP.
+_INLINE_SCRIPT = re.compile(
+    r"""<script(?![^>]*\bsrc=)(?![^>]*\btype\s*=\s*["']application/json["'])[^>]*>""", re.IGNORECASE
+)
 _INLINE_EVENT_HANDLER = re.compile(r"""\son\w+\s*=\s*["']""", re.IGNORECASE)
 
 

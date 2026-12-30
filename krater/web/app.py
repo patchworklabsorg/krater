@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+import sqlalchemy as sa
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -36,6 +37,7 @@ from krater.web.routers import (
     admin_archives,
     admin_drafts,
     admin_images,
+    admin_tests,
     api,
     auth,
     builds,
@@ -46,6 +48,9 @@ from krater.web.routers import (
     gallery,
     help_pages,
     image_registry,
+    inputs,
+    job_shell,
+    job_tools,
     pages,
     partner_agent,
     past_projects,
@@ -53,6 +58,7 @@ from krater.web.routers import (
     projects,
     reviews,
     runner,
+    search,
     sifs,
     slack_interactions,
     stash_events,
@@ -95,6 +101,10 @@ def _recover_session(request: Request) -> None:
             session.rollback()
         except SQLAlchemyError:
             request.state.nav_user = None  # the database is gone: a page without the admin links
+    elif user is not None and sa.inspect(user).expired_attributes:
+        # The request's session is closed by now (`get_session`), and closing it after a failed write made it forget
+        # what it had read. The header then goes by what the session cookie remembers (`nav_is_admin`).
+        request.state.nav_user = None
 
 
 _STORAGE_DOWN = "Krater's file storage didn't answer. Try again in a minute."
@@ -188,17 +198,22 @@ def create_app() -> FastAPI:
     app.include_router(funders.router)
     app.include_router(account.router)
     app.include_router(compute_admin.router)
+    app.include_router(admin_tests.router)
     # Before `compute`, whose /projects/{id}/compute/{job}/{action} would take /admin-access.
+    app.include_router(job_tools.router)  # before the next: its /compute/compare is no job's id
     app.include_router(compute.router)
     app.include_router(runner.router)
     app.include_router(partner_agent.router)
+    app.include_router(job_shell.router)
     app.include_router(image_registry.router)
     app.include_router(builds.router)
     app.include_router(definitions.router)
     app.include_router(sifs.router)
+    app.include_router(inputs.router)
     app.include_router(gallery.router)
     app.include_router(pricing.router)
     app.include_router(help_pages.router)
+    app.include_router(search.router)
     app.include_router(slack_interactions.router)
     app.include_router(stash_events.router)
     app.include_router(api.router)

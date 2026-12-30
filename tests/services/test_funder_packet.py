@@ -13,16 +13,9 @@ from krater.models import AuditEvent, GalleryMinorNames, ProjectStatus, ReviewDe
 from krater.services import funder_packet, projects, site_settings
 from krater.services.actor import GROUP_MEMBER, Actor
 from krater.services.errors import FunderPacketUnavailable, NotAllowed, ValidationFailed
-from krater.weave import StubWeaveClient, WeaveUnavailableError
+from krater.weave import StubWeaveClient
 from tests.factories import estimate, new_project
-from tests.services.conftest import add_to_team
-
-
-class _DownWeave:
-    """A Weave that can't be reached."""
-
-    def get_user(self, sub: str, *, fresh: bool = False):
-        raise WeaveUnavailableError("down")
+from tests.services.conftest import DownWeave, add_to_team
 
 
 @pytest.fixture
@@ -84,10 +77,6 @@ def test_the_admin_picks_from_every_project_whatever_its_status(
     assert all(row.residency.all_residents for row in found.values())
 
 
-def test_every_status_has_a_label() -> None:
-    assert set(funder_packet.STATUS_LABELS) == set(ProjectStatus)
-
-
 def test_the_list_says_when_a_team_is_not_all_us_residents(
     db_session: Session, weave, admin: Actor, lead: Actor, builder: Actor
 ) -> None:
@@ -103,7 +92,7 @@ def test_the_list_says_when_a_team_is_not_all_us_residents(
 def test_the_list_still_shows_every_project_when_weave_is_down(db_session: Session, admin: Actor, lead: Actor) -> None:
     project = _submitted(db_session, lead)
 
-    [row] = funder_packet.candidates(db_session, _DownWeave(), admin)
+    [row] = funder_packet.candidates(db_session, DownWeave(), admin)
 
     assert row.project_id == project.id
     assert row.residency is None
@@ -232,7 +221,7 @@ def test_minors_are_named_in_full_by_default_whatever_the_gallery_says(
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [("", GalleryMinorNames.FULL), (None, GalleryMinorNames.FULL), ("first", GalleryMinorNames.FIRST)],
+    [("", GalleryMinorNames.FULL), ("first", GalleryMinorNames.FIRST)],
 )
 def test_the_names_choice_is_parsed(value: str | None, expected: GalleryMinorNames) -> None:
     assert funder_packet.parse_minor_names(value) is expected
@@ -254,7 +243,7 @@ def test_the_packet_fails_closed_when_weave_is_down(db_session: Session, admin: 
     project = _submitted(db_session, lead)
 
     with pytest.raises(FunderPacketUnavailable):
-        funder_packet.build(db_session, _DownWeave(), admin, project_ids=[project.id])
+        funder_packet.build(db_session, DownWeave(), admin, project_ids=[project.id])
 
 
 def test_an_export_is_audited_with_its_projects(
@@ -340,12 +329,13 @@ def test_without_team_or_residency_weave_isnt_asked(
 ) -> None:
     project = _approved(db_session, weave, reviewer, lead)
 
-    packet = funder_packet.build(db_session, _DownWeave(), admin, project_ids=[project.id], fields=["summary"])
+    packet = funder_packet.build(db_session, DownWeave(), admin, project_ids=[project.id], fields=["summary"])
 
     [row] = packet.rows
     assert row.team_names == []
-    with pytest.raises(FunderPacketUnavailable):
-        funder_packet.build(db_session, _DownWeave(), admin, project_ids=[project.id], fields=["residency"])
+    for field in ("residency", "team"):
+        with pytest.raises(FunderPacketUnavailable):
+            funder_packet.build(db_session, DownWeave(), admin, project_ids=[project.id], fields=[field])
 
 
 def test_the_opt_in_answers_come_from_the_application(

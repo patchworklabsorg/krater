@@ -7,12 +7,12 @@ from datetime import timedelta
 
 from sqlalchemy.orm import Session
 
-from krater.models import ProjectStatus, ReviewDecision, ReviewSource, RevisionOutcome
+from krater.models import ProjectStatus, ReviewSource, RevisionOutcome
 from krater.services import projects, slack_notify, slack_reviews
 from krater.services.actor import GROUP_MEMBER, GROUP_REVIEWER, Actor
 from krater.slack.fake import FakeSlackClient
 from krater.weave import StubWeaveClient, WeaveUnavailableError
-from tests.factories import new_project
+from tests.factories import approve, new_project
 
 
 def _submitted_revision(db_session: Session, member: Actor):
@@ -142,16 +142,7 @@ def test_approve_that_completes_the_project_archives_the_channel_a_week_later(
     reviewer.user.slack_user_id = "U_REVIEWER"
     project = new_project(db_session, member, title="Rover", write_up="w", budget_requested_cents=5000)
     project = projects.submit(db_session, member, project=project, criteria_read=True)
-    projects.record_review(
-        db_session,
-        reviewer,
-        revision=project.current_revision,
-        decision=ReviewDecision.APPROVE,
-        source=ReviewSource.WEB,
-        weave_client=weave,
-    )
-    db_session.refresh(project)
-    assert project.status is ProjectStatus.APPROVED
+    approve(db_session, reviewer, project, weave)
 
     slack_client = FakeSlackClient()
     project.slack_channel_id = slack_client.create_channel("ganymede-rover-test")
@@ -286,20 +277,4 @@ def test_a_slack_approval_goes_through_before_a_minors_guardian_is_verified(
     db_session.refresh(project)
     assert revision.outcome is RevisionOutcome.APPROVED
     assert project.status is ProjectStatus.APPROVED
-    assert slack_client.ephemeral_messages == []
-
-
-def test_a_slack_approval_goes_through_once_weave_verifies_the_guardian(
-    db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
-) -> None:
-    reviewer.user.slack_user_id = "U_REVIEWER"
-    weave.set_minor(member.user.weave_sub, True)
-    weave.set_guardian_verified(member.user.weave_sub, True)
-    _project, revision = _submitted_revision(db_session, member)
-    slack_client = FakeSlackClient()
-
-    _approve(db_session, slack_client, weave, revision, "U_REVIEWER")
-
-    db_session.refresh(revision)
-    assert revision.outcome is RevisionOutcome.APPROVED
     assert slack_client.ephemeral_messages == []

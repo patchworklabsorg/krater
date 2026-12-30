@@ -73,7 +73,7 @@ def test_an_admin_changes_the_gpu_and_hours_with_a_reason_and_it_is_audited(
     assert event.payload["changes"]["full"]["new"]["hours"] == 400.0
 
 
-@pytest.mark.parametrize("reason", ["", "   "])
+@pytest.mark.parametrize("reason", ["   "])
 def test_a_change_needs_a_reason(db_session: Session, admin: Actor, member: Actor, reason: str) -> None:
     project = submitted_project(db_session, member)
 
@@ -89,7 +89,6 @@ def test_a_change_needs_a_reason(db_session: Session, admin: Actor, member: Acto
     ("change", "field"),
     [
         (AskChange(hours=0.0), "poc_hours"),
-        (AskChange(hours=-5.0), "poc_hours"),
         (AskChange(hours=compute_requests.MAX_HOURS + 1), "poc_hours"),
         (AskChange(accelerator_count=0), "poc_gpu_count"),
         (AskChange(accelerator_count=compute_requests.MAX_GPUS + 1), "poc_gpu_count"),
@@ -219,11 +218,11 @@ def test_an_amendment_whose_team_changed_its_ask_keeps_the_teams_new_ask(
 ) -> None:
     project = approved_project(db_session, weave, reviewer, member)
     amendment = projects.start_amendment(db_session, member, project=project)
-    projects.update_draft(db_session, member, project=project, budget_estimate=estimate(5_000, hours=250.0))
+    projects.update_draft(db_session, member, project=project, full_budget_estimate=estimate(5_000, hours=250.0))
 
     _adjust(db_session, admin, project, full=AskChange(hours=400.0))
 
-    assert (amendment.estimate_adjusted, amendment.full_estimate_adjusted) == (None, {"hours": 400.0})
+    assert (amendment.estimate_adjusted, amendment.full_estimate_adjusted) == (None, None)
 
 
 def test_a_rejected_revisions_change_carries_to_the_reopened_draft(

@@ -155,6 +155,7 @@ def test_the_base_image_is_pointed_out_when_it_can_change_or_is_unusual() -> Non
     + ["curl ", "curl |", "wget | ", "curl | sh ", "chmod ", "chmod u", "chmod +", "chmod 4", "install -m ", "bash <( "]
     + ["base64 ", "eval", "xxd ", "git ", "git+", "setcap", "0", "+x", "a", " ", "curl a", "curl \\\n", "x |\n", "{\n"],
 )
+@pytest.mark.timed
 def test_no_text_takes_long_to_read(piece) -> None:
     """The author chooses the text, and the portal reads it in a request."""
     body = (piece * 60_000)[:60_000]
@@ -168,6 +169,7 @@ def test_no_text_takes_long_to_read(piece) -> None:
     assert time.process_time() - started < 1
 
 
+@pytest.mark.timed
 def test_no_mix_of_lines_takes_long_to_read() -> None:
     pieces = [
         "# c \\\n",

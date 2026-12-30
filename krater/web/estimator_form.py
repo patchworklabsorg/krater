@@ -18,8 +18,8 @@ from sqlalchemy.orm import Session
 
 from krater.config import Settings
 from krater.services import pricing
+from krater.services.budget import format_cents
 from krater.services.errors import ValidationFailed
-from krater.web.money import format_cents
 
 #: The GPU `<select>` value for a card Krater has no price for; the team names it and gives its hourly price.
 OTHER_GPU = "other"

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from krater.models import ComputeJob, DefinitionBuild, DefinitionFile, ImageCopy, ImageImport, SifUpload
 from krater.models.definition_file import BUILD_UPLOADED
 from krater.models.sif_upload import SIF_UPLOADED
+from krater.providers.types import OfferQuery
 from krater.storage import ObjectStore, StorageError, StorageUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,17 @@ def for_job(job: ComputeJob) -> Sif | None:
     if found is None or not found.ready:
         return None
     return Sif(key=found.sif_key, sha256=found.sif_sha256, bytes=found.sif_bytes, signed_by=found.signed_by)
+
+
+def on_disk(query: OfferQuery, job: ComputeJob) -> OfferQuery:
+    """`query` with what `job` needs on a machine's disk beside its own files."""
+    image = for_job(job)
+    return replace(
+        query,
+        project_id=str(job.project_id),
+        sif_sha256=image.sha256 if image else None,
+        sif_bytes=image.bytes if image else None,
+    )
 
 
 def own(job: ComputeJob) -> OwnSif | None:

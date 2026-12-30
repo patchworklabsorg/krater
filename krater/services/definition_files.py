@@ -15,7 +15,7 @@ from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import definition_build, definition_text
+from krater.compute import auto_build, definition_build, definition_text
 from krater.config import get_settings
 from krater.models import ComputeJob, DefinitionBuild, DefinitionFile, Project, ProjectStatus
 from krater.models.compute_job import ACTIVE_JOB_STATES
@@ -121,6 +121,8 @@ def decide(
     if definition.project.status not in SUBMIT_STATUSES:
         raise InvalidState(f"The project is {definition.project.status.value}.")
     _decided(definition, actor, DEFINITION_APPROVED if approve else DEFINITION_REFUSED, reason, now)
+    if approve:
+        auto_build.approved(actor, definition, now=now)
     action = AUDIT_APPROVED if approve else AUDIT_REFUSED
     audit.record(session, actor, action, project=definition.project, payload=_payload(definition), reason=reason)
 
@@ -137,6 +139,7 @@ def revoke(session: Session, actor: Actor, *, definition: DefinitionFile, reason
     if definition.state != DEFINITION_APPROVED:
         raise InvalidState(f"Version {definition.version} is {definition.state}, not approved.")
     _decided(definition, actor, DEFINITION_REVOKED, reason, now)
+    auto_build.unwant(definition)
     open_builds = session.scalars(
         sa.select(DefinitionBuild)
         .where(

@@ -16,6 +16,7 @@ import (
 // it is under Agent.mu but for what never changes: the first line.
 type agentJob struct {
 	ID, Label, Project string
+	Cluster            string // blank: it isn't one of a cluster's machines
 	machine            *machine
 	gpus               []GPUDevice
 	disk               int64 // bytes it asked for
@@ -28,9 +29,11 @@ type agentJob struct {
 	stopping      time.Time
 	why           string // it was asked to stop
 	killing       bool
-	sharesFolder  bool // it has the project's shared folder, or had it
-	sharedFull    bool // the runner didn't start it for that
-	unverified    bool // its image failed the check, so nothing of it ran
+	sharesFolder  bool  // it has the project's shared folder, or had it
+	sharedFull    bool  // the runner didn't start it for that
+	unverified    bool  // its image failed the check, so nothing of it ran
+	copies        int64 // bytes that its cluster's checkpoint copies may take here
+	lent          int64 // bytes of its model that were in the store when it came (lendModels)
 
 	cancel context.CancelFunc
 	proc   jobProcess
@@ -43,6 +46,7 @@ type jobRecord struct {
 	Machine string      `json:"machine"`
 	Label   string      `json:"label"`
 	Project string      `json:"project"`
+	Cluster string      `json:"cluster,omitempty"`
 	GPUs    []GPUDevice `json:"gpus"`
 }
 
@@ -76,6 +80,7 @@ func (a *Agent) findOldJobs() error {
 		var record jobRecord
 		if data, err := os.ReadFile(filepath.Join(folder, recordFile)); err == nil && json.Unmarshal(data, &record) == nil {
 			j.Label, j.Project, j.gpus, j.sharesFolder = record.Label, record.Project, record.GPUs, true
+			j.Cluster = record.Cluster
 			for _, m := range a.machines {
 				if m.ID == record.Machine {
 					j.machine = m
@@ -95,6 +100,7 @@ func (a *Agent) findOldJobs() error {
 			a.checkShared(j)
 			a.finished(j)
 			a.emptyShared(j.Project)
+			a.countShared(j.Project)
 		}()
 	}
 	return nil
@@ -123,7 +129,7 @@ func (a *Agent) assign(m *machine, job assignment) {
 		return
 	}
 	j := &agentJob{ID: job.ID, Label: printable(truncate(job.Label, 100)), Project: job.Project, machine: m, phase: phaseStarting,
-		disk: job.DiskGB << 30, runnerSHA: job.RunnerSHA256}
+		disk: job.DiskGB << 30, runnerSHA: job.RunnerSHA256, Cluster: job.Cluster}
 	folder := filepath.Join(a.State, "jobs", j.ID)
 	err := a.accept(m, j, job, folder)
 	a.jobs[j.ID] = j
@@ -137,6 +143,7 @@ func (a *Agent) assign(m *machine, job assignment) {
 	var ctx context.Context
 	ctx, j.cancel = context.WithCancel(context.Background())
 	a.images.hold(j.sif.SHA256, 1)
+	a.lookAhead() // a job's download comes first
 	go a.live(ctx, j, job, folder)
 }
 
@@ -167,6 +174,8 @@ func (a *Agent) accept(m *machine, j *agentJob, job assignment, folder string) e
 		return errors.New("there is no runner for this machine")
 	case !uuidPattern.MatchString(job.Project):
 		return errors.New("the project has no proper id")
+	case job.Cluster != "" && !uuidPattern.MatchString(job.Cluster):
+		return errors.New("the cluster has no proper id")
 	case job.Env["KRATER_JOB_TOKEN"] == "" || !strings.HasPrefix(job.Env["KRATER_RUNNER_URL"], "https://"):
 		return errors.New("the job's environment is missing")
 	case len(job.GPUIndexes) == 0 || job.DiskGB <= 0 || job.DiskGB > 1<<20:
@@ -188,7 +197,7 @@ func (a *Agent) accept(m *machine, j *agentJob, job assignment, folder string) e
 	}
 	// Krater gives the job's environment until the first poll that reports the job, so it is on the disk before that.
 	env, err := json.Marshal(job.Env)
-	record, err2 := json.Marshal(jobRecord{m.ID, j.Label, j.Project, gpus})
+	record, err2 := json.Marshal(jobRecord{m.ID, j.Label, j.Project, j.Cluster, gpus})
 	if err = errors.Join(err, err2); err == nil {
 		err = os.Mkdir(folder, 0o700)
 	}
@@ -244,6 +253,7 @@ func (a *Agent) live(ctx context.Context, j *agentJob, job assignment, folder st
 	a.checkShared(j) // before the poll that frees its GPUs for the project's next job
 	a.finished(j)
 	a.emptyShared(j.Project)
+	a.countShared(j.Project)
 }
 
 var killEvery = 5 * time.Second
@@ -251,6 +261,7 @@ var killEvery = 5 * time.Second
 func (a *Agent) finished(j *agentJob) {
 	a.mu.Lock()
 	j.gone = true
+	a.forgetWritten()
 	a.mu.Unlock()
 	a.wake()
 }
@@ -302,7 +313,7 @@ func (a *Agent) emptyShared(project string) {
 		return out
 	}
 	// Until the mark is off, no job gets the folder (shareFolder).
-	if a.shared.Empty(project, sharing) {
+	if a.shared.Empty(project, "it is full, or its files can't be counted", sharing) {
 		a.mu.Lock()
 		delete(a.full, project)
 		a.mu.Unlock()
@@ -342,6 +353,60 @@ func (a *Agent) shareFolder(ctx context.Context, j *agentJob) (string, error) {
 	}
 }
 
+// --- a cluster's checkpoint copies ---
+
+// copiesFolder gives the job its cluster's folder, and how much it may hold: as much as the job's own disk, or what the
+// machine has left. Blank: too little is left, and the cluster has no copies here.
+func (a *Agent) copiesFolder(j *agentJob) (string, int64) {
+	if j.Cluster == "" {
+		return "", 0
+	}
+	folder, err := a.clusters.Folder(j.Cluster)
+	if err != nil {
+		logf("%s: no folder for checkpoint copies: %v", j.Label, err)
+		return "", 0
+	}
+	used, err := a.Host.Used(folder)
+	if err != nil {
+		logf("%s: its cluster's checkpoint copies can't be counted: %v", j.Label, err)
+		return "", 0
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	spare, err := a.spare()
+	// The cluster's next job here must still fit by what Krater then reads (disk), or the machine that has the copies is
+	// the one that it can't have. It needs just what this one gives back. But each kind of GPU here shows only its part
+	// of the free disk, so for each other kind as much must be free again. The 1 GB is for rounding.
+	spare -= int64(len(a.machines)-1)*(j.disk+roundUpGB(j.sif.Bytes)<<30+a.Config.SharedGB<<30) + 1<<30
+	most := min(used+max(spare, 0), j.disk)
+	if err != nil || most < leastCopies {
+		logf("%s: there is no room for checkpoint copies", j.Label)
+		return "", 0
+	}
+	j.copies = most
+	return folder, most
+}
+
+const leastCopies = 1 << 30
+
+func (a *Agent) liveClusters() map[string]bool {
+	out := map[string]bool{}
+	for _, j := range a.held(nil) {
+		out[j.Cluster] = out[j.Cluster] || !j.gone
+	}
+	return out
+}
+
+// forget removes the copies of a cluster that is over. While a job of it is here, the next answers ask again.
+func (a *Agent) forget(cluster string) {
+	if _, err := os.Lstat(filepath.Join(a.State, "clusters", cluster)); err != nil {
+		return
+	}
+	if a.clusters.Empty(cluster, "it is over", a.liveClusters) {
+		a.clusters.Clean(a.liveClusters)
+	}
+}
+
 // keepFree is the disk that must stay free: the machine's own, and what the jobs here may still write.
 func (a *Agent) keepFree() int64 {
 	left := func(most int64, folders ...string) int64 {
@@ -354,8 +419,15 @@ func (a *Agent) keepFree() int64 {
 	for _, j := range a.held(nil) {
 		if !j.gone {
 			data := filepath.Join(a.State, "jobs", j.ID, "data")
-			keep += left(j.disk, data, filepath.Join(filepath.Dir(data), "work"))
+			own := left(j.disk, data, filepath.Join(filepath.Dir(data), "work"))
+			if lent, err := a.Host.Used(filepath.Join(filepath.Dir(data), "models")); err == nil {
+				own = max(own-lent, 0) // of its model, for which its disk has room
+			}
+			keep += own
 			projects[j.Project] = true
+			if j.copies > 0 {
+				keep += left(j.copies, filepath.Join(a.State, "clusters", j.Cluster))
+			}
 		}
 	}
 	for project := range projects {
@@ -391,6 +463,7 @@ func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder 
 		}
 		return notStarted(errUnverified.Error(), err)
 	}
+	a.lendModels(j, folder, job.Models) // before anything makes room
 	image, err := a.images.Get(ctx, func() SIF { return latest().sif })
 	switch {
 	case errors.Is(err, errWrongImage) && len(a.Config.ImageKeys) > 0:
@@ -411,10 +484,11 @@ func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder 
 	if err != nil {
 		return notStarted("the project's shared folder can't be made", err)
 	}
-	// After the image, and by the latest answer: a deploy of Krater's replaces the runner at any time.
+	// After the image, and by the latest answer: a deploy of Krater's replaces the runner at any time. It comes only from
+	// the Krater of this machine's configuration, whatever address the job names.
 	runner := ""
 	for bad := 0; ; {
-		runner, err = fetchRunner(ctx, a.HTTP, filepath.Join(a.State, "runners"), job.Env["KRATER_RUNNER_URL"], latest().runnerSHA)
+		runner, err = fetchRunner(ctx, a.HTTP, filepath.Join(a.State, "runners"), a.Config.KraterURL, latest().runnerSHA)
 		if err == nil {
 			break
 		}
@@ -434,11 +508,12 @@ func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder 
 	if err := a.images.makeRoom("", 0); err != nil {
 		return notStarted("the machine's disk is almost full", err)
 	}
-	spec := a.spec(j.gpus, job.DiskGB<<30)
+	spec := a.spec(j.gpus, job.DiskGB<<30, a.usableRelays(job.Relays))
 	spec.SIF, spec.SIFBytes, spec.SIFSHA256 = image, job.SIF.Bytes, job.SIF.SHA256
 	if sharedFolder != "" {
 		spec.Shared, spec.SharedScope, spec.Limits.SharedBytes = sharedFolder, "machine", a.Config.SharedGB<<30
 	}
+	spec.Copies, spec.Limits.CopiesBytes = a.copiesFolder(j)
 
 	proc, err := a.start(ctx, j, folder, runner, spec)
 	if errors.Is(err, errAccount) {
@@ -503,6 +578,7 @@ func (a *Agent) start(ctx context.Context, j *agentJob, folder, runner string, s
 	if err := a.writeStopBy(j.ID, j.machine.over); err != nil {
 		return nil, err
 	}
+	a.sharedUse.change(j.Project)
 	proc, err := a.Host.Start(j.ID, folder, runner, spec)
 	if err != nil {
 		return nil, err
@@ -512,14 +588,27 @@ func (a *Agent) start(ctx context.Context, j *agentJob, folder, runner string, s
 }
 
 // spec is what every job on these GPUs gets, and what the escape test gets.
-func (a *Agent) spec(gpus []GPUDevice, disk int64) JobSpec {
+func (a *Agent) usableRelays(named []int) []int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.relays.usable(a.Config.Relay, named)
+}
+
+func (a *Agent) spec(gpus []GPUDevice, disk int64, relays []int) JobSpec {
 	limits := a.Host.Limits(float64(len(gpus)) / float64(a.places()))
 	limits.Processes = a.Config.ProcessesPerGPU * int64(len(gpus))
 	limits.DiskBytes, limits.DiskReserve = disk, a.Config.ReserveDiskGB<<30
 	place := a.place(gpus[0].UUID)
 	relay := a.Config.Relay
-	return JobSpec{Version: jobSpecVersion, GPUs: gpus, Limits: limits, SiteNetworks: *a.Config.SiteNetworks, Resolvers: a.Config.Resolvers,
-		Relay: RelaySpec{Endpoint: relay.Endpoint, PublicKey: relay.PublicKey, KeyFile: a.keys[place].File, Address: relay.Addresses[place]}}
+	all, endpoints := append([]string{relay.Endpoint}, relay.More...), []string{}
+	for _, n := range relay.order(relays) {
+		endpoints = append(endpoints, all[n])
+	}
+	if a.models != nil {
+		limits.ModelsBytes = a.modelsBytes()
+	}
+	return JobSpec{Version: jobSpecVersion, Models: a.modelsAt, GPUs: gpus, Limits: limits, SiteNetworks: *a.Config.SiteNetworks, Resolvers: a.Config.Resolvers,
+		Relay: RelaySpec{Endpoint: endpoints[0], More: endpoints[1:], PublicKey: relay.PublicKey, KeyFile: a.keys[place].File, Address: relay.Addresses[place]}}
 }
 
 // place is a GPU's number among all that Krater may use. A job has the place of its first GPU at the relay.
@@ -549,7 +638,7 @@ const (
 func (a *Agent) doubt() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.proven, a.proveAt = false, time.Now()
+	a.proven, a.proveAt, a.relays.passed, a.shells = false, time.Now(), nil, shellProof{}
 	a.doubts++
 	logf("a job's sandbox failed its check: this machine takes no job until the escape test passes")
 }
@@ -601,14 +690,16 @@ func (a *Agent) otherRunner(sha string) {
 }
 
 // askForRunner looks if Krater serves another runner than the one that doesn't fit. Without a job, no answer names one.
-func (a *Agent) askForRunner(ctx context.Context) {
+// `done` closes when the look is over; it is nil when there was none to begin.
+func (a *Agent) askForRunner(ctx context.Context) (done chan struct{}) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.misfit == "" || time.Since(a.servedAt) < runnerAgain {
-		return
+		return nil
 	}
-	a.servedAt = time.Now()
+	a.servedAt, done = time.Now(), make(chan struct{})
 	go func() {
+		defer close(done)
 		path, sha, err := getRunner(ctx, a.HTTP, filepath.Join(a.State, "runners"), a.Config.KraterURL)
 		if err != nil {
 			return
@@ -618,6 +709,7 @@ func (a *Agent) askForRunner(ctx context.Context) {
 		defer a.mu.Unlock()
 		a.otherRunner(sha)
 	}()
+	return done
 }
 
 // prove runs the escape test when it is due. After a doubt about the sandbox that is when no job is here. After the
@@ -626,21 +718,49 @@ func (a *Agent) askForRunner(ctx context.Context) {
 func (a *Agent) prove(ctx context.Context) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if (a.proven && !a.relayAway) || a.proving || a.busy != "" || time.Now().Before(a.proveAt) || (!a.proven && !a.idle()) {
+	if a.proving || a.busy != "" {
 		return
+	}
+	server, more, shell := 0, false, false
+	if a.proven && !a.relayAway && !a.relays.recheck {
+		if server, more = a.relays.untested(a.Config.Relay); !more {
+			if shell = a.shells.due(); !shell {
+				a.relays.trying = false
+				return
+			}
+			server = a.relays.next(a.Config.Relay)
+		}
+		if !a.quiet() {
+			return
+		}
+	} else {
+		if time.Now().Before(a.proveAt) || (!a.proven && !a.idle()) {
+			return
+		}
+		server = a.relays.next(a.Config.Relay)
+		more = a.proven && len(a.Config.Relay.More) > 0 && !a.relays.passed[server]
 	}
 	taken := a.taken()
 	for _, m := range a.machines {
 		for _, g := range m.GPUs {
 			if !a.proving && !taken[g.UUID] && m.absent == 0 { // a GPU that doesn't answer fails the test for nothing
 				a.proving = true
-				go a.runProof(ctx, g.GPUDevice, a.doubts)
+				go a.runProof(ctx, g.GPUDevice, a.doubts, server, more, shell)
 			}
 		}
 	}
 }
 
-func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts int) {
+// The machines' updates look for these in the journal (setup-machine.sh).
+const (
+	saysHolds  = "the sandbox holds: this machine takes jobs"
+	saysUnsafe = "THIS MACHINE CAN'T RUN JOBS SAFELY"
+	saysBusy   = "what keeps this machine from jobs: "
+)
+
+// runProof runs the escape test over one server of the relay. more: the sandbox itself passed before, over another one.
+// shell: it passed, and this is the one with a shell.
+func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts, server int, more, shell bool) {
 	ctx, cancel := context.WithTimeout(ctx, proveMax)
 	defer cancel()
 	go func() { // the partner's own use comes first
@@ -659,35 +779,80 @@ func (a *Agent) runProof(ctx context.Context, gpu GPUDevice, doubts int) {
 	if err := os.Mkdir(folder, 0o700); err != nil {
 		logf("the escape test has no folder: %v", err)
 	} else {
-		spec := a.spec([]GPUDevice{gpu}, 1<<30)
+		spec := a.spec([]GPUDevice{gpu}, 1<<30, []int{server}) // only over this one
 		spec.Limits.MemoryBytes, spec.Limits.CPUs, spec.Limits.Processes = min(spec.Limits.MemoryBytes, 2<<30), 1, 512
 		logf("running the escape test")
-		code = a.Host.Prove(ctx, folder, spec)
+		code = a.Host.Prove(ctx, folder, spec, shell)
 		removeFolder(folder)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.proving = false
+	if shell {
+		if doubts == a.doubts {
+			a.shellTested(code, code == ExitInterrupted && ctx.Err() == context.Canceled)
+		}
+		go a.wake()
+		return
+	}
+	if more && doubts == a.doubts {
+		a.serverTested(server, code, code == ExitInterrupted && ctx.Err() == context.Canceled)
+		go a.wake()
+		return
+	}
 	// Only what says nothing about the sandbox is named here. All else is a hole, and ends the jobs that run.
 	switch {
 	case code == 0 && doubts != a.doubts:
 		a.proveAt = time.Now() // a job found something after this test began
 	case code == 0:
 		a.proven, a.relayAway = true, false
-		logf("the sandbox holds: this machine takes jobs")
+		a.relays.pass(server)
+		a.relays.failed, a.relays.recheck = 0, false
+		logf(saysHolds)
 	case code == ExitInterrupted && ctx.Err() == context.Canceled:
 		a.proveAt = time.Now()
 	case code == ExitNoRelay, code == ExitNoInternet:
 		a.relayAway, a.proveAt = true, time.Now().Add(relayAgain)
+		a.relays.failed++
 		logf("the relay, or the address that says who asks, doesn't answer: this machine takes no job until it does")
 	case code == ExitNotReady, code == ExitInterrupted && ctx.Err() == context.DeadlineExceeded:
 		a.proveAt = time.Now().Add(testAgain)
 		logf("the escape test got to no answer. The next one is in %s", testAgain)
 	default:
-		a.proven, a.proveAt = false, time.Now().Add(proveAgain)
-		logf("THIS MACHINE CAN'T RUN JOBS SAFELY, so it takes none. The lines above say why. The next test is in an hour, or when the agent starts again")
+		a.proven, a.proveAt, a.shells = false, time.Now().Add(proveAgain), shellProof{}
+		a.relays.passed, a.relays.recheck = nil, false
+		logf(saysUnsafe + ", so it takes none. The lines above say why. The next test is in an hour, or when the agent starts again")
 	}
 	go a.wake()
+}
+
+// shellProof is the result of the escape test with a shell.
+type shellProof struct {
+	passed, failed bool
+	at             time.Time // not before
+}
+
+func (p shellProof) due() bool { return !p.passed && !p.failed && !time.Now().Before(p.at) }
+
+// shellTested notes that result. After a hole, the machine's jobs have no shell until the agent starts again. The
+// hole may be one that only the shell makes, or one of every job's, which came after the test without a shell. So that
+// test runs again now, and until it passes no new job comes. a.mu is held.
+func (a *Agent) shellTested(code int, stopped bool) {
+	switch {
+	case stopped:
+		return // the partner's own use came first: again when that is over
+	case code == 0:
+		a.shells.passed = true
+		logf("the sandbox holds with a shell too: jobs here can have one")
+	case code == ExitNoRelay, code == ExitNoInternet, code == ExitNotReady, code == ExitInterrupted:
+		a.shells.at = time.Now().Add(testAgain)
+		logf("the escape test with a shell got to no answer: jobs here have no shell. The next one is in %s", testAgain)
+	default:
+		a.shells.failed = true
+		a.relays.recheck, a.proveAt = true, time.Now()
+		logf("THE ESCAPE TEST WITH A SHELL FAILED, so jobs here have no shell until the agent starts again. The lines above say why. The test without a shell runs again now")
+	}
+	a.relays.trying = false
 }
 
 // --- housekeeping ---
@@ -705,6 +870,9 @@ func (a *Agent) liveProjects() map[string]bool {
 // clean removes what no job needs any more: runners of old deploys, and shared folders.
 func (a *Agent) clean() {
 	a.shared.Clean(a.liveProjects)
+	a.clusters.Clean(a.liveClusters)
+	a.oldModels()
+	a.countSharedFolders(a.shared.Names(maxProjects))
 	used := map[string]bool{}
 	for _, j := range a.held(nil) {
 		used[filepath.Base(j.runner)] = true

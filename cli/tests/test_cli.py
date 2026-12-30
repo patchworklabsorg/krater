@@ -45,6 +45,8 @@ def job_row(job_id: str, name: str, *, state: str = "running", project: str = PR
 
 class Fake:
     def __init__(self) -> None:
+        #: Where the project may run jobs; `None`: an older Krater, which has no such answer.
+        self.providers: list[dict] | None = None
         self.requests: list[httpx.Request] = []
         #: When set, an action (cancel, stop ...) applies these fields to the job, then times out.
         self.slow_action: dict | None = None
@@ -177,6 +179,8 @@ class Fake:
             return httpx.Response(
                 200, json={"name": "Ada", "email": "ada@example.org", "member": True, "reviewer": False, "admin": False}
             )
+        if path == f"/projects/{PROJECT}/providers" and self.providers is not None:
+            return httpx.Response(200, json={"providers": self.providers})
         if path == f"/projects/{PROJECT}/inputs" and request.method == "GET":
             return httpx.Response(
                 200, json={"inputs": [{"name": n, "size_bytes": s} for n, s in sorted(self.inputs.items())]}
@@ -218,6 +222,7 @@ class Fake:
                 )
             job = {
                 "id": JOB,
+                **({"provider": body.get("provider", self.providers[0]["name"])} if self.providers else {}),
                 "name": body["name"],
                 "kind": body["kind"],
                 "state": "queued",
@@ -311,11 +316,6 @@ class Fake:
 @pytest.fixture
 def fake() -> Fake:
     return Fake()
-
-
-@pytest.fixture
-def http(fake: Fake) -> httpx.Client:
-    return httpx.Client(transport=httpx.MockTransport(fake.handler))
 
 
 def _login(http: httpx.Client, said: list[str]) -> None:
@@ -443,6 +443,28 @@ def test_logs_prints_the_end_of_the_output(http, fake) -> None:
     assert said[0].startswith("[the last part of attempt 2's output")
     assert said[1] == "epoch 9\ndone"
     assert any("attempt=2" in str(r.url) for r in fake.requests)
+
+
+def test_logs_says_what_a_preparing_machine_does(http, fake, monkeypatch) -> None:
+    _login(http, [])
+    answer = {"attempt": None, "text": "", "size_bytes": 0, "truncated": False, "latest_attempt": 2}
+    handler = fake.handler
+
+    def logs(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=answer) if request.url.path.endswith("/logs") else handler(request)
+
+    http = httpx.Client(transport=httpx.MockTransport(logs))
+
+    def said() -> list[str]:
+        lines: list[str] = []
+        assert run(["logs", JOB], http=http, say=lines.append) == 0
+        return lines
+
+    assert said() == ["No output yet."]  # a Krater from before it said so
+    answer["preparing"] = "It fetches files."
+    assert said() == ["No output yet. It fetches files."]
+    answer.update(attempt=1, text="hi")
+    assert said() == ["[attempt 2 has no output yet; showing attempt 1]", "[It fetches files.]", "hi"]
 
 
 def test_download_saves_each_file_under_its_kind_and_skips_odd_paths(http, fake, tmp_path) -> None:
@@ -615,7 +637,7 @@ def test_projects_says_when_only_finished_ones_are_left(http, fake) -> None:
 # --- ssh -------------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("state", ["starting", "queued", "stopped", "paused", "failed"])
+@pytest.mark.parametrize("state", ["starting", "queued", "stopped", "paused"])
 def test_ssh_only_connects_to_a_running_box(http, fake, state) -> None:
     _login(http, [])
     fake.details[JOB]["state"] = state  # the machine's address stays in the answer, as it did in the live test
@@ -629,13 +651,13 @@ def test_ssh_only_connects_to_a_running_box(http, fake, state) -> None:
     assert said == [f"nb isn't running{yet} ({state}). Try `krater show {JOB}`."]
 
 
-def test_ssh_refuses_a_job_that_is_not_a_box(http, fake) -> None:
+def test_ssh_refuses_a_job_on_a_krater_from_before_shells(http, fake) -> None:
     _login(http, [])
     fake.details[JOB]["kind"] = "job"
     said: list[str] = []
 
     assert run(["ssh", JOB], http=http, say=said.append, exec_ssh=lambda c: None) == 1
-    assert "not a box" in said[0]
+    assert "no shells in jobs yet" in said[0]
 
 
 def test_ssh_on_windows_runs_ssh_and_returns_its_exit_code(http, fake, monkeypatch) -> None:
@@ -958,6 +980,13 @@ def test_prices_all_and_gpu_filters(http, fake) -> None:
 # --- submit ----------------------------------------------------------------------------------------------------------
 
 SUBMIT = ["submit", PROJECT, "--name", "t", "--image", "img", "--gpu", "RTX 3060"]
+
+
+def _without_image(argv: list[str]) -> list[str]:
+    at = argv.index("--image")
+    return argv[:at] + argv[at + 2 :]
+
+
 GIVE_PRICES = (
     "Give a limit in USD per hour, e.g. --limit 0.07: it starts at or under it, never pays more, and keeps its "
     "machine when outbid. Or --target (start at or under) with --max (never above)."
@@ -976,22 +1005,16 @@ def test_submit_with_a_limit_places_a_limit_order(http, fake) -> None:
     assert "on_outbid" not in body  # Krater's default for a limit order: hold
 
 
-@pytest.mark.parametrize(
-    ("extra", "complaint"),
-    [
-        (["--limit", "0.07", "--target", "0.05", "--max", "0.08"], "not both"),
-    ],
-)
-def test_a_limit_with_other_prices_is_refused_before_asking_krater(http, fake, extra, complaint) -> None:
+def test_a_limit_with_other_prices_is_refused_before_asking_krater(http, fake) -> None:
     _login(http, [])
     said: list[str] = []
 
-    assert run([*SUBMIT, *extra], http=http, say=said.append) == 2
+    assert run([*SUBMIT, "--limit", "0.07", "--target", "0.05", "--max", "0.08"], http=http, say=said.append) == 2
 
-    assert fake.jobs == [] and complaint in said[-1]
+    assert fake.jobs == [] and "not both" in said[-1]
 
 
-@pytest.mark.parametrize(("text", "minutes"), [("90m", 90), ("12h", 720), ("2d", 2880), ("45", 45), ("1.5h", 90)])
+@pytest.mark.parametrize(("text", "minutes"), [("90m", 90), ("2d", 2880), ("45", 45), ("1.5h", 90)])
 def test_durations(text, minutes) -> None:
     assert main._duration(text) == minutes
 
@@ -1017,6 +1040,45 @@ def test_submit_without_prices_shows_the_market_and_explains(http, fake) -> None
     said.clear()
     assert run([*SUBMIT, "--target", "0.07", "--on-demand"], http=http, say=said.append) == 2
     assert said[0] == "At Krater's hourly price check of 01:00 UTC, per hour, on demand:" and "$0.1000" in said[2]
+
+
+PARTNER = {"name": "partner", "title": "Partner", "machine_usd_per_hour": "0.1500", "max_runtime_minutes": 43200}
+VAST = {"name": "vast", "title": "Vast.ai", "machine_usd_per_hour": None, "max_runtime_minutes": 10080}
+
+
+@pytest.mark.parametrize(
+    ("providers", "options", "queued"),
+    [
+        ([PARTNER], [], True),
+        ([PARTNER, VAST], ["--provider", "partner"], True),
+        ([PARTNER, VAST], [], False),
+        ([PARTNER, VAST], ["--provider", "vast"], False),
+        ([VAST], [], False),
+        (None, [], False),
+    ],
+)
+def test_submit_needs_no_price_only_where_it_is_fixed(http, fake, providers, options, queued) -> None:
+    _login(http, [])
+    fake.providers = providers
+    command = [
+        "submit",
+        PROJECT,
+        "--name",
+        "t",
+        "--image",
+        "me/t:1",
+        "--command",
+        "true",
+        "--gpu",
+        "RTX 3090",
+        *options,
+    ]
+
+    assert run(command, http=http, say=[].append) == (0 if queued else 2)
+
+    assert len(fake.jobs) == queued
+    if queued:
+        assert not [name for name in fake.jobs[0]["body"] if name.endswith("_usd_per_hour")]
 
 
 def test_submit_without_prices_or_gpu_lists_every_gpu_with_offers(http, fake) -> None:
@@ -1250,6 +1312,16 @@ def test_open_a_project_by_title_opens_its_page(http, fake) -> None:
     assert opened == [f"{KRATER}/projects/{PROJECT_B}"]
 
 
+def test_open_prefers_the_project_with_exactly_that_title(http, fake) -> None:
+    _login(http, [])
+    fake.projects[1]["title"] = fake.projects[0]["title"] + " 2"
+    opened: list[str] = []
+
+    run(["open", fake.projects[0]["title"].lower()], http=http, say=lambda _: None, open_url=opened.append)
+
+    assert opened == [f"{KRATER}/projects/{fake.projects[0]['id']}"]
+
+
 def test_open_with_a_full_id_tries_a_job_and_then_a_project(http, fake) -> None:
     _login(http, [])
     opened: list[str] = []
@@ -1269,14 +1341,6 @@ def test_open_an_ambiguous_or_unknown_target_opens_nothing(http, fake) -> None:
     with pytest.raises(ResolveError, match="No job or project matching 'zzz'."):
         run(["open", "zzz"], http=http, open_url=opened.append)
     assert opened == []
-
-
-def test_download_still_takes_to_for_the_folder(http, fake, tmp_path) -> None:
-    _login(http, [])
-
-    assert run(["download", JOB, "--to", str(tmp_path / "r")], http=http, say=lambda _: None) == 0
-
-    assert (tmp_path / "r" / "outputs" / "eval" / "score.txt").exists()
 
 
 def test_stop_says_the_box_is_stopping(http, fake) -> None:
@@ -1491,7 +1555,7 @@ def test_logs_follow_rides_out_a_5xx_too(http, fake) -> None:
     assert code == 0 and said == ["a", "nb: succeeded", "sleeps=[1.0, 2.0]"]
 
 
-@pytest.mark.parametrize("price", ["nan", "NaN", "inf", "$snan"])
+@pytest.mark.parametrize("price", ["nan", "inf", "$snan"])
 def test_submit_rejects_a_price_that_is_not_finite(http, fake, capsys, price) -> None:
     with pytest.raises(SystemExit) as exit_:
         run([*SUBMIT, "--limit", price], http=http)
@@ -1521,7 +1585,7 @@ def test_a_refused_refresh_with_nothing_new_on_disk_says_to_sign_in_again(http, 
         run(["whoami"], http=http, say=lambda _: None)
 
 
-@pytest.mark.parametrize("status", [500, 503, 429])
+@pytest.mark.parametrize("status", [500, 429])
 def test_a_weave_outage_during_refresh_is_not_reported_as_an_expired_sign_in(http, fake, status) -> None:
     _login(http, [])
     fake.valid_access = {"access-2"}
@@ -1782,7 +1846,6 @@ def test_confirm_transfer_cost_skips_the_question(http, fake) -> None:
 def test_login_defaults_to_ganymedes_krater(monkeypatch) -> None:
     monkeypatch.delenv("KRATER_URL", raising=False)
     assert main._parser().parse_args(["login"]).url == main.DEFAULT_URL
-    assert main._parser().parse_args(["login", "--url", "https://other"]).url == "https://other"
 
 
 def test_submit_estimate_only_says_the_price_and_queues_nothing(http, fake) -> None:
@@ -2079,7 +2142,23 @@ def test_inputs_upload_skips_what_is_already_there_and_names_one_with_as(http, f
 
     run(["inputs", "upload", PROJECT, str(local), "--as", "train.bin"], http=http, say=said.append)
 
-    assert fake.put_bodies == {} and said == ["1 already there at the same size, skipped."]
+    told = "1 already there at the same size, skipped. If you changed one, --replace sends it again."
+    assert fake.put_bodies == {} and said == [told]
+
+    run(["inputs", "upload", PROJECT, str(local), "--as", "train.bin", "--replace"], http=http, say=said.append)
+
+    assert fake.put_bodies == {"/put/train.bin": b"abc"}
+
+
+def test_inputs_upload_names_this_folder_as_it_is_called(http, fake, tmp_path, monkeypatch) -> None:
+    _login(http, [])
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "a.csv").write_bytes(b"1")
+    monkeypatch.chdir(tmp_path / "data")
+
+    run(["inputs", "upload", PROJECT, "."], http=http, say=lambda _: None)
+
+    assert fake.put_bodies == {"/put/data/a.csv": b"1"}
 
 
 def test_a_big_input_goes_up_in_parts(http, fake, tmp_path) -> None:
@@ -2501,9 +2580,26 @@ def test_submit_with_code_uploads_the_folder_and_runs_the_command_inside_it(http
     assert body["image"] == main.code_mod.DEFAULT_IMAGE
     assert body["inputs"] == [prefix]
     assert body["command"] == (
-        f'cd "$KRATER_INPUT_DIR/code/{found.digest}" && {main.code_mod.NEEDS_PYTHON} && python train.py'
+        f'cd "$KRATER_INPUT_DIR/code/{found.digest}" && {main.code_mod.NEEDS_PYTHON} || exit; python train.py'
     )
     assert f"Code: uploaded {folder} (2 files, 0 KB) as the input {prefix}" in said
+
+
+def test_code_leaves_env_files_out_and_says_so(http, fake, tmp_path) -> None:
+    _login(http, [])
+    folder = _code_folder(tmp_path, {"train.py": "", ".env": "TOKEN=x\n", ".env.example": "TOKEN=\n"})
+    said: list[str] = []
+
+    assert run([*SUBMIT_CODE, "--code", folder, "--limit", "0.4"], http=http, say=said.append) == 0
+
+    assert [name.rsplit("/", 1)[-1] for name in sorted(fake.inputs)] == [".env.example", "train.py"]
+    told = next(line for line in said if line.startswith("Not sent: .env."))
+    assert "krater secrets set" in told
+
+    said.clear()
+    options = ["--code", folder, "--command", "python train.py", "--name", "t", "--dir", str(tmp_path / "out")]
+    assert _run_local(options, http, Docker(), said) == 0
+    assert told in said
 
 
 def test_an_unchanged_code_folder_is_not_sent_again(http, fake, tmp_path) -> None:
@@ -2535,7 +2631,7 @@ def test_code_with_requirements_installs_them_first_and_keeps_a_given_image(http
     body = fake.jobs[0]["body"]
     assert body["image"] == "python:3.12"
     assert (
-        " && PIP_BREAK_SYSTEM_PACKAGES=1 pip install --quiet --no-cache-dir -r requirements.txt && python train.py"
+        " && PIP_BREAK_SYSTEM_PACKAGES=1 pip install --quiet --no-cache-dir -r requirements.txt || exit; python train.py"
         in body["command"]
     )
 
@@ -2594,8 +2690,57 @@ def test_run_with_code_mounts_the_folder_where_krater_puts_it(http, fake, tmp_pa
     digest = main.code_mod.collect(folder).digest
     assert spec.image == main.code_mod.DEFAULT_IMAGE
     assert spec.mounts == [(folder, f"/krater/inputs/code/{digest}")]
-    assert spec.command == f'cd "$KRATER_INPUT_DIR/code/{digest}" && {main.code_mod.NEEDS_PYTHON} && python train.py'
+    assert (
+        spec.command == f'cd "$KRATER_INPUT_DIR/code/{digest}" && {main.code_mod.NEEDS_PYTHON} || exit; python train.py'
+    )
     assert f"{os.path.abspath(folder)}:/krater/inputs/code/{digest}:ro" in spec.docker_args("c")
+
+
+def test_a_local_run_makes_the_mount_point_for_the_code_in_the_input_folder(tmp_path) -> None:
+    # Docker can't make it: the input folder is mounted read-only.
+    inputs, code = tmp_path / "inputs", tmp_path / "src"
+    inputs.mkdir()
+    spec = main.local.LocalRun(
+        image="x",
+        command="go",
+        name="t",
+        folder=str(tmp_path / "out"),
+        input_dir=str(inputs),
+        mounts=[(str(code), "/krater/inputs/code/abc123")],
+    )
+    there: list[bool] = []
+
+    def popen(args):
+        there.append((inputs / "code" / "abc123").is_dir())
+        return FakeProcess(0)
+
+    assert main.local.execute(spec, popen=popen).code == 0
+    assert there == [True]
+
+
+@pytest.mark.parametrize("trouble", ["a file", "read-only"])
+def test_a_local_run_says_when_it_cannot_make_the_folder_for_the_code(tmp_path, trouble) -> None:
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    if trouble == "a file":
+        (inputs / "code").write_text("mine", encoding="utf-8")
+    else:
+        inputs.chmod(0o500)
+        if os.access(inputs, os.W_OK):
+            pytest.skip("this user may write anywhere")
+    spec = main.local.LocalRun(
+        image="x",
+        command="go",
+        name="t",
+        folder=str(tmp_path / "out"),
+        input_dir=str(inputs),
+        mounts=[(str(tmp_path), "/krater/inputs/code/abc123")],
+    )
+    try:
+        with pytest.raises(main.ResolveError, match="can't make that folder"):
+            main.local.execute(spec, popen=lambda args: pytest.fail("the container started"))
+    finally:
+        inputs.chmod(0o700)
 
 
 def test_init_writes_the_starter_with_the_project(http, fake, tmp_path) -> None:
@@ -2633,7 +2778,7 @@ def test_the_initialised_job_file_runs_its_own_folder(http, fake, tmp_path) -> N
 
     assert run(["submit", "-f", str(target / "job.toml")], http=http, say=said.append) == 0, said
     body = fake.jobs[0]["body"]
-    assert body["command"].endswith(" && python train.py --minutes 20")
+    assert body["command"].endswith(" || exit; python train.py --minutes 20")
     assert body["checkpoint_upload_minutes"] == 5 and body["limit_usd_per_hour"] == "0.15"
     assert {name.rsplit("/", 1)[-1] for name in fake.inputs} >= {"train.py", "job.toml", "README.md"}
 

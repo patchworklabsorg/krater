@@ -2,8 +2,10 @@
 Also delete old `--code` folders no unfinished job uses (`prune_code_inputs`).
 
 SeaweedFS (4.47) doesn't say when an upload started, so age alone can't decide. An upload is abandoned once its job
-has ended (with a grace for a final upload still finishing), or its key belongs to no job Krater knows. Where the
-backend does report a start time, uploads older than a day are aborted too.
+has ended (with a grace for a final upload still finishing), or its key belongs to no job Krater knows. A box that
+continues a workspace uploads under the files of the box that started it, so there every box of the workspace counts.
+A member's upload to the project's inputs belongs to no job: that one is abandoned a day after its newest part. Where
+the backend does report a start time, uploads older than a day are aborted too.
 """
 
 from __future__ import annotations
@@ -17,10 +19,11 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.compute import runner_api
-from krater.models import ComputeJob
+from krater.models import ComputeJob, ComputeWorkspace
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.services import result_archive
 from krater.storage import ObjectStore
+from krater.storage.types import MultipartUpload
 
 logger = logging.getLogger(__name__)
 
@@ -28,9 +31,21 @@ logger = logging.getLogger(__name__)
 GRACE_AFTER_END = timedelta(hours=1)
 MAX_AGE = timedelta(days=1)
 _JOB_KEY = re.compile(r"^projects/[0-9a-f-]{36}/jobs/(?P<job>[0-9a-f-]{36})/")
+_WORKSPACE_KEY = re.compile(r"^projects/[0-9a-f-]{36}/jobs/[0-9a-f-]{36}/workspace/")
+
+_INPUT_KEY = re.compile(r"^projects/[0-9a-f-]{36}/inputs/")
 
 
-def _abandoned(session: Session, key: str, initiated: datetime | None, *, now: datetime) -> bool:
+def _abandoned(session: Session, store: ObjectStore, upload: MultipartUpload, *, now: datetime) -> bool:
+    if _INPUT_KEY.match(upload.key):
+        newest = store.last_part_at(upload.key, upload_id=upload.upload_id)
+        # Before its first part it takes no space, and only some backends say when it started.
+        last = newest or upload.initiated
+        return last is not None and now - last > MAX_AGE
+    return _of_no_job(session, upload.key, upload.initiated, now=now)
+
+
+def _of_no_job(session: Session, key: str, initiated: datetime | None, *, now: datetime) -> bool:
     if initiated is not None and now - initiated > MAX_AGE:
         return True
     match = _JOB_KEY.match(key)
@@ -39,13 +54,22 @@ def _abandoned(session: Session, key: str, initiated: datetime | None, *, now: d
     job = session.get(ComputeJob, uuid.UUID(match["job"]))
     if job is None:
         return True
+    if (workspace := _WORKSPACE_KEY.match(key)) and _workspace_in_use(session, workspace[0], now=now):
+        return False
     return job.state in FINISHED_JOB_STATES and job.ended_at is not None and now - job.ended_at > GRACE_AFTER_END
+
+
+def _workspace_in_use(session: Session, prefix: str, *, now: datetime) -> bool:
+    """Whether a box of the workspace stored at `prefix` hasn't ended, or ended just now."""
+    going = sa.or_(ComputeJob.state.not_in(FINISHED_JOB_STATES), ComputeJob.ended_at >= now - GRACE_AFTER_END)
+    boxes = sa.select(ComputeJob.id).join(ComputeWorkspace, ComputeWorkspace.id == ComputeJob.workspace_id)
+    return session.scalar(boxes.where(ComputeWorkspace.prefix == prefix, going).limit(1)) is not None
 
 
 def abort_abandoned_uploads(session: Session, store: ObjectStore, *, now: datetime) -> int:
     aborted = 0
     for upload in store.list_multipart_uploads("projects/"):
-        if _abandoned(session, upload.key, upload.initiated, now=now):
+        if _abandoned(session, store, upload, now=now):
             store.abort_multipart_upload(upload.key, upload_id=upload.upload_id)
             aborted += 1
     return aborted
@@ -53,6 +77,8 @@ def abort_abandoned_uploads(session: Session, store: ObjectStore, *, now: dateti
 
 #: `krater submit --code` uploads each version of a folder as the input `code/<hash>/` (`cli/src/krater_cli/code.py`).
 CODE_PREFIX = "code/"
+#: Only a name like that is Krater's to delete: a team may keep a folder of its own called `code`.
+_CODE_FOLDER = re.compile(r"[0-9a-f]{16}")
 #: A code folder no unfinished job uses is deleted once its newest file is this old: long enough to `krater rerun`
 #: a recent job, short enough that a project's storage doesn't fill with every edit.
 CODE_KEEP = timedelta(days=7)
@@ -87,7 +113,7 @@ def prune_code_inputs(session: Session, store: ObjectStore, *, now: datetime) ->
         for item in store.list_prefix(prefix + CODE_PREFIX):
             rest = item.key[len(prefix) :]
             parts = rest.split("/")
-            if len(parts) < 3:
+            if len(parts) < 3 or not _CODE_FOLDER.fullmatch(parts[1]):
                 continue
             folders.setdefault(f"{parts[0]}/{parts[1]}/", []).append(item)
         for folder, items in folders.items():

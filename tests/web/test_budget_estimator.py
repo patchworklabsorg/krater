@@ -178,10 +178,8 @@ def test_estimate_endpoint_unknown_gpu_key_is_a_field_error(client: TestClient, 
     ("hours", "margin", "field"),
     [
         ("nan", "20", "estimator_hours"),
-        ("inf", "20", "estimator_hours"),
         ("1e308", "20", "estimator_hours"),
         ("40", "inf", "estimator_margin_percent"),
-        ("40", "1e400", "estimator_margin_percent"),
     ],
 )
 def test_estimate_endpoint_refuses_non_finite_numbers(

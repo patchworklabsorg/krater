@@ -51,7 +51,9 @@ Code map:
 | `krater.services.stash_archives` | Which links of a submission or an update get a row, the backfill, and what the page says about each |
 | `krater.backfill_stash_archives` | The one-off command that runs the backfill |
 | `krater.backfill_stash_follows` | The one-off command that starts the follows of projects approved before this release |
+| `krater.repair_stash_links` | The one-off command that repairs links to `localhost:3000` ("Links to localhost") |
 | `krater.models.StashFollow` | The `stash_follows` table: one row per project and followed URL |
+| `krater.models.StashLastArchive` | The `stash_last_archives` table: one row for each stop of a follow ("The last archive") |
 | `krater.services.stash_follows` | When a follow starts, renews and stops, and what the page says about it |
 | `krater.stash.client` | `POST {KRATER_STASH_URL}/api/v1/archives`, `GET .../archives/{id}`, `GET .../api/v1/access`, and `POST .../follows`, `GET` and `DELETE .../follows/{id}`. The only code that knows Stash's URLs |
 | `krater.stash.access` | `AccessChecker`: the fail-open access check of one request |
@@ -204,8 +206,8 @@ no harm, and there is one way state enters Krater.
 
 1. The portal checks the request (the table below), keeps the event's id, type and the ids it names in `stash_events`,
    answers `204`, and defers `stash_archive_now`. It waits for no archive or follow row and never calls Stash.
-2. The worker's run, before its reads, sets `refresh_due_at` on the `stash_archives` and `stash_follows` rows with those
-   ids. If the kick was lost, the run of the next minute does it.
+2. The worker's run, before its reads, sets `refresh_due_at` on the `stash_archives`, `stash_last_archives` and
+   `stash_follows` rows with those ids. If the kick was lost, the run of the next minute does it.
 3. The same run reads the due rows with its other reads, in the same budget. A due archive is read also when its status
    is final, and a due follow also when it stopped. When Stash answers `200` or `404 not_found`, the row is no longer
    due. After another answer the row is due again in 5 minutes (after a `429`, at the next run).
@@ -217,8 +219,8 @@ no harm, and there is one way state enters Krater.
 | `follow.history_rewritten` | The follow. Krater doesn't show the rewrite; Stash's timeline does |
 | `follow.stopped` | The follow: its state and `stop_reason` |
 
-Krater keeps no row for an archive that a follow made, only the follow's count and last archive. An event that names
-nothing Krater knows gets a `204` and a line in the worker's log.
+Krater keeps no row for an archive that a follow made, only the follow's count and its newest archive. An event that
+names nothing Krater knows gets a `204` and a line in the worker's log.
 
 | The request | Answer |
 | --- | --- |
@@ -289,9 +291,10 @@ Stash's sign-in page.
 ## Following the repository
 
 A follow makes Stash archive a URL again and again until the follow ends (Stash's `docs/api.md`, "Follow a URL over
-time"). Stash looks at the source every 6 hours: a GitHub repository gets a new archive after each new push. Krater
-drives the follow of each approved project's repository (`projects.repo_url`). The demo and the other links are not
-followed in this version: they get one archive each, as above.
+time"). Stash looks at the source every 15 minutes: a GitHub repository gets a new archive once the pushes have stopped
+for 30 minutes, and at most every 6 hours. Krater drives the follow of each approved project's repository
+(`projects.repo_url`). The demo and the other links are not followed in this version: they get one archive each, as
+above.
 
 ### When Krater starts, renews and stops it
 
@@ -338,10 +341,34 @@ next `sync`. If Krater gets a program end date one day,
 **A stop without a follow id.** When Krater asked for a follow but never heard back (a lost answer, a request still
 on its way when the project stopped, or `200`s without a follow), the stop looks the follow up with
 `GET /api/v1/follows?url=<url>` and deletes each active follow whose `reference.project` is this project. A
-`403 not_owner` is another caller's follow: Krater skips it. The deletes count towards the run's budget; when it runs
+`403 not_owner` is another caller's follow: Krater skips it. A `200` without a list of follows is not Stash's answer,
+and Krater retries with backoff, as after no answer. The deletes count towards the run's budget; when it runs
 out, the next run carries on. Stash lists at most 50 follows of a URL, newest first: when 50 come back and none is
 this project's, the worker logs a warning, because an older one may be missing from the list. A request that comes back after `sync` stopped the row leaves its follow id on the row, and the row
 gets a `stop`.
+
+### The last archive
+
+A follow waits for the pushes to stop before it archives, so a push shortly before Krater stops the follow is in no
+archive yet. So after each stop Krater asks Stash for one more archive of the same URL.
+
+1. When Stash has taken a `stop` (`200`, `403 not_owner` or `404 not_found`), the worker adds one row to
+   `stash_last_archives`, in the transaction that records the stop (`stash_archives.add_last`). A stop that Stash has
+   not taken adds none, however often it is tried again. If the worker dies before that transaction commits, the next
+   run sends the stop again, and Stash takes it again.
+2. The same run sends the row as it sends a submitted link, and before those: the same request, retries, status refresh
+   and events ("Delivery"). `reference.project` is the `Project.id`, and `reference.revision` is empty.
+3. `reference.submission` is `<Project.id>/stop/<the row's id>`. A retry has the same one, so Stash answers it with the
+   archive it made. A follow that starts again and stops again gets a new row, and so a new archive.
+
+A follow that ended in Stash (its 90 days passed, or it reached the archive limit) gets its last archive when Krater
+stops it, when the project ends or its repository link changes. A project that is withdrawn gets one too: Stash has
+followed its repository, and the last push would otherwise be lost. So does one whose start got no answer from Stash,
+even when the stop then finds no follow ("A stop without a follow id"). No archive is made when `sync` starts the
+follow again while the stop is on its way, or when Krater dropped the follow before it asked Stash.
+
+The row has its own table because `stash_archives` keeps one row per project and URL, and that row is the copy of what
+the team submitted.
 
 ### The request
 
@@ -401,8 +428,9 @@ next one. A follow that is `stopped` or `ended` is not read again, unless an eve
 
 ### What reviewers see
 
-Under "Archived copies", after the archive lines, the page lists each follow once, with the number of archives it
-made and a link to Stash's timeline of the URL:
+Under "Archived copies", after the lines of the submitted links, the page shows one line for each last archive: "Repo,
+last copy", with the same statuses and link as the others. After those, the page lists each follow once, with the
+number of archives it made and a link to Stash's timeline of the URL:
 
 | Row | Status on the page |
 | --- | --- |
@@ -496,6 +524,20 @@ It runs `stash_follows.sync` on each project that is `approved`, `pending_comple
 `completion_changes_requested`. A project with an open draft follows the repository of its last submission, from its
 `repo_url` archive row; a project without such a row is skipped, and gets its follow at its next submission. The
 worker sends the rows within the follows' half of each run. It is safe to run again: a second run adds nothing.
+
+### Links to localhost
+
+Until its pull request #119 (2026-12-26), a deployed Stash named `localhost:3000` in the `page_url` and `timeline_url` of
+its API, and Krater stored those links. Krater does not read a final archive again, so its link stays wrong. After Stash
+is deployed with that change, run this once where the portal runs, on staging and on production:
+
+```sh
+python -m krater.repair_stash_links
+```
+
+It puts `KRATER_STASH_URL` in place of `https://localhost:3000` (and `http://`) at the start of `stash_archives.page_url`,
+`stash_last_archives.page_url` and `stash_follows.timeline_url`. It is safe to run again. It does nothing when
+`KRATER_STASH_URL` is blank, local or not `https`.
 
 ## Limits
 

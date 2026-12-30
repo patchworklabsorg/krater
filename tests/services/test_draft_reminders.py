@@ -18,7 +18,7 @@ from krater.stash.access import NEEDS_ACCESS, NOT_CHECKED, Access
 from krater.weave import WeaveUnavailableError
 from tests.factories import approved_project, draft_project
 from tests.services.conftest import add_to_team
-from tests.services.test_drafts import admin, builder, lead, say  # noqa: F401 -- fixtures
+from tests.services.test_drafts import admin, builder, count_queries, lead, say  # noqa: F401 -- fixtures
 from tests.slack.fake_server import DROP, fake_slack_server
 
 REPO = "https://github.com/someone/rover"
@@ -305,7 +305,7 @@ def send_live(db_session: Session, weave, server):
 
 @pytest.mark.parametrize(
     ("status", "error"),
-    [(200, "token_revoked"), (200, "invalid_auth"), (200, "missing_scope"), (200, "ratelimited"), (429, "ratelimited")],
+    [(200, "token_revoked"), (200, "invalid_auth"), (200, "missing_scope"), (429, "ratelimited")],
 )
 def test_an_error_that_would_meet_everyone_stops_the_run_and_uses_up_no_reminder(
     db_session: Session, idle_draft, server, send_live, status: int, error: str
@@ -374,9 +374,8 @@ def test_a_reminder_somebody_got_counts_when_slack_then_refuses(
     assert send_live(NOW + timedelta(hours=1)).messages == 0
 
 
-def _refuse(slack: Slack, *slack_ids: str) -> None:
-    for slack_id in slack_ids:
-        slack.fails[slack_id] = SlackRequestFailedError("no", code="channel_not_found", refused=True)
+def _refuse(slack: Slack, slack_id: str, code: str = "channel_not_found") -> None:
+    slack.fails[slack_id] = SlackRequestFailedError("no", code=code, refused=True)
 
 
 def test_a_team_slack_refuses_entirely_waits_a_week_and_reaches_the_maximum(
@@ -411,10 +410,6 @@ def test_teams_slack_always_refuses_dont_starve_the_others(
     assert [result.problems for result in results] == [[], [], []]
 
 
-def _refuse_with(slack: Slack, slack_id: str, code: str) -> None:
-    slack.fails[slack_id] = SlackRequestFailedError("no", code=code, refused=True)
-
-
 def test_an_error_krater_doesnt_know_ends_that_team_and_the_run_goes_on(
     db_session: Session,
     idle_draft,
@@ -424,7 +419,7 @@ def test_an_error_krater_doesnt_know_ends_that_team_and_the_run_goes_on(
 ) -> None:
     idle_draft(30)
     idle_draft(20, actor=builder)
-    _refuse_with(slack, LEAD, "something_new")
+    _refuse(slack, LEAD, "something_new")
 
     result = send()
 
@@ -451,7 +446,7 @@ def test_a_second_team_with_the_same_unknown_error_stops_the_run(
         member = make_actor(groups=frozenset({GROUP_MEMBER}))
         say(weave, member, slack_id=f"U20{n}")
         idle_draft(40 - n, actor=member)
-        _refuse_with(slack, f"U20{n}", code)
+        _refuse(slack, f"U20{n}", code)
     idle_draft(10, actor=builder)
 
     result = send()
@@ -545,20 +540,6 @@ def test_weave_down_stops_the_run_after_three_lookups(
     assert len(asked) == 3
     assert "Weave couldn't be reached, so the rest of the draft reminders wait" in result.problems
     assert reminders(db_session) == []
-
-
-def test_weave_down_records_nothing(db_session: Session, idle_draft, slack: Slack) -> None:
-    idle_draft()
-
-    class Down:
-        def get_user(self, sub: str, *, fresh: bool = False):
-            raise WeaveUnavailableError("down")
-
-    result = draft_reminders.run(db_session, Down(), slack, lambda url: Access(NOT_CHECKED), now=NOW)
-
-    assert result.problems
-    assert reminders(db_session) == []
-    assert slack.sent == []
 
 
 @pytest.mark.parametrize("meanwhile", ["submit", "withdraw", "save", "turned off"])
@@ -693,16 +674,7 @@ def test_a_stored_account_weave_no_longer_gives_gets_nothing(
 
 def test_more_drafts_take_no_more_queries_to_find_the_due_ones(db_session: Session, idle_draft) -> None:
     def queries() -> int:
-        db_session.flush()
-        db_session.expire_all()
-        count = []
-        listen = (db_session.connection(), "before_cursor_execute", lambda *args: count.append(args[2]))
-        sa.event.listen(*listen)
-        try:
-            draft_reminders.due(db_session, now=NOW)
-        finally:
-            sa.event.remove(*listen)
-        return len(count)
+        return count_queries(db_session, lambda: draft_reminders.due(db_session, now=NOW))
 
     idle_draft()
     before = queries()

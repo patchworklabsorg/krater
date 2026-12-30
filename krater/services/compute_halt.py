@@ -2,8 +2,9 @@
 
 While compute is halted the scheduler starts nothing, searches for nothing, and stops what is running: a batch job's
 machine is destroyed and the job goes back in the queue (it resumes from its last checkpoint in storage when compute
-is back), and a running box saves /workspace and stops, as for an idle box. Stopped boxes stay stopped, and their
-usual destroy time still runs. Members can still queue jobs; they wait, with the reason on the job page.
+is back), and a running box saves /workspace and stops, as for an idle box. Stopped boxes stay stopped. Their
+destroy time still runs, but none is destroyed before compute is back and its members had a new warning. Members can
+still queue jobs; they wait, with the reason on the job page.
 
 Two things halt it:
 
@@ -119,7 +120,7 @@ def month_start(now: datetime) -> datetime:
 
 def _totals_at(session: Session, at: datetime | None, *, listed: bool = False) -> dict[uuid.UUID, int]:
     """Each project's cumulative spend as of `at` (its latest snapshot then), or now for `None`. `listed`: at the
-    providers' own prices, before any price multiplier."""
+    providers' own prices, before any price multiplier, and without the providers that bill nothing."""
     spent = (
         sa.func.coalesce(SpendSnapshot.list_spend_cents, SpendSnapshot.estimated_spend_cents)
         if listed
@@ -138,7 +139,7 @@ def _totals_at(session: Session, at: datetime | None, *, listed: bool = False) -
 def spend_since(session: Session, since: datetime | None, *, listed: bool = False) -> dict[uuid.UUID, int]:
     """Each project's spend since `since` (all time for `None`), in cents: its total now less its total then. A
     project whose total fell (the reconciliation lowered it to Vast's charges) counts as 0, never less. `listed`: at
-    the providers' own prices, which the organization's caps count since they guard real money."""
+    the providers' own prices, without those that bill nothing: the organization's caps guard real money."""
     now_totals = _totals_at(session, None, listed=listed)
     if since is None:
         return now_totals
@@ -229,13 +230,18 @@ def record(session: Session, reason: str | None, *, now: datetime) -> bool:
 
 def end_halt(session: Session, since: datetime, *, now: datetime) -> None:
     """Move each queued job's `queued_at` forward by the halt's length, keeping their order: the max wait counts
-    from it, and a job shouldn't be cancelled or moved on demand for time compute was stopped."""
+    from it, and a job shouldn't be cancelled or moved on demand for time compute was stopped. One that something else
+    holds too (`held_since`) gets all of its time back when that ends (`Scheduler.may_start`)."""
     gap = now - since
     if gap <= timedelta(0):
         return
     session.execute(
         sa.update(ComputeJob)
-        .where(ComputeJob.state == ComputeJobState.QUEUED, ComputeJob.queued_at < now)
+        .where(
+            ComputeJob.state == ComputeJobState.QUEUED,
+            ComputeJob.queued_at < now,
+            ComputeJob.held_since.is_(None),
+        )
         .values(queued_at=sa.func.least(ComputeJob.queued_at + gap, now))
     )
 

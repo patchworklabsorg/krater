@@ -3,12 +3,14 @@ few rows, freshness, and the quota guards."""
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from krater.models import ComputeJobKind, GpuPriceSample, LiveQuote
+from krater.models import ComputeJobKind, GpuPriceSample, LivePrice, LiveQuote
 from krater.providers import ProviderRateLimitedError
 from krater.services import compute_settings, live_prices
 from krater.services.compute_jobs import JobSpec
@@ -77,6 +79,17 @@ def test_a_box_needs_a_direct_port(db_session: Session) -> None:
     assert row.cheapest_microusd > 550_000  # 4001 has no port for SSH
 
 
+def test_a_check_asks_for_the_cpu_cores_and_memory_the_job_needs(db_session: Session) -> None:
+    fake = _market()
+    shape = _shape(db_session, cpu_cores=64, memory_gb=512)
+
+    _checked(db_session, fake, shape)
+
+    assert fake.search_bodies[-1]["cpu_cores_effective"] == {"gte": 64}
+    assert fake.search_bodies[-1]["cpu_ram"] == {"gte": 512_000}
+    assert len({shape.key, _shape(db_session).key, _shape(db_session, cpu_cores=64).key}) == 3
+
+
 def test_an_interruptible_check_sorts_by_the_bid(db_session: Session, monkeypatch) -> None:
     """Vast sorts by `dph_total`; for a bid that isn't the price paid. 4003's bid is the lowest, its on-demand price
     the second highest: with a few rows sorted by `dph_total` it would be missed."""
@@ -110,6 +123,35 @@ def test_a_fresh_check_answers_again_and_a_pending_one_isnt_asked_twice(db_sessi
     assert live_prices.request(db_session, shape, now=NOW + timedelta(minutes=1)) == (row, False)  # fresh
     again, needs = live_prices.request(db_session, shape, now=NOW + timedelta(minutes=3))
     assert again is row and needs and live_prices.view(row)["status"] == "checking"
+
+
+def test_two_who_ask_for_the_same_new_price_at_once_both_get_it(engine: Engine) -> None:
+    asked: dict[str, object] = {}
+    with Session(engine) as first, Session(engine) as second:
+        shape = _shape(first, gpu_names=("RACE 1",))
+        try:
+            _, asked["first"] = live_prices.request(first, shape, now=NOW)
+            live_prices.request_table(first, ["RACE 1"], ("bid",), now=NOW)
+
+            def same() -> None:
+                try:  # waits for the first one's commit
+                    _, asked["second"] = live_prices.request(second, shape, now=NOW)
+                    live_prices.request_table(second, ["RACE 1"], ("bid",), now=NOW)
+                    second.commit()
+                except Exception as exc:  # noqa: BLE001 -- shown by the assert
+                    asked["second"] = exc
+
+            other = threading.Thread(target=same)
+            other.start()
+            other.join(timeout=0.5)
+            first.commit()
+            other.join(timeout=10)
+            assert asked == {"first": True, "second": False}
+        finally:
+            second.rollback()
+            first.execute(sa.delete(LiveQuote).where(LiveQuote.key == shape.key))
+            first.execute(sa.delete(LivePrice).where(LivePrice.gpu_name == "RACE 1"))
+            first.commit()
 
 
 def test_a_check_leaves_half_of_vasts_quota_for_the_scheduler(db_session: Session) -> None:

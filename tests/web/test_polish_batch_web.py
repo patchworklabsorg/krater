@@ -9,22 +9,17 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from krater.config import get_settings
 from krater.models import ComputeJob
 from krater.models.compute_job import ComputeJobKind, ComputeJobState
 from krater.services import compute_inputs
 from krater.services.compute_files import JobFile
 from krater.storage import FakeObjectStore
-from krater.weave import StubWeaveClient
 from krater.web.routers.compute import _checkpoint_freshness
 from tests.conftest import MEMBER_SUB, REVIEWER_SUB, get_csrf_token
+from tests.web.conftest import _as
 from tests.web.test_compute_pages import FORM
 
-
-@pytest.fixture(autouse=True)
-def compute_on(monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
-    monkeypatch.setattr(get_settings(), "weave_cli_client_id", "krater-cli-app")
+pytestmark = pytest.mark.usefixtures("compute_on")
 
 
 @pytest.fixture
@@ -33,17 +28,6 @@ def store(monkeypatch) -> FakeObjectStore:
     for router in ("compute", "api"):
         monkeypatch.setattr(f"krater.web.routers.{router}.get_compute_store", lambda: store)
     return store
-
-
-@pytest.fixture
-def project(login_as, approved_project):
-    member = login_as(MEMBER_SUB)
-    reviewer = login_as(REVIEWER_SUB)
-    return approved_project(member, reviewer)
-
-
-def _as(sub: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {StubWeaveClient.cli_token_for(sub)}"}
 
 
 BODY = {
@@ -86,12 +70,13 @@ def test_the_form_queues_a_job_with_a_spend_cap(client: TestClient, login_as, pr
     assert db_session.query(ComputeJob).filter_by(project_id=project.id).one().max_spend_cents == 1250
 
 
-def test_the_form_says_what_is_wrong_with_a_spend_cap(client: TestClient, login_as, project) -> None:
+@pytest.mark.parametrize("typed", ["lots", "12,50", "5.", "12.345"])
+def test_the_form_says_what_is_wrong_with_a_spend_cap(client: TestClient, login_as, project, typed: str) -> None:
     login_as(MEMBER_SUB)
     page = client.get(f"/projects/{project.id}/compute/new")
     response = client.post(
         f"/projects/{project.id}/compute",
-        data={**FORM, "max_spend": "lots", "csrf_token": get_csrf_token(page.text)},
+        data={**FORM, "max_spend": typed, "csrf_token": get_csrf_token(page.text)},
         follow_redirects=False,
     )
     assert response.status_code == 422
@@ -110,10 +95,18 @@ def test_the_starter_puts_its_script_in_the_inputs_and_fills_in_the_form(
     key = f"projects/{project.id}/inputs/starter/train.py"
     assert store.read_prefix(key, 1 << 20) == compute_inputs.STARTER_SCRIPT.read_bytes()
     assert 'value="starter"' in page.text and "python train.py --minutes 20" in page.text
+    # As the command rents it (examples/starter/job.toml): interruptible, the cheap kind.
+    assert 'name="interruptible" checked' in page.text
 
     # Opening it again leaves the stored script alone.
     client.get(f"/projects/{project.id}/compute/new?starter=1")
     assert len(store.list_prefix(f"projects/{project.id}/inputs/")) == 1
+
+    # A script from an older release goes, also when it has the same length.
+    script = compute_inputs.STARTER_SCRIPT.read_bytes()
+    store.put_bytes(key, b"x" * len(script))
+    client.get(f"/projects/{project.id}/compute/new?starter=1")
+    assert store.read_prefix(key, 1 << 20) == script
 
 
 def test_only_the_team_gets_the_starter(client: TestClient, login_as, project, store) -> None:

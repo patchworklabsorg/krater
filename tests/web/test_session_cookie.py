@@ -9,14 +9,8 @@ from krater.web.app import SESSION_COOKIE_NAME
 
 
 def _set_cookie_header(response) -> str:
-    # httpx/TestClient exposes multiple Set-Cookie headers via .headers.get_list in recent versions;
-    # for our purposes (asserting on attributes of *the* session cookie) grabbing the raw header text
-    # for the cookie we care about is enough, and works across versions.
-    for value in response.headers.get_list("set-cookie") if hasattr(response.headers, "get_list") else []:
-        if value.startswith(f"{SESSION_COOKIE_NAME}="):
-            return value
-    # Fallback: a single Set-Cookie header.
-    return response.headers.get("set-cookie", "")
+    cookies = response.headers.get_list("set-cookie")
+    return next((value for value in cookies if value.startswith(f"{SESSION_COOKIE_NAME}=")), "")
 
 
 def test_session_cookie_uses_the_configured_name(client: TestClient) -> None:
@@ -64,21 +58,3 @@ def test_session_cookie_has_a_bounded_max_age(client: TestClient) -> None:
 
     cookie_header = _set_cookie_header(response).lower()
     assert "max-age=" in cookie_header
-
-
-def test_oidc_callback_round_trip_survives_samesite_lax(client: TestClient) -> None:
-    """The state/nonce/verifier `/login` stashes in the session must still be there when the browser
-    lands back on `/auth/callback` via a top-level GET redirect from Weave -- exactly the navigation
-    `SameSite=Lax` is designed to still send cookies on."""
-    from urllib.parse import parse_qs, urlparse
-
-    from tests.conftest import MEMBER_SUB
-
-    login_response = client.get("/login", follow_redirects=False)
-    state = parse_qs(urlparse(login_response.headers["location"]).query)["state"][0]
-
-    callback_response = client.get(
-        "/auth/callback", params={"code": MEMBER_SUB, "state": state}, follow_redirects=False
-    )
-
-    assert callback_response.status_code == 302

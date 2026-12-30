@@ -60,7 +60,7 @@ limit if the host's other work needs it. All traffic passes the host's network c
 | `blocked` | | more networks that no job may reach. Then others must not be able to read the file |
 | `blocked_file` | | a file with more of them, one in a line, that others can't read. All public networks of each partner site must be in one of the two lists: no job starts on a machine of a site that is not (see "What stays open") |
 | `iptables` | false | let the relay's traffic through iptables' `FORWARD` chain. Necessary on a host with Docker |
-| `peers` | | one for each GPU of each machine: `name`, `public_key`, `address` in 198.18.0.0/15 (not 198.18.0.1). 64 at most |
+| `peers` | | one for each GPU of each machine: `name`, `public_key`, `address` in 198.18.0.0/15, but not 198.18.0.1 (the relay's own) or one in 198.19.0.0/24 (the machines of a [cluster](clusters.md#the-network)). 64 at most |
 | `slots_per_machine` | all peers | the most GPUs that come from one address: those of a machine, or of all machines behind one router. It sets how much one address may send |
 | `limits.mbytes_per_second` | 25 | for each slot, each way |
 | `limits.packets_per_second` | 25000 | for each slot, each way |
@@ -86,6 +86,10 @@ The kernel puts parts of one download together before the rules see them, so `pa
 really handles, not what is on the wire. If the slots' limits for bandwidth, packets or new connections are together
 more than the total, several slots that flood together can slow the others. To exclude that, set each limit to the total
 divided by the number of slots.
+
+**A second server.** The relay can run on more than one ([partner.md](partner.md#the-machine-agent), "More than one server
+for the relay"). Give each the same private key, `peers`, `blocked` networks and limits. A place's limits and its
+monthly traffic count on each server apart.
 
 ## What the rules refuse
 

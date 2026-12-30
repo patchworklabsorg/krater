@@ -33,7 +33,7 @@ from krater.models import ComputeInstance, ComputeJob, ImageCopy, ImageImport
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING, IMPORT_READY
 from krater.registry import Registry, parse_reference
-from krater.storage import ObjectStore, StorageError
+from krater.storage import ObjectStore, StorageError, places
 
 logger = logging.getLogger(__name__)
 
@@ -75,8 +75,8 @@ def registry_host(settings: Settings) -> str:
 
 def pull_hosts(settings: Settings) -> set[str]:
     """The hosts a machine talks to for its image, as they stand in Docker's errors: Krater's, and the storage's."""
-    storage = settings.compute_image_s3_public_endpoint_url or settings.compute_image_s3_endpoint_url
-    return {registry_host(settings).lower(), urlsplit(storage or settings.s3_public_endpoint_url).netloc.lower()} - {""}
+    storage = {urlsplit(url).netloc.lower() for url in places.public_urls(settings, places.IMAGES)}
+    return {registry_host(settings).lower(), *storage} - {""}
 
 
 def reference(copy: ImageCopy, settings: Settings) -> str:

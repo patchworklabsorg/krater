@@ -22,6 +22,7 @@
   </ul>
 </section>
 
+{% if admins %}
 <section class="card">
   <h2>For reviewers and admins</h2>
   <ul class="help-list">
@@ -33,6 +34,7 @@
     {% endfor %}
   </ul>
 </section>
+{% endif %}
 
 <p class="help-more">
   Still stuck? Ask in your project's Slack channel, where reviewers and admins can see it.

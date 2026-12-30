@@ -6,14 +6,21 @@ gallery of completed projects.
 
 ## Docs
 
+New here? Read [CLAUDE.md](CLAUDE.md) (stack, layout, conventions) and the [spec](docs/SPEC.md), then set up as under
+[Development](#development).
+
 - [Spec](docs/SPEC.md): product spec, data model, workflow, deployment, open questions
+- [Guides](docs/guides/README.md): for members, reviewers and admins; also Krater's Help pages (`/help`)
+- [Krater Compute](docs/compute/README.md): running members' jobs and boxes on rented machines (Vast, Lambda, Azure) and
+  on partners' machines, spend and budgets
+- [The `krater` command](docs/compute/cli.md): jobs, boxes, files and secrets from a terminal
 - [Weave integration](docs/weave-integration.md): sign-in and roles (Weave owns roles; Krater reads them from claims and the directory API)
-- [Krater Compute](docs/compute/README.md): renting Vast machines for members' jobs and boxes, spend and budgets
 - [Quilt integration](docs/quilt-integration.md): submission and budget events to Quilt, the finance app
 - [Stash integration](docs/stash-integration.md): archiving each submitted link in Stash, the Patchwork archive, and following an approved project's repository there
-- [Handoff](docs/HANDOFF.md): start here if you are picking this project up (setup, state, decisions, next steps)
-- [Future work](docs/FUTURE.md): what comes after v1, loose ends, and parked ideas
-- [Run only when compute is cheap](docs/guides/run-when-cheap.md): member guide to interruptible machines
+- [Production](docs/dev/production.md): where Krater runs, shipping a release, migrations, backups. `main` deploys to
+  staging, the `production` branch to production
+- [Local staging](docs/dev/staging.md): the full stack on one machine, with a small real Vast run
+- [Future work](docs/FUTURE.md): loose ends and parked ideas
 
 ## Development
 
@@ -27,6 +34,8 @@ First-time setup is one command, given [uv](https://docs.astral.sh/uv/) and a ru
 scripts/dev/setup.sh                                               # macOS, Linux, WSL, Git Bash
 powershell -ExecutionPolicy Bypass -File scripts\dev\setup.ps1     # Windows
 ```
+
+CI runs on Linux only, so keep out what breaks on Windows: `strftime("%-d")` raises `ValueError` there (use `.day`).
 
 Or by hand, against your own Postgres:
 

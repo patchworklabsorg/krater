@@ -22,6 +22,7 @@ const element = () => ({
   classList: { toggle() {} }, on: {},
   addEventListener(name, run) { this.on[name] = run; },
 });
+let name = null;
 const input = element(), controls = element();
 const status = Object.defineProperty(element(), "textContent", { set(text) { said.push(text); } });
 const select = { appendChild(option) { options.push(option); } };
@@ -29,7 +30,7 @@ const widget = {
   getAttribute: (name) => ({ "data-url": "/sifs", "data-csrf-token": "t", "data-max-bytes": "100",
     "data-select": "job-sif" })[name],
   querySelector: (role) => ({ "[data-role=file]": input, "[data-role=status]": status,
-    "[data-role=controls]": controls })[role],
+    "[data-role=controls]": controls, "[data-role=as]": answers.as && { value: answers.as } })[role],
 };
 globalThis.document = {
   getElementById: () => select, querySelectorAll: () => [widget], createElement: () => ({ selected: false }),
@@ -42,6 +43,7 @@ globalThis.fetch = async (url, options) => {
   const what = url === "/sifs" ? "begin" : url === "/part" ? "part"
     : ["complete", "delete"].includes(last) ? last : "state";
   calls.push(what);
+  if (what === "begin") name = options.body.get("name");
   if (what === "delete") deletes.push(String(options.body));
   chosen.push(optionNow() || "");
   const answer = answers[what].length > 1 ? answers[what].shift() : answers[what][0];
@@ -53,7 +55,7 @@ require(script);
 input.files = [Object.assign(new Blob(["x".repeat(answers.size || 5)]), { name: "lab.sif" })];
 input.on.change();
 const done = () => input.disabled ? later(done, 1) : console.log(JSON.stringify({
-  chosen, value: optionNow(), text: options.map((each) => each.textContent), said: said.pop(), calls, deletes }));
+  chosen, value: optionNow(), text: options.map((each) => each.textContent), said: said.pop(), calls, deletes, name }));
 later(done, 1);
 """
 BEGUN = [201, {"id": "u1", "name": "lab.sif", "state": "uploading", "part_bytes": 100, "parts": ["/part"]}]
@@ -120,3 +122,8 @@ def test_only_an_unfinished_upload_is_deleted(failed) -> None:
 def test_a_file_refused_before_the_last_answer_came_says_why() -> None:
     page = _run(complete=[None, [409, {"error": "This upload has ended. Start a new one."}]], delete=[FAILED])
     assert page["said"] == "Krater refused lab.sif: isn't a SIF"
+
+
+def test_the_file_can_get_another_name() -> None:
+    assert _run()["name"] == "lab.sif"
+    assert _run(**{"as": " tools-v2.sif "})["name"] == "tools-v2.sif"

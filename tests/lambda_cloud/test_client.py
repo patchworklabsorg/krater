@@ -10,6 +10,7 @@ from decimal import Decimal
 import httpx
 import pytest
 
+from krater import lambda_cloud
 from krater.config import Settings
 from krater.lambda_cloud import build_lambda_client
 from krater.lambda_cloud.client import LambdaClient
@@ -67,14 +68,6 @@ def test_launch_sends_type_region_one_key_the_label_and_the_user_data(fake: Fake
         "tags": [{"key": "krater-label", "value": "krater-test-00001-"}],
     }
     assert fake.instances[instance_id].name == "krater-test-00001-"
-
-
-def test_launch_names_an_image_and_firewall_rulesets_when_given(fake: FakeLambda, client: LambdaClient) -> None:
-    client.create_instance(A10, _request(image={"family": "lambda-stack-22-04"}, firewall_ruleset_ids=("fw1",)))
-
-    (launch,) = _calls(fake, "POST", "/api/v1/instance-operations/launch")
-    assert launch[2]["image"] == {"family": "lambda-stack-22-04"}
-    assert launch[2]["firewall_rulesets"] == [{"id": "fw1"}]
 
 
 def test_a_label_lambda_cant_name_or_too_much_user_data_is_refused_before_lambda(
@@ -237,12 +230,10 @@ def test_a_machine_boots_then_runs(fake: FakeLambda, client: LambdaClient) -> No
     instance_id = client.create_instance(A10, _request())
 
     shown = client.show_instance(instance_id)
-    assert (shown.phase, shown.status, shown.label, shown.instance_type, shown.region) == (
+    assert (shown.phase, shown.status, shown.label) == (
         Phase.PROVISIONING,
         "booting",
         "krater-test-00001-",
-        "gpu_1x_a10",
-        "us-east-1",
     )
     fake.settle()
     shown = client.show_instance(instance_id)
@@ -373,8 +364,6 @@ def test_a_missing_or_malformed_id_is_none(fake: FakeLambda, client: LambdaClien
 
 
 def test_a_lost_launch_answer_is_unavailable(fake: FakeLambda, monkeypatch) -> None:
-    import httpx
-
     def handle(request: httpx.Request) -> httpx.Response:
         response = fake.handle(request)
         if request.url.path.endswith("/launch"):
@@ -465,3 +454,20 @@ def test_a_pull_login_in_lambdas_words_is_hidden() -> None:
     with pytest.raises(LambdaRequestFailedError) as refused:
         client.list_instances()
     assert "s3cr-et" not in str(refused.value) and "s3cr-et" not in refused.value.error
+
+
+def test_a_key_file_that_cannot_be_read_for_a_moment_keeps_the_client(tmp_path, monkeypatch) -> None:
+    key = tmp_path / "key"
+    key.write_text("k1", encoding="utf-8")
+    settings = Settings(lambda_mode="live", lambda_api_key_file=str(key), lambda_ssh_key_name="krater")
+    monkeypatch.setattr(lambda_cloud, "get_settings", lambda: settings)
+    monkeypatch.setattr(lambda_cloud, "_cached", None)
+    first = lambda_cloud.get_lambda_client()
+    assert first is not None
+
+    key.unlink()
+    assert lambda_cloud.get_lambda_client() is first
+
+    key.write_text("k2", encoding="utf-8")
+    rotated = lambda_cloud.get_lambda_client()
+    assert rotated is not None and rotated is not first

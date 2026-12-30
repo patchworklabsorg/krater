@@ -111,6 +111,7 @@ def can_mark(session: Session, actor: Actor, job: ComputeJob) -> bool:
         and job.kind is ComputeJobKind.JOB
         and not job.smoke_minutes
         and job.state in FINISHED_JOB_STATES
+        and (job.cluster is None or (job.cluster.is_final and not job.cluster.saving))
         and job.project.status is not ProjectStatus.WITHDRAWN
         and job.project.files_deleted_at is None
         and _marks_open(session, job.project)
@@ -126,7 +127,9 @@ def _set_final(session: Session, actor: Actor, job: ComputeJob, value: datetime 
         _lock_now(session, archive)
     if not can_mark(session, actor, job):
         raise InvalidState("This job's final run mark can't be changed (any more).")
-    job.final_run_at = value
+    # A cluster's results are those of all its machines.
+    for row in job.cluster.members if job.cluster is not None else [job]:
+        row.final_run_at = value
     session.flush()
     return job
 
@@ -207,6 +210,10 @@ def promised(session: Session) -> set[uuid.UUID]:
 def _results(store: ObjectStore, project: Project, runs: list[ComputeJob]) -> list[tuple[str, ListedObject]]:
     """The files to keep, as `(name under the project's prefix, object)`."""
     wanted = [f"jobs/{job.id}/{area}/" for job in runs for area in AREAS]
+    # A job that started from another one's checkpoints stored only what it wrote itself. The rest is with the others,
+    # which may be smoke tests, or not marked final when only those are kept.
+    sources = {source for job in runs for source in job.checkpoint_sources or ()}
+    wanted += [f"jobs/{source}/checkpoints/" for source in sorted(sources)]
     code = {folder for job in runs for name in job.input_names or () if (folder := code_folder(name))}
     wanted += [f"inputs/{folder}" for folder in sorted(code)]
     if not wanted:
@@ -264,6 +271,8 @@ def _manifest(archive: ResultArchive, runs: list[ComputeJob], files: list[Result
                 "sif_sha256": job.ran_sif_sha256 or _sif_sha256(job),
                 "command": job.command,
                 "inputs": list(job.input_names or ()),
+                # The jobs whose checkpoints it started from, nearest first: its own files go over theirs.
+                "checkpoint_sources": list(job.checkpoint_sources or ()),
                 "started_at": when(job.started_at),
                 "ended_at": when(job.ended_at),
                 "spend_cents": job.spend_cents,

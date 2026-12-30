@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import dataclasses
 import hashlib
 import io
 import os
@@ -63,7 +62,7 @@ from krater.services.compute_jobs import JobSpec
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed, VerificationRequired
 from krater.storage import StorageUnavailableError
 from krater.storage.fake import FakeObjectStore
-from tests.compute.conftest import current_weave, new_project
+from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import NOW, RUNNER_SHA, _events
 
 TEXT = "Bootstrap: docker\nFrom: ubuntu@sha256:" + "a" * 64 + "\n%post\n    true\n"
@@ -87,19 +86,7 @@ class FakeDefinitionBuilder:
 
 
 @pytest.fixture(autouse=True)
-def sif_cloud(monkeypatch):
-    """Definition files on, and a provider that runs SIF files beside Vast."""
-    vast = providers.registered()["vast"]
-    cloud = dataclasses.replace(
-        vast,
-        name="cloud",
-        title="Test Cloud",
-        capabilities=dataclasses.replace(vast.capabilities, bids=False, outbid_pauses=False, ssh=False),
-        runs_sif=True,
-    )
-    monkeypatch.setitem(providers._REGISTRY, "cloud", cloud)
-    monkeypatch.setattr(get_settings(), "compute_mode", "off")
-    monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "cloud"])
+def definition_files_on(sif_cloud, monkeypatch):
     monkeypatch.setattr(get_settings(), "compute_definition_files", True)
 
 
@@ -324,13 +311,14 @@ def test_an_upload_is_always_in_parts_and_its_urls_end_with_the_ticket(
     assert f"{project_prefix(approved.project_id)}definitions/{build.id}.sif" in url
 
 
-@pytest.mark.parametrize("size", [0, -1, None, "10", True, 1.5, definition_build.MAX_SIF_BYTES + 1])
-def test_a_size_krater_cant_take_changes_nothing(db_session, admin, approved, store, builder, size) -> None:
+def test_a_size_krater_cant_take_changes_nothing(db_session, admin, approved, store, builder) -> None:
     build, ticket = _start(db_session, admin, approved, store, builder)
-    with pytest.raises(ValidationFailed, match="up to 20 GB"):
-        _begin(db_session, store, build, size, now=NOW)
-    assert store.multipart_uploads == {}
-    assert definition_build.authenticate(db_session, ticket, now=NOW) is build
+    for size in (0, -1, None, "10", True, 1.5, definition_build.MAX_SIF_BYTES + 1):
+        with pytest.raises(ValidationFailed, match="up to 20 GB"):
+            _begin(db_session, store, build, size, now=NOW)
+            pytest.fail(f"size {size!r} was accepted")
+        assert store.multipart_uploads == {}, size
+        assert definition_build.authenticate(db_session, ticket, now=NOW) is build, size
 
 
 def test_an_upload_counts_against_the_projects_quota_with_its_other_builds(
@@ -845,24 +833,12 @@ def test_a_job_needs_an_approved_and_built_version(db_session, member, admin, pr
 
 
 def test_a_job_cant_name_another_projects_file(
-    db_session, member, admin, project, approved, store, builder, weave
+    db_session, member, admin, project, other_project, approved, store, builder
 ) -> None:
-    from krater.models import ReviewDecision
-    from krater.services import projects
-
     _ready(db_session, admin, approved, store, builder)
-    other = new_project(db_session, member, title="Other", write_up="w", budget_requested_cents=10_000)
-    projects.submit(db_session, member, project=other, criteria_read=True)
-    projects.admin_decide(
-        db_session,
-        admin,
-        revision=other.current_revision,
-        decision=ReviewDecision.APPROVE,
-        reason="ok",
-        weave_client=weave,
-    )
-    db_session.refresh(other)
-    assert _refused(db_session, member, other, approved) == {"definition": "The project has no such definition file."}
+    assert _refused(db_session, member, other_project, approved) == {
+        "definition": "The project has no such definition file."
+    }
 
 
 def test_where_a_definition_job_cant_run(
@@ -1081,6 +1057,23 @@ def test_a_test_part_gives_way_to_the_real_upload(db_session, admin, approved, s
     _begin(db_session, store, build, build_machine.TEST_BYTES)
     _upload(db_session, store, ticket)
     assert build.state == BUILD_UPLOADED and store.multipart_uploads == {}
+
+
+def test_the_script_gives_its_own_name_and_says_when_an_answer_has_no_reason(monkeypatch) -> None:
+    """Cloudflare refuses urllib's own name with a 403 that isn't JSON."""
+    names = []
+
+    def urlopen(request, timeout):
+        names.append(request.get_header("User-agent"))
+        if request.get_method() == "PUT":
+            return contextlib.nullcontext(SimpleNamespace(headers={"ETag": "x"}))
+        raise urllib.error.HTTPError(request.full_url, 403, "no", {}, io.BytesIO(b"error code: 1010"))
+
+    monkeypatch.setattr(build_machine.urllib.request, "urlopen", urlopen)
+    with pytest.raises(build_machine.Stop, match="answered 403. It gave no reason"):
+        build_machine.call("https://k/build/v1/definition", "ticket")
+    build_machine.put("https://s/1", b"part")
+    assert names == ["krater-build"] * 2
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the script runs on Linux machines")

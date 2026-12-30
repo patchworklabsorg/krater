@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from krater.config import Settings, get_settings
 from krater.models import ComputeEscalation, ComputeJob, ComputeJobKind, Project, User
+from krater.models.compute_job import one_row_each
 from krater.providers.money import usd_to_microusd
 from krater.services import compute_jobs, users
 from krater.services.compute_jobs import JobSpec
@@ -73,9 +74,13 @@ def run(
     args = _parser().parse_args(argv)
     if args.command_name == "list":
         jobs = session.scalars(
-            sa.select(ComputeJob).where(ComputeJob.project_id == args.project).order_by(ComputeJob.created_at.desc())
+            sa.select(ComputeJob)
+            .where(ComputeJob.project_id == args.project, one_row_each())
+            .order_by(ComputeJob.created_at.desc())
         )
-        lines = [f"{job.id}  {job.state.value:<10} {job.name}: {job.state_reason or ''}" for job in jobs]
+        lines = [
+            f"{job.id}  {job.whole.state.value:<10} {job.whole.name}: {job.whole.state_reason or ''}" for job in jobs
+        ]
         return "\n".join(lines) or "No jobs."
 
     if args.command_name == "cancel":

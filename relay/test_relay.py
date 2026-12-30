@@ -560,10 +560,6 @@ try:
     )
     protection("a container's published port", asks("a", "ask", HOST, 8443), [], [blocked_on_host, other_link])
     protection("the host's second network", asks("a", "ask", SERVICES["second network"], 8000), [], [other_link])
-    report(
-        client("a", "ask", "127.0.0.1", 8000) == "",
-        "refused: the host's loopback (a tunnel can't carry it: no counter-test)",
-    )
     for port in (25, 445):
         protection(f"TCP port {port}", asks("a", "ask", WORLD, port), ["tcp dport { "])
     for port in (443, 1900):
@@ -724,13 +720,17 @@ try:
     ns(
         "host",
         "nft -f -",
-        input="table inet arrived { counter n { }\n chain i { type filter hook input priority 0; udp dport 51820 counter name n\n}\n}\n",
+        input="table inet arrived { counter ipv4 { }\n counter ipv6 { }\n chain i { type filter hook input priority 0; "
+        "udp dport 51820 meta nfproto ipv4 counter name ipv4\n udp dport 51820 meta nfproto ipv6 counter name ipv6\n}\n}\n",
     )
 
     def arrived(what, to=HOST):
+        """Packets of the attack that came through. The slots' own links use the same port over IPv4, and say something every
+        few seconds: over IPv6 one packet counts, so each has a counter of its own."""
         ns("host", "nft reset counters table inet arrived")
         client("a", what, to, 51820, 100)
-        return int(ns("host", "nft list counters table inet arrived").split("packets ")[1].split()[0])
+        family = "ipv6" if ":" in to else "ipv4"
+        return int(ns("host", f"nft list counter inet arrived {family}").split("packets ")[1].split()[0])
 
     ns("a", "ip rule add pref 9 ipproto udp dport 51820 table main")
     protection("a link that floods the relay's port", lambda: arrived("flood") > 8000, [], ["update @links"])

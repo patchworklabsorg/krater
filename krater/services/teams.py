@@ -71,6 +71,8 @@ def invite(session: Session, actor: Actor, weave_client: WeaveClient, *, project
     """
     if not (on_team(project, actor.user.id) or actor.is_admin):
         raise NotAllowed("Only the project's team or an admin can invite people to it.")
+    if project.admin_test:
+        raise InvalidState("This is an admin's project for test runs: it has no team.")
     _require_open(project)
     if not query.strip():
         raise ValidationFailed({"member": "Enter a Patchwork ID."})
@@ -83,6 +85,10 @@ def invite(session: Session, actor: Actor, weave_client: WeaveClient, *, project
     user = people.user_for(session, record)
     if user.id == project.submitter_id:
         raise ValidationFailed({"member": "They lead this project already."})
+    # The same invitation sent twice at once (a double click): the second waits, then finds the first.
+    session.flush()
+    session.refresh(project, ["status", "members"], with_for_update=True)
+    _require_open(project)
     existing = next((m for m in project.members if m.user_id == user.id), None)
     if existing is not None:
         message = "They're on the team already." if existing.accepted else "They're invited already."

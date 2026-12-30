@@ -6,29 +6,13 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from krater.config import get_settings
 from krater.models import ComputeInstance, ComputeInstanceState, ComputeJob, ComputeJobState
-from krater.weave import StubWeaveClient
-from tests.conftest import MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
+from tests.conftest import MEMBER_SUB, OTHER_MEMBER_SUB, get_csrf_token
+from tests.web.conftest import _as
 from tests.web.test_api import JOB
 from tests.web.test_compute_pages import FORM, _job
 
-
-@pytest.fixture(autouse=True)
-def compute_on(monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
-    monkeypatch.setattr(get_settings(), "weave_cli_client_id", "krater-cli-app")
-
-
-@pytest.fixture
-def project(login_as, approved_project):
-    member = login_as(MEMBER_SUB)
-    reviewer = login_as(REVIEWER_SUB)
-    return approved_project(member, reviewer)
-
-
-def _as(sub: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {StubWeaveClient.cli_token_for(sub)}"}
+pytestmark = pytest.mark.usefixtures("compute_on")
 
 
 def test_the_form_estimates_without_queueing(client: TestClient, login_as, project, db_session) -> None:
@@ -80,10 +64,16 @@ def test_the_job_page_shows_what_it_may_cost_and_what_it_cost(
 
     page = client.get(f"/projects/{project.id}/compute/{job.id}").text
 
-    assert "May cost" in page and "up to $0.80" in page
-    assert "What it cost" in page
+    assert "May cost" not in page  # it is over: what it did cost is what counts
+    assert page.index('id="output"') < page.index("What it cost")  # first what the job said, then the bill
+    assert "It left none." in page and "None yet." not in page
     assert "Data in (and image pulls)" in page and "$0.002" in page and "$0.001" in page
     assert "$0.041" in page  # Vast's GPU charge
+
+    job.state = ComputeJobState.RUNNING
+    db_session.flush()
+    page = client.get(f"/projects/{project.id}/compute/{job.id}").text
+    assert "May cost" in page and "up to $0.80" in page
 
 
 def test_the_api_estimates_and_reports_the_parts(client: TestClient, project) -> None:

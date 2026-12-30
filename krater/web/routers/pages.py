@@ -16,6 +16,7 @@ from krater.config import get_settings
 from krater.db import get_session
 from krater.models import Project, ProjectStatus, RevisionKind, RevisionOutcome, User
 from krater.services import (
+    definition_files,
     funding_holds,
     grants,
     network_watch,
@@ -34,6 +35,12 @@ from krater.web.templates import templates
 router = APIRouter()
 
 
+@router.get("/projects")
+def projects() -> RedirectResponse:
+    """A project's address without its end. The home page lists the member's projects."""
+    return RedirectResponse("/", status_code=303)
+
+
 @router.get("/", response_class=HTMLResponse)
 def home(
     request: Request,
@@ -50,7 +57,12 @@ def home(
     my_projects = project_service.list_projects_for_user(db_session, user_id=user.id)
     invitations = teams.pending_invitations(db_session, user.id)
     leads = people.names(weave_client, [invitation.project.submitter for invitation in invitations])
-    review_queue_count = len(project_service.review_queue(db_session, actor)) if actor.is_reviewer else 0
+    # Everything that `/reviews` lists.
+    review_queue_count = (
+        len(project_service.review_queue(db_session, actor)) + len(definition_files.pending_for(db_session, actor))
+        if actor.is_reviewer
+        else 0
+    )
     held = grants.held_project_ids(db_session, [project.id for project in my_projects])
     ospool = ospool_grants.project_ids_with_grants(db_session, [project.id for project in my_projects])
 

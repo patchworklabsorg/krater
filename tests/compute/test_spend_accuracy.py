@@ -25,8 +25,7 @@ from krater.models import (
 from krater.registry import FakeRegistry, ImageDetails, LiveRegistry, RegistryPaused
 from krater.services import compute_halt, price_history
 from krater.vast import Offer, usd_to_microusd
-from tests.compute.conftest import current_weave
-from tests.compute.test_scheduler import NOW, RUNNER_SHA, SETTINGS, _instance, _runner_starts, _submit
+from tests.compute.test_scheduler import NOW, SETTINGS, _instance, _pass, _runner_starts, _submit
 
 GB = 1_000_000_000
 IMAGE = "ghcr.io/alice/train:v3"
@@ -46,25 +45,13 @@ def _registry(size_bytes: int = 4 * GB) -> FakeRegistry:
     return registry
 
 
-def _pass(db_session, client, now=NOW, registry=None):
-    return scheduler.run_pass(
-        db_session,
-        client,
-        SETTINGS,
-        now=now,
-        runner_sha256=RUNNER_SHA,
-        weave_client=current_weave[0],
-        registry=registry,
-    )
-
-
 def _running(db_session, member, project, client, fake, *, registry=None, **overrides):  # noqa: F811
     job = _submit(db_session, member, project, image=IMAGE, **overrides)
-    _pass(db_session, client, NOW, registry)
+    _pass(db_session, client, NOW, registry=registry)
     row = _instance(db_session, job)
     fake.set_status(row.provider_instance_id, "running")
     _runner_starts(db_session, fake, row, NOW + timedelta(minutes=1))
-    _pass(db_session, client, NOW + timedelta(minutes=1), registry)
+    _pass(db_session, client, NOW + timedelta(minutes=1), registry=registry)
     assert job.state is ComputeJobState.RUNNING
     return job, row
 
@@ -150,14 +137,14 @@ def test_after_reconciliation_bytes_are_not_counted_twice(db_session, member, pr
 def test_the_image_pull_is_priced_once_the_provider_has_the_machine(db_session, member, project, client, fake) -> None:  # noqa: F811
     registry = _registry(4 * GB)
     job = _submit(db_session, member, project, image=IMAGE)
-    _pass(db_session, client, NOW, registry)
+    _pass(db_session, client, NOW, registry=registry)
     row = _instance(db_session, job)
     assert row.image_bytes == 4 * GB
     assert row.est_image_microusd == 0  # not at the create, which might never happen
 
     fake.set_status(row.provider_instance_id, "loading")
-    _pass(db_session, client, NOW + timedelta(minutes=1), registry)
-    _pass(db_session, client, NOW + timedelta(minutes=2), registry)
+    _pass(db_session, client, NOW + timedelta(minutes=1), registry=registry)
+    _pass(db_session, client, NOW + timedelta(minutes=2), registry=registry)
 
     assert row.est_image_microusd == 4 * PER_GB
     assert db_session.get(ImageSize, DIGEST).size_bytes == 4 * GB
@@ -168,7 +155,7 @@ def test_a_registry_that_cant_say_the_size_leaves_the_pull_out(db_session, membe
     registry = _registry()
     registry.fail = "unreachable"
     job = _submit(db_session, member, project, image=IMAGE)
-    _pass(db_session, client, NOW, registry)
+    _pass(db_session, client, NOW, registry=registry)
     row = _instance(db_session, job)
     assert row.image_bytes is None and row.est_image_microusd == 0
 
@@ -197,7 +184,7 @@ def test_an_answer_krater_cant_read_leaves_the_pull_out_and_the_next_job_starts(
     odd = _submit(db_session, member, project, image="odd.example.com/a/b:1")
     odd.queued_at = NOW - timedelta(minutes=1)
     healthy = _submit(db_session, member, project, image=IMAGE)
-    _pass(db_session, client, NOW, registry)
+    _pass(db_session, client, NOW, registry=registry)
     assert _instance(db_session, odd).image_bytes is None
     assert _instance(db_session, healthy).image_bytes == GB
 
@@ -252,7 +239,7 @@ def test_a_job_that_fails_to_start_in_an_unexpected_way_doesnt_stop_the_next(
 def test_a_machine_that_never_appeared_is_not_charged_for_a_pull(db_session, member, project, client, fake) -> None:  # noqa: F811
     registry = _registry(4 * GB)
     job = _submit(db_session, member, project, image=IMAGE)
-    _pass(db_session, client, NOW, registry)
+    _pass(db_session, client, NOW, registry=registry)
     row = _instance(db_session, job)
     row.state = ComputeInstanceState.CREATE_FAILED
     db_session.flush()

@@ -10,6 +10,7 @@
   particular matters: it logs the full request line, query string included, and a
   route's `?token=...` lives right there.
 - in production, formats the root logger's own output as one JSON object per line.
+- leaves the requests that machines make all day out of the access log (`RoutineRequestFilter`).
 """
 
 from __future__ import annotations
@@ -27,45 +28,64 @@ from krater.config import Settings
 #: function call by hand.
 request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
 
-_REQUEST_ID_HEADER = "X-Request-ID"
-
 # --------------------------------------------------------------------------------------------------
 # Scrubbing
 # --------------------------------------------------------------------------------------------------
 
-#: `key=value` or `key: value` pairs whose value must never reach a log line: OAuth/API tokens, Slack's
-#: request signature, session cookies, and any of the various `*_key`/`*_secret` settings -- including
+#: `key=value` or `key: value` pairs (`'key': 'value'` too) whose value must never reach a log line: OAuth/API tokens,
+#: Slack's request signature, session cookies, and any of the various `*_key`/`*_secret` settings -- including
 #: ones the keyword only appears *inside* of, like `weave_client_secret` or `s3_access_key_id`, which is why
-#: `name` greedily grabs the whole surrounding identifier rather than just the bare keyword. Matched
-#: case-insensitively; the value is redacted regardless of what it looks like. This is what keeps the
+#: `name` takes the whole surrounding identifier rather than just the bare keyword. Matched
+#: case-insensitively; the value is redacted regardless of what it looks like. This is what keeps
 #: any URL's `?token=...` (and Slack's `X-Slack-Signature`, `Cookie`, Weave's client secret,
 #: S3's access/secret keys, etc.) out of both application logs and uvicorn's access log.
+#:
+#: Linear in the length of the text, which a request can choose: a name is tried only from its first character, and
+#: every repeat is possessive (`*+`) or stops at the first keyword.
+#:
+#: `KeyError: 5` is an exception with its message, not a key: a class name that starts a line is passed over,
+#: unless its message is one long word, which can be a token.
 _SENSITIVE_KEY_PATTERN = re.compile(
     r"""
-    (?P<name>
-        [A-Za-z0-9_-]*
-        (?:token|secret|signature|password|passwd|key|cookie|session|authorization)
-        [A-Za-z0-9_-]*
+    ^[\w.]*+ (?: (?<=(?-i:Error)) | (?<=(?-i:Exception)) ) : (?![ ]*+[^\s=]{16,}+=*+$)
+    |
+    (?<![A-Za-z0-9_-])
+    (?=[A-Za-z0-9_-]*?(?:token|secret|signature|password|passwd|key|cookie|session|authorization))
+    (?P<name>[A-Za-z0-9_-]++)
+    (?P<sep>['"]?\s*+[:=]\s*+)
+    (?P<scheme>Bearer\s++)?
+    (?P<value>
+        b?"(?:[^"\\\n]|\\.)*+"?
+        | b?'(?:[^'\\\n]|\\.)*+'?
+        | [\[({].*+
+        | [^\s&"',;]+
     )
-    (?P<sep>\s*[:=]\s*)
-    (?P<scheme>Bearer\s+)?
-    (?P<value>[^\s&"',;]+)
     """,
-    re.IGNORECASE | re.VERBOSE,
+    re.IGNORECASE | re.VERBOSE | re.MULTILINE,
 )
+
+#: The password of a URL (`postgresql://user:password@host`).
+_URL_PASSWORD_PATTERN = re.compile(r"(://[^\s/:@]*+:)[^\s/?#\"]+@")
+
+#: A bearer token with no key before it. The digit keeps "Bearer authentication" readable.
+_BEARER_PATTERN = re.compile(r"\b(Bearer\s+)(?=\S*\d)[^\s\"',;]+", re.IGNORECASE)
 
 _REDACTED = "***"
 
 
 def scrub(text: str) -> str:
-    """Redact every `key=value`/`key: value` pair in `text` whose key names a secret. Safe to call on
+    """Redact every value in `text` whose key names a secret, and every password in a URL. Safe to call on
     arbitrary text (a log message, a query string, a header) -- it only ever redacts values, never drops
     or reorders anything else."""
 
     def _redact(match: re.Match[str]) -> str:
+        if match.group("name") is None:
+            return match.group()
         scheme = match.group("scheme") or ""
         return f"{match.group('name')}{match.group('sep')}{scheme}{_REDACTED}"
 
+    text = _URL_PASSWORD_PATTERN.sub(rf"\1{_REDACTED}@", text)
+    text = _BEARER_PATTERN.sub(rf"\1{_REDACTED}", text)
     return _SENSITIVE_KEY_PATTERN.sub(_redact, text)
 
 
@@ -78,6 +98,21 @@ def scrub(text: str) -> str:
 #: `?token=...` lives.
 _UVICORN_ACCESS_ARGS_LENGTH = 5
 _UVICORN_ACCESS_FULL_PATH_INDEX = 2
+_UVICORN_ACCESS_STATUS_INDEX = 4
+
+#: Asked every few seconds by partner machines, the edge and the deploys. They were 29% of all lines in the server's log
+#: (2026-12-26), which its slow disk had to write one by one.
+_ROUTINE_PATHS = frozenset({"/healthz", "/healthz/edge", "/healthz/worker", "/partner/v1/poll"})
+
+
+class RoutineRequestFilter(logging.Filter):
+    """Drops the access log line of a routine request that was answered well. One that failed keeps its line."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not isinstance(record.args, tuple) or len(record.args) != _UVICORN_ACCESS_ARGS_LENGTH:
+            return True
+        path = str(record.args[_UVICORN_ACCESS_FULL_PATH_INDEX]).partition("?")[0]
+        return path not in _ROUTINE_PATHS or record.args[_UVICORN_ACCESS_STATUS_INDEX] != 200
 
 
 class ScrubbingFilter(logging.Filter):
@@ -89,9 +124,15 @@ class ScrubbingFilter(logging.Filter):
     be cleared too -- otherwise a scrubbed message that happens to contain a literal `%` (common in
     URL-encoded query strings) would blow up formatting a second time. `uvicorn.access` records are
     handled differently -- see `_UVICORN_ACCESS_ARGS_LENGTH` above.
+
+    An exception's traceback is scrubbed too: formatters use `record.exc_text` when it is set, and format
+    `record.exc_info` themselves only when it isn't.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
+        if record.exc_info:
+            record.exc_text = scrub(record.exc_text or logging.Formatter().formatException(record.exc_info))
+
         if (
             record.name == "uvicorn.access"
             and isinstance(record.args, tuple)
@@ -128,7 +169,7 @@ class JsonFormatter(logging.Formatter):
             "request_id": getattr(record, "request_id", None),
         }
         if record.exc_info:
-            payload["exc_info"] = self.formatException(record.exc_info)
+            payload["exc_info"] = record.exc_text or self.formatException(record.exc_info)
         return json.dumps(payload)
 
 
@@ -167,6 +208,7 @@ def configure_logging(settings: Settings) -> None:
 
     for name in _UVICORN_LOGGER_NAMES:
         _replace_filters_of_type(logging.getLogger(name), scrubber, request_id_filter)
+    _replace_filters_of_type(logging.getLogger("uvicorn.access"), RoutineRequestFilter())
 
 
 def new_request_id() -> str:
@@ -176,6 +218,7 @@ def new_request_id() -> str:
 __all__ = [
     "JsonFormatter",
     "RequestIdFilter",
+    "RoutineRequestFilter",
     "ScrubbingFilter",
     "configure_logging",
     "new_request_id",

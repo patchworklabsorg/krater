@@ -14,6 +14,7 @@ import sqlalchemy as sa
 
 from krater import providers
 from krater.compute import scheduler
+from krater.compute.search_pacing import SearchPacer
 from krater.config import get_settings
 from krater.models import (
     ComputeEvent,
@@ -23,15 +24,17 @@ from krater.models import (
     ImageImport,
     OpsAlert,
     PartnerAssignment,
+    PartnerMachine,
 )
 from krater.partner.client import MIN_WINDOW_LEFT
+from krater.partner.room import NO_DISK, NO_DISK_FOR, usable_disk_gb
 from krater.partner.sites import BusyTimes
 from krater.providers.types import NOT_TAKEN_UP, OfferQuery, Phase
-from krater.services import budget, compute_settings, provider_settings
+from krater.services import admin_tests, budget, compute_jobs, compute_settings, partner_usage, provider_settings
 from krater.services.errors import ValidationFailed
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import RUNNER_SHA, SETTINGS, _events, _instance, _submit
-from tests.partner.support import CODE, RATE, Clock, make_client, make_sites, poll, price, report
+from tests.partner.support import CODE, RATE, Clock, make_client, make_sites, poll, report
 
 #: Sunday 2026-10-11, 12:00 UTC: two hours before the test site's window (06:00 to 14:00 UTC) closes.
 NOW = datetime(2026, 10, 11, 12, 0, tzinfo=UTC)
@@ -46,13 +49,12 @@ def partner(monkeypatch, db_session, admin, project):  # noqa: F811
     monkeypatch.setattr(get_settings(), "compute_mode", "off")
     monkeypatch.setattr(get_settings(), "compute_providers", ["partner"])
     provider_settings.set_allowed(db_session, admin, project, ["partner"], reason="Pilot project.")
-    price(db_session, NOW - timedelta(hours=1))
     sites = make_sites()
     clock = Clock(NOW)
     return sites, clock, make_client(db_session, sites, clock)
 
 
-def _run(db_session, client, now) -> scheduler.PassResult:
+def _run(db_session, client, now, **more) -> scheduler.PassResult:
     client._clock.now = now
     return scheduler.run_all(
         db_session,
@@ -61,6 +63,7 @@ def _run(db_session, client, now) -> scheduler.PassResult:
         runner_sha256=RUNNER_SHA,
         weave_client=current_weave[0],
         clients={"partner": client},
+        **more,
     )
 
 
@@ -95,7 +98,7 @@ def _running(db_session, member, project, partner):  # noqa: F811
 # -- Renting -------------------------------------------------------------------------------------------------
 
 
-def test_a_job_rents_a_partner_machine_at_the_notional_rate(db_session, member, project, partner) -> None:  # noqa: F811
+def test_a_job_rents_a_partner_machine_at_the_fixed_price(db_session, member, project, partner) -> None:  # noqa: F811
     sites, clock, client = partner
     poll(db_session, sites, NOW)
     job = _job(db_session, member, project)
@@ -109,6 +112,80 @@ def test_a_job_rents_a_partner_machine_at_the_notional_rate(db_session, member, 
     assert row.interruptible is True
     assignment = _assignment(db_session, row)
     assert assignment.gpu_indexes == [0] and assignment.label == row.label
+
+
+def test_an_admins_test_run_rents_one_at_the_fixed_price(db_session, admin, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    poll(db_session, sites, NOW)
+    # No project of theirs has partner compute turned on, and nobody gave a price.
+    [test] = admin_tests.launch(db_session, admin, current_weave[0], keys=["partner-gpu-interruptible"], now=NOW)
+
+    _run(db_session, client, NOW)
+
+    assert test.refused is None and _instance(db_session, test.job).gpu_microusd == RATE
+    given = poll(db_session, sites, NOW + timedelta(seconds=30))["jobs"]
+    assert [each["env"]["KRATER_JOB_ID"] for each in given] == [str(test.job.id)]
+
+
+def test_the_member_needs_no_price_and_pays_the_fixed_one(db_session, member, project, partner) -> None:  # noqa: F811
+    job = _job(db_session, member, project, target_microusd=0, max_microusd=0)
+    dear = _job(db_session, member, project, target_microusd=900_000, max_microusd=900_000)
+
+    for each in (job, dear):
+        assert (each.target_microusd, each.max_microusd) == (RATE, RATE) and not each.is_limit_order
+        assert each.state_reason == "Waiting for a free machine."
+
+
+def test_a_max_below_the_fixed_price_is_refused_by_name(db_session, member, project, partner) -> None:  # noqa: F811
+    with pytest.raises(ValidationFailed) as refused:
+        _job(db_session, member, project, target_microusd=100_000, max_microusd=100_000)
+    assert "costs $0.15 an hour" in refused.value.errors["max"]
+
+
+def test_data_never_asks_for_confirmation_where_the_price_is_fixed(db_session, member, project, partner) -> None:  # noqa: F811
+    assert _job(db_session, member, project, data_in_gb=90_000).state is ComputeJobState.QUEUED
+
+
+def test_a_queued_job_starts_at_the_price_an_admin_set_since(db_session, admin, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    job = _job(db_session, member, project)
+    _run(db_session, client, NOW)
+    assert job.state is ComputeJobState.QUEUED and job.state_reason == "Waiting for a free machine."
+
+    provider_settings.update(
+        db_session,
+        admin,
+        "partner",
+        price_multiplier_bp=10_000,
+        transfer_cap_microusd_per_gb=None,
+        machine_hour_microusd=400_000,
+        reason="A dearer year.",
+    )
+    poll(db_session, sites, NOW)
+    _run(db_session, client, NOW + timedelta(minutes=1))
+
+    assert _instance(db_session, job).gpu_microusd == 400_000 and job.max_microusd == 400_000
+
+
+def test_partner_jobs_may_run_thirty_days_and_admins_change_that(db_session, admin, member, project, partner) -> None:  # noqa: F811
+    month = 30 * 24 * 60
+    job = _job(db_session, member, project, max_runtime_minutes=month)
+    with pytest.raises(ValidationFailed) as refused:
+        _job(db_session, member, project, max_runtime_minutes=month + 1)
+    assert refused.value.errors["max_runtime_minutes"] == "Choose a max runtime of 1 minute to 30 days."
+
+    provider_settings.update(
+        db_session,
+        admin,
+        "partner",
+        price_multiplier_bp=10_000,
+        transfer_cap_microusd_per_gb=None,
+        max_runtime_minutes=2 * 24 * 60,
+        reason="Shorter turns.",
+    )
+    with pytest.raises(ValidationFailed) as refused:
+        compute_jobs.change_limits(db_session, member, job=job, now=NOW, max_runtime_minutes=3 * 24 * 60)
+    assert "2 days" in refused.value.errors["max_runtime_minutes"]
 
 
 def test_the_agent_gets_the_job_and_its_token_only_until_it_reports_it(db_session, member, project, partner) -> None:  # noqa: F811
@@ -189,7 +266,7 @@ def test_no_offers_for_on_demand_more_gpus_than_free_or_another_model(db_session
     assert client.search_offers(OfferQuery(rental_type="ondemand", gpu_names=("RTX 3090",))) == []
     assert _offers(client, num_gpus=3) == []
     assert client.search_offers(OfferQuery(rental_type="bid", gpu_names=("RTX 4090",))) == []
-    assert _offers(client, num_gpus=2)[0].interruptible_price * 1_000_000 == 2 * RATE
+    assert _offers(client, num_gpus=2)[0].interruptible_price * 1_000_000 == RATE  # the machine's price, not a GPU's
 
 
 def test_no_offers_from_a_machine_the_partner_uses_or_whose_agent_went_quiet(db_session, partner) -> None:
@@ -199,15 +276,6 @@ def test_no_offers_from_a_machine_the_partner_uses_or_whose_agent_went_quiet(db_
 
     poll(db_session, sites, NOW)
     clock.now = NOW + timedelta(minutes=3)
-    assert _offers(client) == []
-
-
-def test_no_offers_without_a_price_for_the_gpu_model(db_session, partner) -> None:
-    sites, clock, client = partner
-    clock.now = NOW + timedelta(days=40)  # the only sample is 40 days old
-    poll(db_session, sites, clock.now - timedelta(hours=26 * 24 + 10))  # irrelevant to the price
-    poll(db_session, sites, clock.now)
-
     assert _offers(client) == []
 
 
@@ -337,6 +405,74 @@ def test_a_job_that_ended_on_the_machine_is_told_to_stop_not_given_again(db_sess
     assert "gpu-07" not in (job.state_reason or "")
 
 
+def test_a_machine_polls_soon_with_a_free_gpu_and_sooner_while_a_job_ends(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    assert poll(db_session, sites, NOW)["poll_seconds"] == 10
+    assert poll(db_session, sites, NOW, available=False)["poll_seconds"] == 30
+    assert poll(db_session, sites, NOW + timedelta(hours=3))["poll_seconds"] == 30  # outside the site's hours
+
+    poll(db_session, sites, NOW)
+    _job(db_session, member, project, num_gpus=2)
+    _run(db_session, client, NOW)
+    first = poll(db_session, sites, NOW + timedelta(seconds=10))
+    running = poll(db_session, sites, NOW + timedelta(seconds=20), jobs=report(first, "running"))
+    assert running["poll_seconds"] == 30  # both GPUs are in use
+    ended = poll(db_session, sites, NOW + timedelta(seconds=50), jobs=report(first, "exited"))
+    assert ended["poll_seconds"] == 5 and ended["stop"]
+
+
+def test_a_job_that_waited_long_starts_on_the_first_pass_after_a_machine_is_free(
+    db_session,  # noqa: F811
+    member,  # noqa: F811
+    project,  # noqa: F811
+    partner,
+) -> None:
+    sites, clock, client = partner
+    pacer = SearchPacer()  # the worker's: at providers with a search quota, the job would be up to 15 minutes late
+    job = _job(db_session, member, project)
+    for minute in range(20):
+        _run(db_session, client, NOW + timedelta(minutes=minute), pacer=pacer)
+    assert job.state is ComputeJobState.QUEUED
+
+    free = NOW + timedelta(minutes=19, seconds=10)
+    poll(db_session, sites, free)
+    _run(db_session, client, free + timedelta(seconds=1), pacer=pacer)
+    assert job.state is not ComputeJobState.QUEUED
+
+    another = _job(db_session, member, project)
+    _run(db_session, client, free + timedelta(seconds=5), pacer=pacer)
+    assert another.state is not ComputeJobState.QUEUED
+
+
+def test_a_job_that_ends_asks_for_a_pass_only_while_another_waits(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    asked: list[int] = []
+    done, _, first = _running(db_session, member, project, partner)
+    at = NOW + timedelta(minutes=2)
+
+    def says(seconds: int, jobs: list[dict]) -> int:
+        """How many passes the agent's poll asked for."""
+        before = len(asked)
+        poll(db_session, sites, at + timedelta(seconds=seconds), jobs=jobs, freed=lambda: asked.append(seconds))
+        return len(asked) - before
+
+    waiting = _job(db_session, member, project, num_gpus=2)
+    assert says(0, report(first, "running")) == 0
+    compute_jobs.cancel_job(db_session, member, job=done, now=at)  # it is over for Krater, and not queued again
+    assert says(5, report(first, "exited")) == 1
+    assert says(10, report(first, "exited")) == 0  # the same ending again
+    _run(db_session, client, at + timedelta(seconds=11))
+    assert waiting.state is ComputeJobState.QUEUED  # its GPUs are held until the agent leaves the job out
+    assert says(15, []) == 1
+    assert says(20, []) == 0
+    _run(db_session, client, at + timedelta(seconds=21))
+    assert waiting.state is not ComputeJobState.QUEUED
+
+    second = poll(db_session, sites, at + timedelta(seconds=25))
+    assert says(30, report(second, "running")) == 0
+    assert says(35, report(second, "exited")) == 0  # nothing waits
+
+
 def test_a_gpu_stays_held_until_the_agent_stops_the_job_on_it(db_session, member, project, partner) -> None:  # noqa: F811
     sites, clock, client = partner
     job, row, first = _running(db_session, member, project, partner)
@@ -366,6 +502,210 @@ def test_a_job_the_agent_hasnt_picked_up_counts_against_the_machines_free_disk(
 
     assert _offers(client, disk_gb=100) == []
     assert len(_offers(client, disk_gb=80)) == 1
+
+
+def _agent_says(spare: int, free_gpus: int) -> int:
+    """`disk_free_gb` as `Agent.request` works it out (runner/agent.go), with `spare` GB left for jobs and images."""
+    return max(spare - max(free_gpus, 1) * 30, spare // 2)
+
+
+def test_a_job_on_all_gpus_gets_the_image_room_of_the_others(db_session, partner) -> None:
+    sites, clock, client = partner
+    poll(db_session, sites, NOW, disk_free_gb=_agent_says(119, 2))  # 59
+
+    assert _offers(client, num_gpus=1, disk_gb=64) == []
+    assert len(_offers(client, num_gpus=2, disk_gb=64)) == 1
+    assert len(_offers(client, num_gpus=2, disk_gb=88)) == 1  # 118, less one image
+    assert _offers(client, num_gpus=2, disk_gb=89) == []
+    # A cluster's job gets the whole machine, also when it asks for one GPU.
+    query = OfferQuery(rental_type="bid", gpu_names=("RTX 3090",), num_gpus=1, disk_gb=88)
+    assert len(client.cluster_machines(query)) == 1
+    assert client.cluster_machines(dataclasses.replace(query, disk_gb=89)) == []
+
+
+def test_a_machine_that_says_it_has_no_disk_gets_no_job_however_many_gpus_it_has(db_session, partner) -> None:
+    sites, clock, client = partner
+    poll(db_session, sites, NOW, gpus=8, disk_free_gb=0)  # also what it says while it takes no new jobs
+
+    assert _offers(client, num_gpus=8, disk_gb=1) == []
+
+
+def test_krater_never_counts_more_disk_than_the_agent_accepts() -> None:
+    for gpus in (1, 2, 4, 8):
+        for free in range(gpus + 1):
+            for spare in range(0, 700):
+                machine = PartnerMachine(num_gpus=gpus, disk_free_gb=_agent_says(spare, free))
+                for wanted in range(1, free + 1):
+                    # Room for its own image and for one on each GPU that stays free, or half as for one GPU today.
+                    most = max(spare - 30 * (free - wanted + 1), spare // 2)
+                    usable = usable_disk_gb(machine, wanted)
+                    assert machine.disk_free_gb <= usable <= most, (gpus, free, spare, wanted)
+    assert usable_disk_gb(PartnerMachine(num_gpus=2, disk_free_gb=None), 2) is None
+
+
+def test_two_jobs_at_once_never_get_more_than_the_disk(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    poll(db_session, sites, NOW, gpus=4, disk_free_gb=_agent_says(300, 4))  # 180
+    _job(db_session, member, project, num_gpus=2, disk_gb=200)
+    _run(db_session, client, NOW)  # the agent hasn't heard of it when the next one comes
+
+    assert _offers(client, num_gpus=2, disk_gb=11) == []  # 300 less 200, and an image for each and for the free GPUs
+    assert len(_offers(client, num_gpus=2, disk_gb=10)) == 1
+
+
+@pytest.mark.parametrize("words", NO_DISK)
+def test_a_full_disk_uses_up_no_tries_and_the_machine_rests(db_session, member, project, partner, words) -> None:  # noqa: F811
+    sites, clock, client = partner
+    job = _job(db_session, member, project, disk_gb=100)
+    at = NOW - timedelta(hours=5)
+    for _ in range(scheduler.MAX_UNSTARTED_ENDS + 1):
+        poll(db_session, sites, at)
+        _run(db_session, client, at)
+        assert job.state is ComputeJobState.STARTING, job.state_reason
+        at += timedelta(seconds=10)
+        given = poll(db_session, sites, at)
+        poll(db_session, sites, at, jobs=report(given, "interrupted", words))
+        _run(db_session, client, at)
+        assert job.state is ComputeJobState.QUEUED
+        poll(db_session, sites, at)
+        # It gets neither this job nor a larger one again at once, but still one that needs less.
+        assert _offers(client, disk_gb=100) == [] and _offers(client, disk_gb=200) == []
+        assert len(_offers(client, disk_gb=99)) == 1
+        at += NO_DISK_FOR
+
+
+def test_a_job_that_waits_for_disk_says_so_without_naming_a_machine(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    for machine, disk in (("m-1", 40), ("m-2", 45), ("m-3", 0), ("m-4", None)):
+        poll(db_session, sites, NOW, machine=machine, disk_free_gb=disk)
+    db_session.scalars(sa.select(PartnerMachine).where(PartnerMachine.machine_key == "m-4")).one().available = False
+    poll(db_session, sites, NOW, machine="other", disk_free_gb=10, gpus=1)
+    job = _job(db_session, member, project, num_gpus=2, disk_gb=64)
+
+    _run(db_session, client, NOW)
+    assert job.state_reason == (
+        "Waiting for a free machine. 2 more are online but have too little free disk (64 GB needed). "
+        "1 more is online but takes no new jobs right now."
+    )
+    found = partner_usage.without_disk(db_session, job, now=NOW)
+    assert [(machine.machine_key, disk) for machine, disk in found] == [("m-1", 50), ("m-2", 60), ("m-3", 0)]
+
+    poll(db_session, sites, NOW, machine="m-1", disk_free_gb=64)
+    _run(db_session, client, NOW)
+    assert job.state is ComputeJobState.STARTING
+
+
+def test_a_job_that_waits_for_a_busy_machine_says_nothing_of_disk(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    poll(db_session, sites, NOW, disk_free_gb=100)
+    _job(db_session, member, project, num_gpus=2, disk_gb=64)
+    _run(db_session, client, NOW)
+    waits = _job(db_session, member, project, num_gpus=1, disk_gb=64)
+
+    _run(db_session, client, NOW)
+    assert waits.state_reason == "Waiting for a free machine."
+
+
+IMAGE, GIB = "a" * 64, 1024**3
+THEIRS = "44444444-4444-4444-4444-444444444444"
+
+
+def _figures(free: int, *, left: dict | None = None, here: tuple = (), images: tuple = ()) -> dict:
+    """What an agent from 1.4.0 says of its disk, with the figure for an older Krater, which must no longer count."""
+    disk = {"free_gb": free, "shared_gb": 50, "shared_left_gb": left or {}}
+    return {"disk": {**disk, "projects_here": list(here), "images_in_use": list(images)}, "disk_free_gb": 1}
+
+
+def _most(client, **query) -> int:
+    """The most disk that a job may ask for."""
+    fits, not_ = 0, 400
+    while not_ - fits > 1:
+        middle = (fits + not_) // 2
+        fits, not_ = (middle, not_) if _offers(client, disk_gb=middle, **query) else (fits, middle)
+    return fits
+
+
+def test_a_job_is_counted_by_what_it_needs_on_that_machine(db_session, partner) -> None:
+    sites, clock, client = partner
+    image = {"sif_sha256": IMAGE, "sif_bytes": 2 * GIB - 5}
+    poll(db_session, sites, NOW, **_figures(200))
+    assert _most(client) == 200 - 50 - 30  # nothing is known of the job
+    assert _most(client, project_id=THEIRS, **image) == 200 - 50 - 2
+    assert _most(client, project_id=THEIRS, sif_sha256=IMAGE) == 200 - 50 - 30  # an image of unknown size
+    assert _most(client, num_gpus=2, project_id=THEIRS, **image) == 200 - 50 - 2  # one image on two GPUs too
+
+    poll(db_session, sites, NOW, **_figures(200, left={THEIRS: 18}, images=(IMAGE,)))
+    assert _most(client, project_id=THEIRS, **image) == 200 - 18
+    assert _most(client, project_id="55555555-5555-5555-5555-555555555555", **image) == 200 - 50
+
+    poll(db_session, sites, NOW, **_figures(200, here=(THEIRS,)))
+    assert _most(client, project_id=THEIRS, **image) == 200 - 2  # a job of the project is there
+
+    poll(db_session, sites, NOW, disk_free_gb=0)  # it takes no new job, and says no figures
+    assert _most(client, project_id=THEIRS, **image) == 0
+    poll(db_session, sites, NOW, disk_free_gb=70)  # an older agent again
+    assert _most(client) == 70
+
+
+def test_a_shared_folder_that_filled_up_leaves_less_for_the_next_job(db_session, partner) -> None:
+    sites, clock, client = partner
+    image = {"sif_sha256": IMAGE, "sif_bytes": 2 * GIB}
+    most = []
+    # 200 GB free with 10 GB in the folder; a job then filled it, and the files are off the free disk.
+    for held in (10, 50):
+        poll(db_session, sites, NOW, **_figures(210 - held, left={THEIRS: 50 - held}))
+        most.append((_most(client, project_id=THEIRS, **image), _most(client, **image)))
+    # The project itself loses nothing, and another one what the folder took.
+    assert most == [(158, 148), (158, 108)]
+
+
+@pytest.mark.parametrize("bad", [None, [], {"free_gb": 200}, {"free_gb": "200", "shared_gb": 0}, {"free_gb": -1}])
+def test_figures_that_krater_cant_read_leave_the_old_one(db_session, partner, bad) -> None:
+    sites, clock, client = partner
+    rest = {"shared_gb": 0, "shared_left_gb": {}, "projects_here": [], "images_in_use": []}
+    if isinstance(bad, dict) and "shared_gb" not in bad and bad["free_gb"] != 200:
+        bad = {**rest, **bad}
+    poll(db_session, sites, NOW, disk=bad, disk_free_gb=70)
+
+    assert db_session.scalars(sa.select(PartnerMachine)).one().disk is None
+    assert _most(client) == 70
+
+
+def test_two_jobs_at_once_count_with_all_that_they_need(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    poll(db_session, sites, NOW, **_figures(300, left={str(project.id): 20}))
+    _job(db_session, member, project, disk_gb=100)
+    _run(db_session, client, NOW)  # its image is of unknown size, and once it is there it may empty the folder
+    left = {"sif_sha256": IMAGE, "sif_bytes": 7 * GIB}
+    assert _most(client, project_id=str(project.id), **left) == 120 - 7  # they share the project's folder
+    assert _most(client, project_id=THEIRS, **left) == 120 - 7 - 50
+
+    assignment = db_session.scalars(sa.select(PartnerAssignment)).one()
+    assignment.launch = {**assignment.launch, "sif_sha256": IMAGE, "sif_bytes": 7 * GIB}
+    db_session.flush()
+    assert _most(client, project_id=str(project.id), **left) == 300 - 100 - 50 - 7  # and here the image too
+    # Ended after the agent got it, and before it said so: it may still take all that.
+    poll(db_session, sites, NOW, **_figures(300, left={str(project.id): 20}))
+    client.destroy_instance(str(assignment.id))
+    assert _most(client, project_id=str(project.id), **left) == 300 - 100 - 50 - 7
+
+
+def test_the_scheduler_counts_a_jobs_own_image_and_project(db_session, member, project, partner) -> None:  # noqa: F811
+    sites, clock, client = partner
+    poll(db_session, sites, NOW, **_figures(96, left={str(project.id): 0}))
+    job = _job(db_session, member, project, num_gpus=2, disk_gb=67)
+    _run(db_session, client, NOW)
+    assert job.state is ComputeJobState.QUEUED and "1 more is online but has too little" in job.state_reason
+    [(_, disk)] = partner_usage.without_disk(db_session, job, now=NOW)
+    assert disk == 66
+
+    poll(db_session, sites, NOW, **_figures(97, left={str(project.id): 0}))
+    _run(db_session, client, NOW)
+    assert job.state is ComputeJobState.STARTING
+
+
+def test_other_providers_searches_stay_shared_between_projects() -> None:
+    assert providers.registered()["partner"].clusters and not providers.registered()["vast"].clusters
 
 
 def test_with_no_live_site_left_the_jobs_on_partner_machines_move(db_session, member, project, partner) -> None:  # noqa: F811

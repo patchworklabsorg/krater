@@ -6,6 +6,7 @@ docs/dev/pricing.md), parsed the same way `LiveCatalog.list_gpu_prices` does.
 
 from __future__ import annotations
 
+import statistics
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from krater.pricing.catalog import CatalogError, FakeCatalog, GpuOffer
 from krater.pricing.catalog import parse_vast_catalog_csv as _parse_vast_catalog_csv
 from krater.services import pricing
 from krater.services.errors import ValidationFailed
+from krater.web.estimator_form import summary_text
 
 FIXTURE_CSV = Path(__file__).resolve().parent.parent / "fixtures" / "pricing" / "vast_vms_sample.csv"
 
@@ -87,24 +89,18 @@ def test_aggregate_offers_groups_by_name_and_count_from_the_real_csv() -> None:
     # No positive spot price anywhere in this capture.
     assert a100_1.spot_min_cents is None
     # VRAM differs between the two A100x1 rows (81920 MiB vs 40960 MiB) -- median of the two.
-    assert a100_1.vram_gib == pytest.approx(statistics_median_of([81920 / 1024, 40960 / 1024]), rel=1e-3)
+    assert a100_1.vram_gib == pytest.approx(statistics.median([81920 / 1024, 40960 / 1024]), rel=1e-3)
 
     h200_8 = by_key[("H200", 8)]
     assert h200_8.offer_count == 2
     assert h200_8.on_demand_min_cents == 2071
 
 
-def statistics_median_of(values: list[float]) -> float:
-    import statistics
-
-    return statistics.median(values)
-
-
 def test_aggregate_offers_spot_min_ignores_unquoted_zero_prices() -> None:
     offers = [
-        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.00, 0.0, "US, NA"),  # not quoted
-        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.10, 0.30, "EU, DE"),
-        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.20, 0.25, "AS, KR"),
+        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.00, 0.0),  # not quoted
+        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.10, 0.30),
+        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 1.20, 0.25),
     ]
 
     (aggregate,) = pricing.aggregate_offers(offers)
@@ -116,15 +112,15 @@ def test_aggregate_offers_spot_min_ignores_unquoted_zero_prices() -> None:
 
 def test_aggregate_offers_drops_non_positive_on_demand_prices() -> None:
     offers = [
-        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 0.0, 0.0, "US, NA"),
-        GpuOffer("A100", 1, 32.0, 128.0, 40.0, -1.0, 0.0, "US, NA"),
+        GpuOffer("A100", 1, 32.0, 128.0, 40.0, 0.0, 0.0),
+        GpuOffer("A100", 1, 32.0, 128.0, 40.0, -1.0, 0.0),
     ]
 
     assert pricing.aggregate_offers(offers) == []
 
 
 def test_aggregate_offers_handles_missing_vcpus_memory_vram() -> None:
-    offers = [GpuOffer("V100", 1, None, None, None, 0.5, 0.0, "US, NA")]
+    offers = [GpuOffer("V100", 1, None, None, None, 0.5, 0.0)]
 
     (aggregate,) = pricing.aggregate_offers(offers)
 
@@ -215,6 +211,8 @@ def test_parse_gpu_key_rejects_malformed_input() -> None:
     assert pricing.parse_gpu_key("not-a-key") is None
     assert pricing.parse_gpu_key("A100:") is None
     assert pricing.parse_gpu_key("A100:abc") is None
+    assert pricing.parse_gpu_key("A100:\u00b2") is None  # a digit to str.isdigit, not to int
+    assert pricing.parse_gpu_key("A100:" + "9" * 20) is None
 
 
 # --------------------------------------------------------------------------------------------------
@@ -259,7 +257,7 @@ def test_a_multi_gpu_catalog_price_is_for_the_whole_machine(db_session: Session)
     assert result.rate_microusd is None
     assert result.subtotal_cents == 16_000
     assert result.total_cents == 19_200
-    assert estimator_summary(result).startswith("2× RTX4090 × 200h at $0.40/hr (on-demand)")
+    assert summary_text(result).startswith("2× RTX4090 × 200h at $0.40/hr (on-demand)")
 
 
 def test_a_machines_share_per_gpu_keeps_fractions_of_a_cent(db_session: Session) -> None:
@@ -274,7 +272,7 @@ def test_a_machines_share_per_gpu_keeps_fractions_of_a_cent(db_session: Session)
     assert result.rate_microusd == 2_825_000
     assert result.subtotal_cents == 56_500
     assert result.total_cents == 67_800
-    assert "at $2.825/hr" in estimator_summary(result)
+    assert "at $2.825/hr" in summary_text(result)
 
 
 def test_a_multi_gpu_interruptible_catalog_price_is_shared_out_too(db_session: Session) -> None:
@@ -405,7 +403,7 @@ def test_estimate_uses_krater_samples_once_there_is_a_day_of_them(db_session: Se
     assert result.rate_source == pricing.SOURCE_SAMPLES
     assert result.rate_cents == 10  # the median $0.10/h, not the catalog's minimum
     assert result.total_cents == 200
-    assert "Krater's Vast prices" in estimator_summary(result)
+    assert "Krater's Vast prices" in summary_text(result)
 
 
 def test_estimate_falls_back_to_the_catalog_without_a_day_of_samples(db_session: Session) -> None:
@@ -437,9 +435,3 @@ def test_an_estimate_stored_before_rate_sources_still_reads(db_session: Session)
     }
 
     assert summary_text_from_dict(old).endswith("(prices from Sep 27)")
-
-
-def estimator_summary(result) -> str:
-    from krater.web.estimator_form import summary_text
-
-    return summary_text(result)

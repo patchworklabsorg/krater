@@ -1,5 +1,6 @@
-"""Krater's Help pages (`/help`): the guides in docs/guides, rendered. Public, so a member can read them before
-signing in or applying. A guide marked `admins_only` is listed and served only to an admin (others get 404)."""
+"""Krater's Help pages (`/help`): the guides in docs/guides, rendered. The members' guides are public, so
+somebody can read them before signing in or applying. The others are listed and served only to reviewers and admins,
+and one marked `admins_only` only to admins (`Guide.readable_by`). Anybody else gets 404."""
 
 from __future__ import annotations
 
@@ -17,15 +18,17 @@ from krater.web.templates import templates
 router = APIRouter()
 
 
-def _is_admin(user: User | None) -> bool:
+def _may_read(user: User | None, guide: help_docs.Guide) -> bool:
     # Display only (cached roles), like the top bar: these pages change nothing.
-    return user is not None and user_service.cached_actor(user).is_admin
+    actor = user_service.cached_actor(user) if user is not None else None
+    return guide.readable_by(
+        is_reviewer=actor is not None and actor.is_reviewer, is_admin=actor is not None and actor.is_admin
+    )
 
 
 @router.get("/help", response_class=HTMLResponse)
 def help_index(request: Request, user: Annotated[User | None, Depends(current_user)]) -> HTMLResponse:
-    is_admin = _is_admin(user)
-    guides = [g for g in help_docs.index() if is_admin or not g.guide.admins_only]
+    guides = [g for g in help_docs.index() if _may_read(user, g.guide)]
     return templates.TemplateResponse(
         request,
         "help/index.html",
@@ -39,6 +42,6 @@ def help_index(request: Request, user: Annotated[User | None, Depends(current_us
 @router.get("/help/{slug}", response_class=HTMLResponse)
 def help_guide(request: Request, slug: str, user: Annotated[User | None, Depends(current_user)]) -> HTMLResponse:
     rendered = help_docs.render(slug)
-    if rendered is None or (rendered.guide.admins_only and not _is_admin(user)):
+    if rendered is None or not _may_read(user, rendered.guide):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     return templates.TemplateResponse(request, "help/guide.html", {"rendered": rendered})

@@ -1,7 +1,7 @@
 """`krater.providers`: where Krater Compute runs members' work, and what each place can do.
 
-Krater Compute rents machines from a provider and runs its runner on them. Vast.ai is the only provider so far; this
-package is the seam a second one plugs into (docs/compute/providers.md says how, and what each kind of provider
+Krater Compute gets machines from a provider and runs its runner on them: Vast.ai, Lambda and partner compute so far.
+This package is the seam another one plugs into (docs/compute/providers.md says how, and what each kind of provider
 needs). It holds:
 
 - `Capabilities`: what a provider can do. Krater branches on these, never on a provider's name: a provider without
@@ -13,21 +13,18 @@ needs). It holds:
   each job names its own (`ComputeJob.provider`). Like the Vast key, a provider's
   credentials are read only by the worker.
 
-Neutral already: instance ids (strings), the instance's `Phase`, the `Launch` each provider turns into its own create
-request, the runner's self-stop method, and the shapes the calls take and return (`krater.providers.types`: `Offer`,
-`Instance`, `Charge`, `OfferQuery`, `SearchQuota`; money helpers in `krater.providers.money`). Only a provider's own
-package imports it (`krater.vast`), apart from the registration below; docs/compute/providers.md lists what changes
-with a second provider.
+Nothing outside a provider's own package (like `krater.vast`) imports it, apart from the registration below.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol
 
+from krater.providers.builds import BuildMachines, BuildOffer
 from krater.providers.errors import (
     ProviderError,
     ProviderRateLimitedError,
@@ -40,14 +37,17 @@ from krater.providers.phase import Phase
 
 if TYPE_CHECKING:
     from krater.config import Settings
-    from krater.providers.types import Charge, Instance, Offer, OfferQuery, SearchQuota
+    from krater.providers.types import Charge, ClusterMachine, Instance, NoRoom, Offer, OfferQuery, SearchQuota
 
 __all__ = [
     "FUNDING_CASH",
     "FUNDING_CREDITS",
     "FUNDING_FREE",
     "FUNDING_KINDS",
+    "BuildMachines",
+    "BuildOffer",
     "Capabilities",
+    "ClusterProvider",
     "ComputeProvider",
     "Launch",
     "Phase",
@@ -58,11 +58,14 @@ __all__ = [
     "ProviderSearchQuotaError",
     "ProviderUnavailableError",
     "active",
+    "build_machines",
     "client_for",
     "enabled",
     "get_provider",
     "info",
+    "free",
     "not_cash",
+    "unbilled",
     "register",
     "registered",
 ]
@@ -140,6 +143,57 @@ class ComputeProvider(Protocol):
         ...
 
 
+class ClusterProvider(ComputeProvider, Protocol):
+    """A provider whose machines can run a cluster job together (`ProviderInfo.clusters`)."""
+
+    def cluster_machines(self, query: OfferQuery) -> list[ClusterMachine]:
+        """Every machine that could take one of a cluster's places, also those that are busy now."""
+        ...
+
+    def without_room(self, query: OfferQuery, *, cluster: bool) -> NoRoom:
+        """How many machines aren't among `search_offers` (or for a `cluster`, `cluster_machines`) only because of
+        their disk."""
+        ...
+
+    def create_group(self, rentals: list[tuple[str, Any]]) -> list[str]:
+        """Rent all of these offers (`offer_id`, create request) or none, and answer their instance ids in order."""
+        ...
+
+    def bench(self, machine_ids: set[str]) -> None:
+        """Keep these machines from clusters until an admin looks at them."""
+        ...
+
+    def recall(self, machine_ids: Iterable[str]) -> None:
+        """Take back those of these machines that are lent (`ClusterMachine.lent`)."""
+        ...
+
+    def recall_for(self, query: OfferQuery, *, skip: set[str], promised: dict[str, int]) -> bool:
+        """Take back a lent machine for a job of this shape, unless one that comes back has room for it. `promised` has
+        the GPUs that earlier jobs of the pass get on each. Returns whether one comes for it."""
+        ...
+
+    def balance_loans(self, *, most: int | None, keep: int | None, lend: bool, held: set[str]) -> None:
+        """Once a pass: lend idle machines, or take some back. `lend`: no job waits for a machine. `held`: the machines
+        that are kept for a job, which aren't free."""
+        ...
+
+
+class MovingProvider(ComputeProvider, Protocol):
+    """A provider between whose machines a running job can move (`ProviderInfo.moves_jobs`)."""
+
+    def stopped(self, instance_id: str) -> bool:
+        """Whether nothing of an instance that Krater destroyed runs any more."""
+        ...
+
+    def has_image(self, machine_id: str, sha256: str) -> bool:
+        """Whether the machine has this SIF already."""
+        ...
+
+
+#: The longest max runtime a job may ask for, unless its provider or an admin says otherwise: a week.
+DEFAULT_MAX_RUNTIME_MINUTES = 7 * 24 * 60
+
+
 @dataclass(frozen=True)
 class ProviderInfo:
     #: The value of `KRATER_COMPUTE_MODE` that selects it.
@@ -159,6 +213,7 @@ class ProviderInfo:
     create_request: Callable[[Launch], Any]
     #: The GPU models it has, by canonical name (`krater.providers.gpus`). A job naming one it lacks is refused at
     #: submit. `None` means any name: Vast's market changes too often to list, and its names are the canonical ones.
+    #: Empty: no GPUs at all.
     gpu_names: frozenset[str] | None = None
     #: Why `project` may not use the provider, or `None` when it may: `(session, weave_client, project) -> str | None`.
     #: Checked at submit, on top of the project's allowed providers. `None`: no gate (Vast).
@@ -180,6 +235,9 @@ class ProviderInfo:
     #: Quilt hears of), `credits` (a cloud's credits: counted against the budget but kept out of Quilt's cash figures)
     #: or `free` (nothing billed: no accrual, no budget hold; `max_concurrent_per_project` rations it).
     funding: str = "cash"
+    #: Somebody bills Patchwork for its machines, in money or in credits. A partner's machines bill nobody: their
+    #: price is Krater's own, for the projects' budgets, so the organization's spending caps leave them out.
+    billed: bool = True
     #: Once a machine is up, the provider bills its full price in every state until Krater's terminate call, and not
     #: after it (Lambda: an unhealthy machine, or one shut down from inside, still bills; one listed as `terminating`
     #: doesn't). Without it the GPU bills only while running and billing ends when the machine is gone (Vast).
@@ -195,6 +253,30 @@ class ProviderInfo:
     #: How long a machine may take from its create until it runs the job, while it says it's downloading the image
     #: (`Instance.fetching`). Any other machine has the scheduler's `PROVISION_TIMEOUT`, which is also the default.
     fetch_limit: timedelta = timedelta(minutes=30)
+    #: How much longer than the project's `runner_start_minutes` a new machine's runner may take: a plain VM says it
+    #: runs before it has installed Docker and pulled the job's image.
+    setup_time: timedelta = timedelta(0)
+    #: One price for an hour of any of its machines, micro-dollars, however many of its GPUs a job uses. There is then
+    #: no price to choose, no bid and no charge for data. This is the default; admins set it
+    #: (`provider_settings.machine_rate`). `None`: each machine has its own price.
+    machine_hour_microusd: int | None = None
+    #: The longest max runtime a job may ask for: the default, which admins set (`provider_settings.max_runtime`).
+    max_runtime_minutes: int = DEFAULT_MAX_RUNTIME_MINUTES
+    #: Its machines can run a cluster job together (docs/compute/clusters.md): its client is a `ClusterProvider`. Off
+    #: until an admin sets how many machines a cluster may have (`provider_settings.max_cluster_machines`).
+    clusters: bool = False
+    #: Its jobs reach the internet through a relay of Krater's operator, which may have several servers
+    #: (`krater.compute.relays`).
+    relay: bool = False
+    #: Its offers come from Krater's own database, so each pass may search for each job: searches aren't paced
+    #: (`krater.compute.search_pacing`), and a job that waits gets a machine on the first pass after one is free.
+    own_offers: bool = False
+    #: A person may move a running job to another of its machines (`krater.compute.moves`): its client is a
+    #: `MovingProvider`, and an offer that Krater saw a moment ago is still there to be held.
+    moves_jobs: bool = False
+    #: Jobs there can have a shell (`krater.compute.job_shell`), once an admin turns shells on for the provider. Its
+    #: machines run the job in a sandbox, and the runner beside it.
+    shells: bool = False
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -250,9 +332,7 @@ def enabled(settings: Settings) -> list[ProviderInfo]:
 
 
 def active(settings: Settings) -> ProviderInfo | None:
-    """The first enabled provider, or `None` when compute is off. The scheduler, the reconciler and the runner's
-    `/start` still work one provider at a time (docs/compute/providers.md, "Several providers"); each job names its own
-    (`ComputeJob.provider`), and only the first provider's jobs are scheduled until they run a pass per provider."""
+    """The first enabled provider, or `None` when compute is off. Each job names its own (`ComputeJob.provider`)."""
     found = enabled(settings)
     return found[0] if found else None
 
@@ -261,6 +341,17 @@ def not_cash() -> list[str]:
     """Registered providers whose spend isn't Patchwork's cash (`funding` other than `cash`). A row whose provider
     isn't registered counts as cash: real money until shown otherwise."""
     return sorted(name for name, found in _REGISTRY.items() if found.funding != FUNDING_CASH)
+
+
+def free() -> list[str]:
+    """Registered providers that bill nothing (`ProviderInfo.funding == "free"`)."""
+    return sorted(name for name, found in _REGISTRY.items() if found.funding == FUNDING_FREE)
+
+
+def unbilled() -> list[str]:
+    """Registered providers whose machines nobody bills Patchwork for, in money or in credits, whatever a project's
+    budget pays for them."""
+    return sorted(name for name, found in _REGISTRY.items() if found.funding == FUNDING_FREE or not found.billed)
 
 
 def client_for(name: str, settings: Settings) -> ComputeProvider | None:
@@ -361,6 +452,60 @@ register(
 )
 
 
+def build_machines(settings: Settings) -> BuildMachines | None:
+    """The machines that build definition files (`krater.compute.auto_build`), for the worker only, or `None` when none
+    are set up. Also with `compute_definition_builder` switched back to `by_hand`, while the credentials are there: what
+    is left there must still be deleted."""
+    from krater.azure.builder import get_build_machines
+
+    return get_build_machines(settings)
+
+
+def _azure_client(settings: Settings) -> ComputeProvider | None:
+    # Imported here: `krater.azure` builds on this package's errors.
+    from krater.azure import get_azure_client
+
+    return get_azure_client(settings)
+
+
+def _azure_create_request(launch: Launch) -> Any:
+    from krater.azure.launch import create_request
+
+    return create_request(launch)
+
+
+#: Microsoft Azure (docs/compute/azure.md): VMs with no GPU, on demand or as Spot VMs. Azure sets the Spot price and
+#: deletes a Spot VM that it takes back, so there are no bids and no pauses. No self-stop: a VM shut down from inside
+#: still bills, and a key that can end one VM must not be on a member's machine, so Krater's reaper and caps end its
+#: machines, as on Lambda. Paid from Azure's credits, not cash.
+register(
+    ProviderInfo(
+        name="azure",
+        title="Azure",
+        capabilities=Capabilities(
+            on_demand=True,
+            interruptible=True,
+            bids=False,
+            outbid_pauses=False,
+            stop_start=False,
+            ssh=False,
+            self_stop=False,
+            charges=False,
+            search_quota=False,
+        ),
+        self_stop_method=None,
+        client=_azure_client,
+        create_request=_azure_create_request,
+        gpu_names=frozenset(),
+        machine_is_host=False,
+        cpu_only=True,
+        funding="credits",
+        bills_up_to_terminate=True,
+        setup_time=timedelta(minutes=15),
+    )
+)
+
+
 def _partner_client(settings: Settings) -> ComputeProvider | None:
     # Imported here: `krater.partner` builds on this package's errors.
     from krater.partner import get_partner_client
@@ -369,8 +514,8 @@ def _partner_client(settings: Settings) -> ComputeProvider | None:
 
 
 #: Partner compute (docs/compute/partner.md): a partner's idle GPU machines, inside the windows its sites file gives.
-#: Interruptible only, and nothing else: the partner's own use comes first. Free to Patchwork, but each GPU-hour is
-#: priced at a notional rate from Krater's price history and counted against the project's budget, never as cash.
+#: Interruptible only, and nothing else: the partner's own use comes first. Free to Patchwork, but each hour of a
+#: machine has a fixed price that counts against the project's budget, never as cash.
 #: Only projects an admin turns it on for may use it, and only with an Apptainer image (#132).
 register(
     ProviderInfo(
@@ -392,9 +537,17 @@ register(
         create_request=lambda launch: launch,
         ends_on_exit=True,
         funding="credits",
+        billed=False,
         runs_sif=True,
         opt_in=True,
         # A SIF is 5 to 10 GB, and many machines may download at once over one link.
         fetch_limit=timedelta(hours=3),
+        machine_hour_microusd=150_000,
+        max_runtime_minutes=30 * 24 * 60,
+        clusters=True,
+        relay=True,
+        own_offers=True,
+        moves_jobs=True,
+        shells=True,
     )
 )

@@ -66,6 +66,9 @@ class Offer:
     #: `gpu_name` `krater.providers.gpus.CPU`.
     cpu_cores: int | None = None
     memory_gb: float | None = None
+    #: How often the provider takes such an interruptible machine back, as a share of them per hour, when it says.
+    #: Krater adds what its own rentals saw (`krater.compute.interruptions`) and prefers machines that last.
+    interruption_rate: float | None = None
 
     def gpu_price(self, rental_type: RentalType) -> Decimal:
         """The GPU's own hourly price: the interruptible price for an interruptible rental, the on-demand price on
@@ -115,6 +118,9 @@ class Instance:
     #: When the provider takes the machine back, if it says ahead (a partner's window closing). The scheduler saves a
     #: running job's checkpoints in time, then ends the machine and queues the job again.
     ends_at: datetime | None = None
+    #: With `Phase.GONE`: the provider accepted the create and then had no machine of this kind to give. The offer is
+    #: left out for a while, as when it refuses at once (`ProviderRequestFailedError.unavailable`).
+    no_capacity: bool = False
     #: The machine is up and says it's downloading the job's image. It then has `ProviderInfo.fetch_limit` to run it.
     fetching: bool = False
     #: Over, because the job's image failed the machine's check of its signature or its checksum. Nothing of it ran.
@@ -123,11 +129,70 @@ class Instance:
     @property
     def is_running(self) -> bool:
         return self.phase is Phase.RUNNING
+    #: It counts as gone only because it stopped reporting. The other machines of a cluster may still hear it.
+    silent: bool = False
+    #: The machine is wanted back now: its job saves at once, and `ends_at` is when it must be gone.
+    leave: bool = False
 
     def status_detail(self) -> dict[str, Any]:
         """What the provider said about the machine's state, kept on a "paused" event. A provider with more to say
         (Vast's four status fields) overrides this."""
         return {"status": self.status, "status_msg": self.status_msg}
+
+
+@dataclass(frozen=True, kw_only=True)
+class ClusterMachine:
+    """A machine that a cluster job could have, with what is on it now (`ComputeProvider.cluster_machines`)."""
+
+    offer: Offer
+    #: Machines of one site reach each other over the site's own network. A cluster is in one site.
+    site: str
+    #: The labels of the rentals on it.
+    labels: tuple[str, ...]
+    #: Something that was ended is still stopping there.
+    clearing: bool
+    #: The clusters whose checkpoint copies are on it, by id.
+    clusters: frozenset[str] = frozenset()
+    #: The SIF files on its disk, by their sha256.
+    images: frozenset[str] = frozenset()
+    #: Another Krater uses it, and gives it back when this one asks (`ClusterProvider.recall`).
+    lent: bool = False
+
+    @property
+    def free(self) -> bool:
+        return not self.labels and not self.clearing
+
+
+@dataclass(frozen=True)
+class NoRoom:
+    """How many machines would take a job now but for their disk."""
+
+    #: With less free disk than the job needs.
+    full: int = 0
+    #: They say that they take no new jobs for now.
+    closed: int = 0
+
+    def words(self, disk_gb: int) -> str:
+        """For the job's team, to add to why it waits. Blank when there are none."""
+        said = ""
+        if self.full:
+            said += f" {self.full} more {_are(self.full)} online but {_have(self.full)} too little free disk"
+            said += f" ({disk_gb} GB needed)."
+        if self.closed:
+            said += f" {self.closed} more {_are(self.closed)} online but {_take(self.closed)} no new jobs right now."
+        return said
+
+
+def _are(n: int) -> str:
+    return "is" if n == 1 else "are"
+
+
+def _have(n: int) -> str:
+    return "has" if n == 1 else "have"
+
+
+def _take(n: int) -> str:
+    return "takes" if n == 1 else "take"
 
 
 #: Neutral kinds of charge item.
@@ -139,7 +204,6 @@ class ChargeItem:
     #: The provider's own name for the item (Vast's `gpu`, `disk`, `bwd`, `bwu`), kept as is on the instance row.
     type: str
     amount: Decimal  # dollars
-    description: str | None
     #: What the item is for, in Krater's words.
     kind: ChargeKind = "other"
 
@@ -212,6 +276,12 @@ class OfferQuery:
     #: machine that checks signatures takes only SIFs of a key it trusts, and with `must_verify` no other machine does.
     image_key: str | None = None
     must_verify: bool = False
+    #: The job's project and its image's file, for a provider whose machines keep files between jobs and share
+    #: their disk between them (`ProviderInfo.clusters`): what a job needs there depends on what is there. Set
+    #: for no other provider, whose searches jobs share. `None`: not known, so the most is counted.
+    project_id: str | None = None
+    sif_sha256: str | None = None
+    sif_bytes: int | None = None
 
     def cache_key(self) -> str:
         """A stable string for this exact search, for pacing and for sharing one search's answer within a pass.

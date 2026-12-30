@@ -24,18 +24,11 @@ from krater.services import budget, grants, projects
 from krater.services.actor import GROUP_MEMBER, Actor
 from krater.services.errors import InvalidState
 from krater.services.quilt_events import BUDGET_COMMITTED
-from krater.weave import StubWeaveClient, WeaveUnavailableError
+from krater.weave import StubWeaveClient
 from tests.factories import new_project
-from tests.services.conftest import add_to_team
+from tests.services.conftest import DownWeave, add_to_team
 
 NOW = datetime(2026, 11, 6, 12, 0, tzinfo=UTC)
-
-
-class _DownWeave:
-    """A Weave that can't be reached."""
-
-    def get_user(self, sub: str, *, fresh: bool = False):
-        raise WeaveUnavailableError("down")
 
 
 @pytest.fixture
@@ -147,7 +140,7 @@ def test_weave_down_at_approval_holds_the_budget(
 ) -> None:
     project = _submitted(db_session, member)
     # The reviewer's own role check goes to the real stub; only the grant's clearance check sees Weave down.
-    projects._apply_approve(db_session, reviewer, project.current_revision, weave_client=_DownWeave())
+    projects._apply_approve(db_session, reviewer, project.current_revision, weave_client=DownWeave())
 
     assert budget.ceiling_cents(db_session, project) == 0
     held = grants.pending(db_session, project)
@@ -201,7 +194,7 @@ def test_weave_down_at_release_keeps_the_hold(
     project = _approved(db_session, unverified, reviewer, weave)
     weave.set_verification_status(unverified.user.weave_sub, "verified")
 
-    assert grants.release_ready(db_session, _DownWeave(), now=NOW) == 0
+    assert grants.release_ready(db_session, DownWeave(), now=NOW) == 0
 
     assert grants.pending(db_session, project) is not None
     assert budget.ceiling_cents(db_session, project) == 0
@@ -302,7 +295,7 @@ def test_an_admin_cant_adjust_a_held_budget(
         weave.set_verification_status(unverified.user.weave_sub, "verified")
         grants.release_ready(db_session, weave, now=NOW)
         projects.admin_adjust_budget(
-            db_session, admin, project=project, amount_cents=1_000, reason="More.", weave_client=_DownWeave()
+            db_session, admin, project=project, amount_cents=1_000, reason="More.", weave_client=DownWeave()
         )
 
     with pytest.raises(InvalidState, match="budget is held"):
@@ -316,7 +309,7 @@ def test_reclaiming_is_refused_while_a_grant_is_held(
 ) -> None:
     project = _approved(db_session, member, reviewer, weave)
     projects.admin_adjust_budget(
-        db_session, admin, project=project, amount_cents=1_000, reason="More.", weave_client=_DownWeave()
+        db_session, admin, project=project, amount_cents=1_000, reason="More.", weave_client=DownWeave()
     )
 
     with pytest.raises(InvalidState, match="budget is held"):
@@ -372,7 +365,7 @@ def test_an_amendment_in_review_cant_be_approved_while_an_admin_increase_is_held
     projects.update_draft(db_session, member, project=project, budget_requested_cents=25_000)
     projects.submit(db_session, member, project=project, criteria_read=True)
     projects.admin_adjust_budget(
-        db_session, admin, project=project, amount_cents=1_000, reason="More.", weave_client=_DownWeave()
+        db_session, admin, project=project, amount_cents=1_000, reason="More.", weave_client=DownWeave()
     )
 
     with pytest.raises(InvalidState, match="budget is held"):

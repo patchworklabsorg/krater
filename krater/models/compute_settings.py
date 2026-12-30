@@ -130,10 +130,14 @@ class ProjectComputeSettings(Base):
     # The providers the project's jobs may run on, by name (`krater.services.provider_settings.allowed_for`). `None`:
     # every enabled provider whose gates the project passes.
     allowed_providers: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
+    # The place of the project's jobs in the queue (`krater.services.queue_priority`). Null: Normal.
+    queue_priority: Mapped[int | None] = mapped_column(sa.SmallInteger, nullable=True)
     # Whether an admin lets the project's jobs run SIFs that its team uploads (`krater.compute.sif_upload`).
     sif_uploads: Mapped[bool] = mapped_column(
         sa.Boolean, nullable=False, default=False, server_default=sa.text("false")
     )
+    # Whether the project's jobs may have a shell (`krater.compute.job_shell`): yes, until an admin stops it.
+    shells: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=True, server_default=sa.text("true"))
 
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=sa.func.now()
@@ -176,6 +180,44 @@ class ComputeProviderSettings(Base):
     # How many of a project's jobs may run on it at once (a provider that bills nothing is rationed by this). Null: no
     # limit of its own.
     max_concurrent_per_project: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # What an hour of one whole machine costs a budget, micro-dollars, on a provider with a fixed price
+    # (`ProviderInfo.machine_hour_microusd`). Null: that default.
+    machine_hour_microusd: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # The longest max runtime a job may ask for there. Null: the provider's default (`ProviderInfo`).
+    max_runtime_minutes: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # The most machines one job may have there at once (`krater.compute.clusters`). Null: no cluster jobs.
+    max_cluster_machines: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # How many machines may be lent to staging at once before Krater lends no more by itself, and how many free ones it
+    # keeps here (`krater.partner.loans`). Null: it lends none by itself, and `krater.partner.loans.KEEP`.
+    lend_most: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    lend_keep: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # What Krater may do for a cluster: keep machines free for the next one in line, and stop smaller jobs to replace a
+    # machine that a running one lost, or to start one.
+    cluster_holds_machines: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=True, server_default=sa.true()
+    )
+    cluster_stops_to_replace: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=True, server_default=sa.true()
+    )
+    cluster_stops_to_start: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.false()
+    )
+    # While a cluster waits for another machine, the ones that it still has cost nothing and use up no runtime.
+    cluster_wait_is_free: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=False, server_default=sa.false()
+    )
+    # The share of the jobs for each server of the relay (`krater.compute.relays`). Null: all use the first.
+    relay_shares: Mapped[list[int] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    # The port on which its machines pass models on to each other (`krater.partner.model_sharing`). Null: they don't.
+    share_port: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # On how many machines of a site a model stays that no job uses. Null: one.
+    share_copies: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # Shells in running jobs (`krater.compute.job_shell`): on at all, and the limits of a session. Null: the
+    # defaults there.
+    shells: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+    shell_minutes: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    shell_idle_minutes: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    shell_max_mb: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now(), onupdate=sa.func.now()
     )

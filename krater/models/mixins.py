@@ -18,7 +18,9 @@ class UUIDPrimaryKeyMixin:
 
 
 class CreatedAtMixin:
-    """A timezone-aware `created_at`, defaulted on the server so it's set even on bulk inserts."""
+    """A timezone-aware `created_at`, defaulted on the server so it's set even on bulk inserts. Postgres `now()` is the
+    same for a whole transaction: rows that need an order within one get a time from Python
+    (`SpendSnapshot.taken_at`)."""
 
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()

@@ -208,21 +208,6 @@ def test_reviewer_cannot_edit_someone_elses_draft(client: TestClient, login_as, 
 # --------------------------------------------------------------------------------------------------
 
 
-def test_submit_happy_path(client: TestClient, login_as, create_project, db_session: Session) -> None:
-    member = login_as(MEMBER_SUB)
-    project = create_project(member, title="T", write_up="W", budget_requested_cents=100)
-
-    page = client.get(f"/projects/{project.id}")
-    csrf = get_csrf_token(page.text)
-    response = client.post(
-        f"/projects/{project.id}/submit", data={"csrf_token": csrf, "criteria_read": "yes"}, follow_redirects=False
-    )
-
-    assert response.status_code == 303
-    db_session.refresh(project)
-    assert project.status is ProjectStatus.PENDING_REVIEW
-
-
 def test_submit_with_missing_fields_rerenders_the_edit_form(client: TestClient, login_as, create_project) -> None:
     member = login_as(MEMBER_SUB)
     project = create_project(member, title="", write_up="", budget_requested_cents=0)

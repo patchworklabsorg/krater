@@ -7,12 +7,14 @@ from pathlib import Path
 from fastapi.templating import Jinja2Templates
 
 from krater.config import get_settings
-from krater.services import compute_requests, funding_holds, submit_checks
+from krater.services import compute_requests, funding_holds, provider_settings, saved_files, submit_checks
 from krater.services.actor import GROUP_ADMIN, GROUP_REVIEWER
+from krater.services.budget import format_cents
+from krater.web import command_bar
 from krater.web.csrf import register_csrf_template_global
 from krater.web.estimator_form import summary_text_from_dict
 from krater.web.flash import register_flash_template_global
-from krater.web.money import format_cents, format_per_tb, format_rate
+from krater.web.money import format_per_tb, format_rate
 from krater.web.textfmt import clock, day, duration, format_size, markdown, minutes_ago, nl2br, when
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -27,6 +29,7 @@ templates.env.filters["filesize"] = format_size
 templates.env.filters["nl2br"] = nl2br
 templates.env.filters["minutes_ago"] = minutes_ago
 templates.env.filters["duration"] = duration
+templates.env.filters["longest_runtime"] = provider_settings.runtime_text
 templates.env.filters["when"] = when
 templates.env.filters["clock"] = clock
 templates.env.filters["day"] = day
@@ -73,5 +76,13 @@ templates.env.globals["nav_is_reviewer"] = nav_is_reviewer
 # Read at render time, not import time, so a test can change the setting.
 templates.env.globals["is_staging"] = lambda: get_settings().staging
 templates.env.globals["funding_hold_label"] = lambda hold: funding_holds.LABELS[hold].lower()
+templates.env.globals["unsaved_files"] = saved_files.whole_warning
+templates.env.globals["unsaved_files_of_machine"] = saved_files.warning
 templates.env.globals["submit_not_final"] = submit_checks.not_final
 templates.env.globals["submission_criteria_url"] = lambda: get_settings().submission_criteria_url
+# The apps the ⌘K command bar may ask, for the environment this deployment runs in. The server picks it, so the
+# browser never chooses its own peers (see krater.web.command_bar).
+templates.env.globals["command_bar_registry"] = lambda: command_bar.page_json(get_settings())
+# Who the bar keeps its recent picks for. A digest of the Krater user id, so one person's picks are
+# never read by the next person at this browser (see krater.web.command_bar.person_key).
+templates.env.globals["command_bar_person"] = command_bar.person_key

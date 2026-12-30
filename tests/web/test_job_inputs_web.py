@@ -7,21 +7,16 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from krater.compute import scheduler
-from krater.config import get_settings
 from krater.models import ComputeJob
 from krater.storage import FakeObjectStore
-from krater.weave import StubWeaveClient
-from tests.conftest import MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
+from tests.conftest import MEMBER_SUB, OTHER_MEMBER_SUB, get_csrf_token
+from tests.web.conftest import _as
 from tests.web.test_api import JOB
 from tests.web.test_compute_pages import FORM
 
+pytestmark = pytest.mark.usefixtures("compute_on")
+
 GB = 1_000_000_000
-
-
-@pytest.fixture(autouse=True)
-def compute_on(monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
-    monkeypatch.setattr(get_settings(), "weave_cli_client_id", "krater-cli-app")
 
 
 @pytest.fixture
@@ -30,17 +25,6 @@ def store(monkeypatch) -> FakeObjectStore:
     for router in ("api", "compute"):
         monkeypatch.setattr(f"krater.web.routers.{router}.get_compute_store", lambda: store)
     return store
-
-
-@pytest.fixture
-def project(login_as, approved_project):
-    member = login_as(MEMBER_SUB)
-    reviewer = login_as(REVIEWER_SUB)
-    return approved_project(member, reviewer)
-
-
-def _as(sub: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {StubWeaveClient.cli_token_for(sub)}"}
 
 
 def _stored(store: FakeObjectStore, project, name: str, size: int) -> None:
@@ -130,3 +114,25 @@ def test_the_form_takes_inputs_and_the_pages_show_them(
     assert "$KRATER_INPUT_DIR" in client.get(response.headers["location"]).text
     again = client.get(f"/projects/{project.id}/compute/new?from={job.id}").text
     assert ">vocab.txt</textarea>" in again
+
+
+def test_a_job_runs_in_an_uploaded_folder_of_code(client: TestClient, login_as, project, store, db_session) -> None:
+    login_as(MEMBER_SUB)
+    page = client.get(f"/projects/{project.id}/compute/new").text
+    assert "data-code-folder" in page
+    fields = {**FORM, "code": "ab" * 8, "copies": "2", "csrf_token": get_csrf_token(page)}
+
+    missing = client.post(f"/projects/{project.id}/compute", data=fields)
+    assert missing.status_code == 422 and "have this folder any more" in missing.text
+
+    _stored(store, project, f"code/{'ab' * 8}/train.py", 5)
+    client.post(f"/projects/{project.id}/compute", data=fields, follow_redirects=False)
+    first, second = db_session.scalars(sa.select(ComputeJob).order_by(ComputeJob.queued_at))
+    start = f'export KRATER_SWEEP_INDEX=1; cd "$KRATER_INPUT_DIR/code/{"ab" * 8}" && '
+    assert second.command.startswith(start) and second.command.endswith(" || exit; python train.py")
+    assert first.input_names == [f"code/{'ab' * 8}/"] and first.inputs_bytes == 5
+
+    client.post(f"/projects/{project.id}/compute", data={**fields, "copies": "1"}, follow_redirects=False)
+    job = db_session.scalars(sa.select(ComputeJob).where(ComputeJob.name == "train")).one()
+    again = client.get(f"/projects/{project.id}/compute/new?from={job.id}").text
+    assert f'name="code" value="{"ab" * 8}"' in again and ">python train.py</textarea>" in again

@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import AbstractContextManager
-from typing import Protocol, runtime_checkable
+from datetime import datetime
+from typing import Protocol
 
 from krater.storage.types import ByteReader, ListedObject, MultipartUpload, ObjectMeta, PresignedPost
 
@@ -19,7 +20,6 @@ DEFAULT_UPLOAD_EXPIRES_SECONDS = 300
 DEFAULT_DOWNLOAD_EXPIRES_SECONDS = 3600
 
 
-@runtime_checkable
 class ObjectStore(Protocol):
     def presign_upload(
         self, key: str, *, content_type: str, max_bytes: int, expires: int = DEFAULT_UPLOAD_EXPIRES_SECONDS
@@ -129,6 +129,11 @@ class ObjectStore(Protocol):
 
     def list_multipart_uploads(self, prefix: str) -> list[MultipartUpload]:
         """Multipart uploads under `prefix` that were started and not finished (their parts take space)."""
+        ...
+
+    def last_part_at(self, key: str, *, upload_id: str) -> datetime | None:
+        """When the newest part of an unfinished multipart upload arrived. `None` before the first one, and for an
+        upload that is gone."""
         ...
 
     def abort_multipart_upload(self, key: str, *, upload_id: str) -> None:

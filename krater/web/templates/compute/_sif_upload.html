@@ -2,11 +2,13 @@
    `sif_select`: the id of the <select> that gets the uploaded file. Without one, the page loads again. #}
 <div class="sif-upload" data-sif-upload data-url="/projects/{{ project.id }}/sifs" data-csrf-token="{{ csrf_token() }}" data-max-bytes="{{ sif_max_bytes }}"{% if sif_select %} data-select="{{ sif_select }}"{% endif %}>
   <div class="field" data-role="controls" hidden>
+    <label for="sif-as">Name for the next SIF you upload (optional)</label>
+    <input type="text" id="sif-as" data-role="as" placeholder="the file's own name" autocomplete="off" spellcheck="false">
     <label for="sif-file">Upload a SIF from this computer</label>
     <input type="file" id="sif-file" accept=".sif" data-role="file" aria-describedby="sif-file-hint">
     <p class="field-hint" id="sif-file-hint">Up to {{ sif_max_bytes // 1024**3 }} GB, for amd64. It starts when you choose the file, and counts in the project's
       storage quota. Put no key, token or private data in it: a machine that runs it can read it.</p>
   </div>
   <p class="field-hint" data-role="status" role="status"></p>
-  <noscript><p class="field-hint">An upload from the browser needs JavaScript. <code>krater sifs upload</code> does the same from a terminal.</p></noscript>
+  <noscript><p class="field-hint">An upload from the browser needs JavaScript.</p></noscript>
 </div>

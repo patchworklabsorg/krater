@@ -40,7 +40,7 @@ from urllib.parse import quote
 
 import httpx
 
-from krater_cli import __version__, auth, follow, jobfile, local, private_keys, resolve, store
+from krater_cli import __version__, auth, follow, jobfile, local, private_keys, resolve, shell, store
 from krater_cli import code as code_mod
 from krater_cli import init as init_mod
 from krater_cli.api import Krater, KraterError
@@ -54,6 +54,8 @@ FINISHED_PROJECTS = frozenset({"withdrawn", "completed"})
 RENTAL_WORDS = {"bid": "interruptible", "ondemand": "on demand"}
 #: How long `wait --timeout` gives up with: GNU timeout(1)'s code, so it can't be mistaken for the job's own failure.
 TIMED_OUT = 124
+#: `logs --machine all`: machines count from 1.
+ALL_MACHINES = 0
 INTERRUPTED = 130
 
 
@@ -154,10 +156,30 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
         f"defaults to {code_mod.DEFAULT_IMAGE}; a requirements.txt is installed first",
     )
     parser.add_argument("--command", dest="job_command", help="what the job runs (not for a box)")
+    parser.add_argument(
+        "--machines",
+        type=int,
+        metavar="N",
+        help="run the command on this many machines at the same time, connected to each other, on a provider that has "
+        "this (default 1)",
+    )
+    parser.add_argument(
+        "--command-for",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("NUMBER", "COMMAND"),
+        help="with --machines: what one of them runs instead of --command, by its number from 1 (repeatable)",
+    )
     parser.add_argument("--box", action="store_true", help="an interactive SSH box instead of a job")
     parser.add_argument("--gpu", action="append", default=[], help="a GPU model you accept (repeatable)")
     parser.add_argument("--min-vram", type=int, help="or: any GPU with at least this many GB")
-    parser.add_argument("--gpus", type=int, help="GPUs on the machine (default 1)")
+    parser.add_argument(
+        "--gpus",
+        type=int,
+        help="GPUs on the machine (default 1); with --machines at least this many, "
+        "since the job gets all GPUs of each machine",
+    )
     parser.add_argument(
         "--cpu-only",
         action="store_true",
@@ -194,7 +216,7 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
         "--max-runtime",
         type=_duration,
         metavar="DURATION",
-        help="stop it after running this long: 90m, 8h, 2d, or minutes (default 8h)",
+        help="stop it after running this long, its files saved by then: 90m, 8h, 2d, or minutes (default 8h)",
     )
     parser.add_argument(
         "--provider",
@@ -223,7 +245,26 @@ def _add_job_options(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="NAME",
-        help="a file from the project's inputs to copy into $KRATER_INPUT_DIR first; a folder ends in / (repeatable)",
+        help="a file from the project's inputs to copy into $KRATER_INPUT_DIR first; a folder ends in / (repeatable). "
+        "A finished job's files too: job:ID/outputs/ or job:ID/checkpoints/, found there in jobs/ID/",
+    )
+    parser.add_argument(
+        "--checkpoints-from",
+        metavar="JOB",
+        help="start from the stored checkpoints of this finished job of the project (its id, or the first 8 characters "
+        "or more of it): they are in $KRATER_CHECKPOINT_DIR, and KRATER_RESUMED is 1",
+    )
+    parser.add_argument(
+        "--model",
+        metavar="NAME",
+        help="a model your command loads from $KRATER_MODEL_DIR: a public one on Hugging Face, such as Qwen/Qwen3-8B "
+        "(some of its files: owner/name:a.gguf,b.gguf), or a folder of the project's inputs ending in /. Krater downloads it before the command starts, and machines keep it",
+    )
+    parser.add_argument(
+        "--split-model",
+        action="store_true",
+        help="with --model and --machines: give each machine only its own layers, for programs that split the model over "
+        "the machines",
     )
     parser.add_argument("--count", type=int, help="queue this many copies, each with $KRATER_SWEEP_INDEX (0, 1, ...)")
     parser.add_argument(
@@ -261,6 +302,10 @@ def _parser() -> argparse.ArgumentParser:
 
     project_help = "its id, the first characters of it, or part of its title"
     jobs = commands.add_parser("jobs", help="a project's jobs and boxes, newest first")
+    jobs.add_argument(
+        "--active", action="store_true", help="only those that wait, run or are stopped, not the finished"
+    )
+    jobs.add_argument("-n", "--limit", type=_positive, metavar="N", help="only the newest N")
     jobs.add_argument("project", help=project_help)
 
     submit = commands.add_parser("submit", help="queue a job or a box (or a sweep of jobs)")
@@ -360,10 +405,16 @@ def _parser() -> argparse.ArgumentParser:
     )
     show = commands.add_parser("show", help="a job's state, machine and recent events")
     show.add_argument("job", help=job_help)
+    machine_help = "of a job on several machines, the one with this number (default 1)"
     logs = commands.add_parser("logs", help="what a job's command printed (the end of it)")
     logs.add_argument("job", help=job_help)
+    logs.add_argument("--machine", type=_number_or_all, metavar="N", help=f"{machine_help}, or all: each one's end")
     logs.add_argument("--attempt", type=int, help="an earlier attempt's output (default: the latest)")
-    logs.add_argument("--bytes", type=int, default=65536, help="how much of the end to show (at most 1 MB)")
+    logs.add_argument(
+        "--bytes",
+        type=int,
+        help="how much of the end to show (default 65536, or 4096 of each with --machine all; at most 1 MB)",
+    )
     logs.add_argument("-f", "--follow", action="store_true", help="keep printing new output until the job is finished")
     logs.add_argument("--raw", action="store_true", help="print the output as it is, control characters included")
     logs.add_argument("--interval", type=_positive, default=5, help="seconds between checks with --follow (default 5)")
@@ -379,17 +430,37 @@ def _parser() -> argparse.ArgumentParser:
         help="every job of a sweep (or --count): the jobs named NAME-0, NAME-1, ... (with --project)",
     )
     compare.add_argument("--project", help="the project the sweep is in")
+    reason_help = "for admins, on a job of a team they aren't on: why; the team reads it"
     limits = commands.add_parser("limits", help="change a queued or running job's max runtime or spend cap")
     limits.add_argument("job", help=job_help)
-    limits.add_argument(
-        "--max-runtime", type=_duration, metavar="DURATION", help="of running: 90m, 8h, 2d, or minutes (at most 7d)"
-    )
+    limits.add_argument("--max-runtime", type=_duration, metavar="DURATION", help="of running: 90m, 8h, 2d, or minutes")
     limits.add_argument(
         "--max-spend", metavar="DOLLARS", help="stop it once it has cost this much; `none` removes the cap"
     )
+    copy = commands.add_parser(
+        "copy", help="for admins: start a changed copy of a team's queued, failed or cancelled job"
+    )
+    copy.add_argument("job", help=job_help)
+    copy.add_argument("--reason", required=True, help="why; the team reads it")
+    copy.add_argument("--machines", type=int, metavar="N", help="on this many machines")
+    copy.add_argument("--disk", type=int, metavar="GB", help="of each machine")
+    copy.add_argument("--max-runtime", type=_duration, metavar="DURATION", help="of running: 90m, 8h, 2d, or minutes")
+    copy.add_argument("--command", dest="job_command", help="another command")
+    copy.add_argument(
+        "--command-for",
+        nargs=2,
+        action="append",
+        metavar=("NUMBER", "COMMAND"),
+        help="what one of the machines runs instead (repeatable). These replace all of the old job's: with '' as the "
+        "command, that machine runs what the others do",
+    )
+    copy.add_argument("--from-checkpoints", action="store_true", help="go on from the ended job's checkpoints")
+    copy.add_argument("--yes", action="store_true", help="don't ask before a new start or a costly transfer")
+    limits.add_argument("--reason", help=reason_help)
     download = commands.add_parser("download", help="download a job's outputs, checkpoints and logs")
     download.add_argument("job", help=job_help)
     download.add_argument("folder", nargs="?", help="the folder to put them in (default: here)")
+    download.add_argument("--machine", type=int, metavar="N", help=machine_help)
     download.add_argument("--to", help=argparse.SUPPRESS)  # the folder, as earlier versions took it
     download.add_argument("--only", choices=("outputs", "checkpoints", "logs"), help="just one kind")
     download.add_argument(
@@ -402,12 +473,26 @@ def _parser() -> argparse.ArgumentParser:
         ("end", "end a running box: save /workspace, then destroy its machine (its workspace stays)"),
         ("stop", "stop a box (it saves /workspace first)"),
         ("resume", "start a stopped box again on the same machine"),
-        ("move", "start a stopped box on another machine from its saved /workspace"),
+        (
+            "move",
+            "move a running job to another machine after a save, or start a stopped box on another one",
+        ),
     ):
         command = commands.add_parser(action, help=text)
         command.add_argument("job", help=job_help)
+        command.add_argument("--reason", help=reason_help)
+        if action == "move":
+            command.add_argument("--wait", action="store_true", help="if no machine is free now, move once one is")
+            command.add_argument("--stop", action="store_true", help="stop a move that has begun: the job stays")
+            command.add_argument("--machine", metavar="ID", help="which machine (admins only)")
+            command.add_argument("--yes", action="store_true", help="don't ask, even if work could be lost")
 
-    ssh = commands.add_parser("ssh", help="SSH into a running box (extra arguments after -- go to ssh)")
+    ssh = commands.add_parser(
+        "ssh",
+        help="SSH into a running box, or open a shell in your own running job (extra arguments after -- go to ssh)",
+    )
+    ssh.add_argument("--machine", type=int, metavar="N", help="of a job on several machines: which one (default 1)")
+    ssh.add_argument("--reason", help="for admins, in a team's job: why (the team sees it)")
     ssh.add_argument("job", help=job_help)
     ssh.add_argument("ssh_args", nargs=argparse.REMAINDER)
     open_ = commands.add_parser("open", help="open a job's or a project's page in your browser")
@@ -425,6 +510,19 @@ def _parser() -> argparse.ArgumentParser:
     secrets_rm = secret_commands.add_parser("rm")
     secrets_rm.add_argument("project")
     secrets_rm.add_argument("name")
+
+    models = commands.add_parser("models", help="models that Krater fetches from Hugging Face before a job needs them")
+    model_commands = models.add_subparsers(dest="models_command", required=True)
+    model_commands.add_parser("list", help="which ones, and how far they are").add_argument(
+        "project", help=project_help
+    )
+    for action, text in (
+        ("fetch", "have Krater fetch one now, so that your first job with it doesn't wait"),
+        ("cancel", "take one off the list; a model that Krater has stays stored"),
+    ):
+        each = model_commands.add_parser(action, help=text)
+        each.add_argument("project", help=project_help)
+        each.add_argument("model", metavar="MODEL", help="as in krater submit --model, such as Qwen/Qwen3-8B")
 
     definitions = commands.add_parser("definitions", help="a project's own Apptainer definition files, for its jobs")
     definition_commands = definitions.add_subparsers(dest="definitions_command", required=True)
@@ -455,6 +553,11 @@ def _parser() -> argparse.ArgumentParser:
     inputs_upload.add_argument("project", help=project_help)
     inputs_upload.add_argument("paths", nargs="+", metavar="PATH")
     inputs_upload.add_argument("--as", dest="as_name", metavar="NAME", help="store one file or folder under this name")
+    inputs_upload.add_argument(
+        "--replace",
+        action="store_true",
+        help="send every file, also over one there at the same size (a file you changed can keep its size)",
+    )
     inputs_upload.add_argument("--allow-private-keys", action="store_true", help=ALLOW_KEYS_HELP)
     inputs_rm = input_commands.add_parser("rm", help="delete an input, or a folder of them (ending in /)")
     inputs_rm.add_argument("project", help=project_help)
@@ -660,12 +763,75 @@ def ssh_command(host: str, port: int, extra: list[str]) -> list[str]:
     return ["ssh", "-p", str(port), *options, f"root@{host}", *remote]
 
 
+def _job_shell(krater: Krater, job: dict, args: argparse.Namespace, *, say, which, call) -> int:
+    """`krater ssh` on a job: a shell in it, for the member who queued it, or an admin with a reason."""
+    if "shell" not in job:
+        say(f"{job['name']} is a job, and this Krater has no shells in jobs yet; only boxes take SSH.")
+        return 1
+    machine, reason, extra = shell.own_options(args)
+    command = ssh_command(shell.HOST, 0, extra)[3:]  # only for how it splits ssh's options from the command
+    at = command.index(f"root@{shell.HOST}")
+    options, remote = command[:at], command[at + 1 :]
+    shell.command(options, remote, "")  # refuses what can't work before a session is opened
+    if which("ssh") is None:
+        say("No ssh command found. Install OpenSSH's client, then try again.")
+        return 1
+    body = {name: value for name, value in (("machine", machine), ("reason", reason)) if value}
+    opened = krater.post(f"/jobs/{job['id']}/shell", body)
+    return shell.connect(
+        opened, name=job["name"], url=krater.creds["url"], options=options, remote=remote, say=say, call=call
+    )
+
+
 def _connect(command: list[str]) -> int:
     """Run ssh in place of the CLI. `execvp` doesn't hand a Windows console over to the new process, so run it."""
     if _is_windows():
         return subprocess.call(command)
     os.execvp(command[0], command)
     return 0  # not reached: execvp replaced this process
+
+
+def _number_or_all(text: str) -> int:
+    return ALL_MACHINES if text == "all" else int(text)
+
+
+def _of_machine(krater: Krater, job_id: str, number: int | None) -> str:
+    """The id that has the log and files of one machine of a job on several."""
+    if number is None:
+        return job_id
+    members = (krater.get(f"/jobs/{job_id}").get("cluster") or {}).get("members", [])
+    if not members and number == 1:
+        return job_id
+    found = next((row["id"] for row in members if row["number"] == number), None)
+    if found is None:
+        has = f"machines 1 to {len(members)}" if members else "one machine"
+        raise KraterError(f"The job has {has}: there is no machine {number}.", status=2)
+    return found
+
+
+def _logs_of_all(krater: Krater, args: argparse.Namespace, out: Callable[..., None], say: Callable[[str], None]) -> int:
+    """`logs --machine all`: the end of each machine's output, one after another, each line with its number."""
+    if args.follow or args.attempt is not None:
+        say("--machine all shows the end of each machine's latest output; leave out --follow and --attempt.")
+        return 2
+    job_id = resolve.resolve_job(krater, args.job)
+    members = (krater.get(f"/jobs/{job_id}").get("cluster") or {}).get("members", [])
+    logs = [
+        {"machine": row["number"], **krater.get(f"/jobs/{row['id']}/logs?bytes={args.bytes}")}
+        for row in members or [{"number": 1, "id": job_id}]
+    ]
+
+    def render() -> None:
+        width = len(str(logs[-1]["machine"]))
+        for log in logs:
+            text = log["text"].rstrip("\n")
+            if not text:
+                text = " ".join(["No output yet.", log.get("preparing") or ""]).rstrip()
+            for line in (text if args.raw else follow.clean(text)).split("\n"):
+                say(f"[{log['machine']:>{width}}] {line}")
+
+    out({"machines": logs}, render)
+    return 0
 
 
 def _explain_prices(krater: Krater, args: argparse.Namespace, say: Callable[[str], None]) -> None:
@@ -702,6 +868,20 @@ def _explain_prices(krater: Krater, args: argparse.Namespace, say: Callable[[str
     )
 
 
+def _has_fixed_price(krater: Krater, args: argparse.Namespace) -> bool:
+    """Whether the job's provider has one price for every machine, so the job needs none of its own. An older Krater
+    doesn't say, and wants a price."""
+    try:
+        found = krater.get(f"/projects/{resolve.resolve_project(krater, args.project)}/providers")["providers"]
+    except KraterError as exc:
+        if exc.status == 404:
+            return False
+        raise
+    wanted = (args.provider or "").strip().lower()
+    chosen = [each for each in found if each["name"] == wanted] if wanted else found
+    return len(chosen) == 1 and chosen[0]["machine_usd_per_hour"] is not None
+
+
 #: How long `--estimate` waits for Krater's live price check of Vast, and how often it asks.
 LIVE_PRICE_WAIT_SECONDS = 30
 LIVE_PRICE_POLL_SECONDS = 2
@@ -728,6 +908,101 @@ def _may_have_arrived(exc: Exception) -> bool:
     if isinstance(exc, KraterError):
         return exc.status in (502, 504)
     return not isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout)
+
+
+def _copy(krater: Krater, args: argparse.Namespace, *, say, prompt, out) -> int:
+    """`krater copy`: an admin's changed copy of a team's job. Asks before each thing that Krater wants confirmed."""
+    body: dict = {"reason": args.reason}
+    for field, value in (
+        ("machines", args.machines),
+        ("disk_gb", args.disk),
+        ("max_runtime_minutes", args.max_runtime),
+        ("command", args.job_command),
+    ):
+        if value is not None:
+            body[field] = value
+    if args.command_for:
+        body["machine_commands"] = {number.strip(): text for number, text in args.command_for if text.strip()}
+    if args.from_checkpoints:
+        body["from_checkpoints"] = True
+    if args.yes:
+        body["confirm_restart"] = body["confirm_transfer_cost"] = True
+    job_id = resolve.resolve_job(krater, args.job)
+    while True:
+        try:
+            copied = krater.post(f"/jobs/{job_id}/copy", body)
+            break
+        except (KraterError, httpx.HTTPError) as exc:
+            if _may_have_arrived(exc):
+                raise KraterError(
+                    "Krater didn't answer, so the copy may or may not be queued. Look before you try again: "
+                    f"krater show {short(job_id)}",
+                    status=1,
+                ) from exc
+            confirm = getattr(exc, "confirm", None)
+            if confirm not in ("confirm_restart", "confirm_transfer_cost") or body.get(confirm):
+                raise
+            say(str(exc))
+            try:
+                answer = prompt("Queue the copy anyway? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes"):
+                say("Nothing was changed. --yes queues it without asking.")
+                return 1
+            body[confirm] = True
+
+    def render() -> None:
+        say(f"{copied['summary']} The team is told.")
+        say(f"  krater show {short(copied['id'])}")
+
+    out(copied, render)
+    return 0
+
+
+def _move(krater: Krater, args: argparse.Namespace, job: dict, *, say, prompt, out) -> int:
+    """`krater move` of a running job. Asks before a move that could lose work."""
+    path = f"/jobs/{job['id']}/{'stay' if args.stop else 'move'}"
+    body: dict = {"reason": args.reason} if args.reason else {}
+    if not args.stop:
+        body.update({"wait": True} if args.wait else {}, **({"machine": args.machine} if args.machine else {}))
+        if args.yes:
+            body["confirm_loss"] = True
+    while True:
+        try:
+            moved = krater.post(path, body)
+            break
+        except (KraterError, httpx.HTTPError) as exc:
+            if _may_have_arrived(exc):
+                raise KraterError(
+                    "Krater didn't answer, so it may or may not have heard. Look before you try again: "
+                    f"krater show {short(job['id'])}",
+                    status=1,
+                ) from exc
+            if getattr(exc, "confirm", None) != "confirm_loss" or body.get("confirm_loss"):
+                raise
+            say(str(exc))
+            try:
+                answer = prompt("Move it anyway? [y/N] ")
+            except EOFError:
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes"):
+                say("Nothing was changed. --yes moves it without asking.")
+                return 1
+            body["confirm_loss"] = True
+
+    def render() -> None:
+        if args.stop:
+            say(f"{moved['name']}: the move is stopped. The job stays where it is.")
+            return
+        say(
+            f"{moved['name']}: moving. It saves its checkpoints first, and runs on where it is if no machine is free or "
+            "the save fails."
+        )
+        say(f"  krater show {short(moved['id'])}  says how it goes; krater move {short(moved['id'])} --stop  stops it.")
+
+    out(moved, render)
+    return 0
 
 
 def _queue(
@@ -828,6 +1103,30 @@ def _queue(
                 f"cancelled before it started. Leave out --provider {body['provider']}.",
                 status=1,
             )
+        if (body.get("machines", 1) != 1 or body.get("machine_commands")) and "machines" not in job:
+            # A Krater from before cluster jobs ignores the fields and runs it on one machine.
+            krater.post(f"/jobs/{job['id']}/cancel")
+            raise KraterError(
+                "This Krater doesn't take --machines yet, so it queued the job for one machine; it was cancelled "
+                "before it started.",
+                status=1,
+            )
+        if body.get("model") and not job.get("model"):
+            # A Krater from before models ignores the field: the job would find no $KRATER_MODEL_DIR.
+            krater.post(f"/jobs/{job['id']}/cancel")
+            raise KraterError(
+                "This Krater doesn't take --model yet, so it queued the job without its model; it was cancelled before "
+                "it started.",
+                status=1,
+            )
+        if body.get("checkpoints_from") and not job.get("checkpoints_from"):
+            # A Krater from before this ignores the field: the job would start from nothing, and pay for it.
+            krater.post(f"/jobs/{job['id']}/cancel")
+            raise KraterError(
+                "This Krater doesn't take --checkpoints-from yet, so it queued the job without the checkpoints; it was "
+                "cancelled before it started.",
+                status=1,
+            )
         if body.get("checkpoint_upload_minutes") and "checkpoint_upload_minutes" not in job:
             # A Krater from before per-job intervals ignores the field: the job runs, uploading on the default timer.
             say("This Krater doesn't take --checkpoint-upload yet: the job uploads its checkpoints every 10 minutes.")
@@ -838,7 +1137,10 @@ def _queue(
         job = queued[0][0]
 
         def one() -> None:
-            say(f"Queued {job['kind']} {job['id']}: {job['state_reason'] or job['state']}")
+            on = f" on {job['machines']} machines" if job.get("machines", 1) > 1 else ""
+            say(f"Queued {job['kind']} {job['id']}{on}: {job['state_reason'] or job['state']}")
+            if on:
+                say("The job gets all GPUs of each machine, not only the number it asked for.")
             if job.get("estimate"):
                 say(job["estimate"]["summary"])
             if job.get("smoke_minutes"):
@@ -876,6 +1178,13 @@ def _job_price(job: dict, *, long: bool = False) -> str:
     if job.get("limit_order"):
         text = f"limit {_money(job['max_usd_per_hour'])}"
         return f"{text}/h (a limit order: keeps its machine when outbid)" if long else text
+    if job["target_usd_per_hour"] == job["max_usd_per_hour"]:  # one price: a provider's fixed one
+        one, machines = _money(job["max_usd_per_hour"]), job.get("machines", 1)
+        if machines == 1:
+            return f"{one}/h" if long else one
+        # The provider's price is for one machine; the job pays for all of them.
+        together = _money(f"{Decimal(job['max_usd_per_hour']) * machines:.4f}")
+        return f"{one}/h for each of its {machines} machines ({together}/h together)" if long else together
     if long:
         held = "; keeps its machine when outbid" if job.get("on_outbid") == "hold" else ""
         return f"target {_money(job['target_usd_per_hour'])}/h, max {_money(job['max_usd_per_hour'])}/h{held}"
@@ -910,6 +1219,11 @@ def _smoke_minutes(args: argparse.Namespace) -> int | None:
     if args.smoke_minutes is not None:
         return args.smoke_minutes
     return DEFAULT_SMOKE_MINUTES if args.smoke else None
+
+
+def _landing(name: str) -> str:
+    """Where an input is in $KRATER_INPUT_DIR: another job's files, `job:ID/outputs/`, are in `jobs/ID/outputs`."""
+    return (f"jobs/{name.removeprefix('job:')}" if name.startswith("job:") else name).rstrip("/")
 
 
 def _job_body(args: argparse.Namespace, prices: dict) -> dict:
@@ -957,6 +1271,18 @@ def _job_body(args: argparse.Namespace, prices: dict) -> dict:
         body["provider"] = args.provider.strip().lower()
     if args.input:
         body["inputs"] = args.input
+    if getattr(args, "checkpoints_from", None):
+        body["checkpoints_from"] = args.checkpoints_from
+    if getattr(args, "model", None):
+        body["model"] = args.model
+        if getattr(args, "split_model", False):
+            body["split_model"] = True
+    elif getattr(args, "split_model", False):
+        raise KraterError("--split-model needs --model: the model to give each machine its layers of.", status=2)
+    if (getattr(args, "machines", None) or 1) != 1:
+        body["machines"] = args.machines
+    if getattr(args, "command_for", None):
+        body["machine_commands"] = {number.strip(): command for number, command in args.command_for}
     return body
 
 
@@ -986,6 +1312,8 @@ def _apply_code(args: argparse.Namespace, from_command_line: str | None) -> code
             f"{code_mod.DEFAULT_IMAGE.replace('-runtime', '-devel')}) with --image, or a prebuilt wheel."
         )
     args.job_command = found.command(args.job_command)
+    if getattr(args, "command_for", None):  # an empty one stays empty, and is refused
+        args.command_for = [(n, found.command(text) if text.strip() else text) for n, text in args.command_for]
     args.input = [*args.input, found.input_name]
     return found
 
@@ -1120,13 +1448,25 @@ def _run_here(
         if not os.path.isdir(args.input_dir):
             say(f"No folder {args.input_dir}.")
             return 2
-        absent = [name for name in project_inputs if not os.path.exists(os.path.join(args.input_dir, name.rstrip("/")))]
+        absent = [name for name in project_inputs if not os.path.exists(os.path.join(args.input_dir, _landing(name)))]
         if absent:
             say(
                 f"Not in {args.input_dir}, so the job won't find them: {', '.join(absent)}. The folder stands for "
                 "all of the project's inputs: an input data/x.csv is read from "
                 f"{os.path.join(args.input_dir, 'data', 'x.csv')}."
             )
+    if "checkpoints_from" in body:
+        say(
+            "--checkpoints-from is for Krater's own machines. Here, download that job's checkpoints with `krater "
+            "download` into the checkpoints folder, and give --resumed."
+        )
+    if "model" in body:
+        say(
+            f"Krater brings {body['model']} to its own machines only: here $KRATER_MODEL_DIR isn't set. Let your command "
+            "fall back to a folder or a name of yours."
+        )
+    if found and (left_out := found.left_out()) is not None:
+        say(left_out)
     names = _project_env_names(http, args.project, say) if args.project else []
     passed = [name for name in names if name in os.environ]
     unset = len(names) - len(passed)
@@ -1144,6 +1484,8 @@ def _run_here(
             f"{checkpoints} has files from an earlier run, which a first attempt on Krater wouldn't have. "
             "--resumed tries the resume path with them; delete them for a fresh start."
         )
+    if "machines" in body:
+        say(f"Running it here as one machine, not {body['machines']}: the variables that connect machines aren't set.")
     if args.gpus and not args.local_gpu and not args.cpu_only:
         say("Running without a GPU (--local-gpu gives it this computer's NVIDIA GPUs).")
     run_spec = local.LocalRun(
@@ -1202,6 +1544,7 @@ def run(
     open_url: Callable[[str], object] = webbrowser.open,
     run_local: Callable[[local.LocalRun], local.Outcome] = local.execute,
     which: Callable[[str], str | None] = shutil.which,
+    call_ssh: Callable[..., int] = subprocess.call,
 ) -> int:
     args = _parser().parse_args(list(argv))
 
@@ -1258,18 +1601,25 @@ def run(
         out(data, render_projects)
     elif args.command == "jobs":
         data = krater.get(f"/projects/{resolve.resolve_project(krater, args.project)}/jobs")
+        if args.active:
+            data["jobs"] = [j for j in data["jobs"] if j["state"] not in follow.FINISHED_STATES]
+        if args.limit is not None:
+            data["jobs"] = data["jobs"][: int(args.limit)]
         rows = [["ID", "KIND", "STATE", "PRICE", "SPENT", "NAME"]] + [
             [
                 short(j["id"]),
                 j["kind"],
-                j["state"] + (" (smoke test)" if j.get("smoke_minutes") else ""),
+                j["state"] + (" (smoke test)" if j.get("smoke_minutes") else "") + _unsaved_mark(j),
                 _job_price(j),
                 f"${j['spend_cents'] / 100:.2f}",
                 j["name"],
             ]
             for j in data["jobs"]
         ]
-        out(data, lambda: _table(rows, say) if data["jobs"] else say("No jobs yet."))
+        out(
+            data,
+            lambda: _table(rows, say) if data["jobs"] else say("No active jobs." if args.active else "No jobs yet."),
+        )
     elif args.command == "submit":
         code_given = args.code
         try:
@@ -1301,15 +1651,17 @@ def run(
         if args.limit is not None and (args.target is not None or args.max is not None):
             say("Give --limit, or --target with --max, not both.")
             return 2
-        if args.limit is None and (args.target is None or args.max is None):
+        if args.limit is None and args.target is None and args.max is None and _has_fixed_price(krater, args):
+            prices = {}
+        elif args.limit is None and (args.target is None or args.max is None):
             _explain_prices(krater, args, say)
             return 2
-
-        prices = (
-            {"limit_usd_per_hour": args.limit}
-            if args.limit is not None
-            else {"target_usd_per_hour": args.target, "max_usd_per_hour": args.max}
-        )
+        else:
+            prices = (
+                {"limit_usd_per_hour": args.limit}
+                if args.limit is not None
+                else {"target_usd_per_hour": args.target, "max_usd_per_hour": args.max}
+            )
         body = _job_body(args, prices)
         if (args.workspace or args.new_workspace or args.end_holder) and not args.box:
             say("--workspace, --new-workspace and --end-holder are for a box (--box).")
@@ -1343,6 +1695,8 @@ def run(
         if getattr(args, "code_warning", None):
             say(args.code_warning)
         if found is not None:
+            if (left_out := found.left_out()) is not None:
+                say(left_out)
             try:
                 _upload_code(krater, http, project_id, found, say, allow_keys=args.allow_private_keys)
             except private_keys.PrivateKeyFound as exc:
@@ -1388,6 +1742,8 @@ def run(
                 f"{job['name']} ({job['kind']}): {job['state']}"
                 + (f" - {job['state_reason']}" if job["state_reason"] else "")
             )
+            if job.get("unsaved"):  # its reason, above, says what
+                say(f"  {_unsaved_help(job)}")
             say(f"  image {job['image']}; {_job_price(job, long=True)}")
             smoke = job.get("smoke_minutes")
             if smoke:
@@ -1429,6 +1785,15 @@ def run(
                         f"  ssh: krater ssh {resolve.short(job['id'])}  "
                         f"(ssh -p {machine['ssh_port']} root@{machine['ssh_host']})"
                     )
+            if (job.get("shell") or {}).get("ready"):
+                say(f"  shell: krater ssh {resolve.short(job['id'])}")
+            for row in (job.get("cluster") or {}).get("members", []):
+                here = " (above)" if row["id"] == job["id"] else ""
+                ended = f", exit code {row['exit_code']}" if row["exit_code"] is not None else ""
+                lacks = f". {row['unsaved']['message']}" if row.get("unsaved") else ""
+                say(f"  machine {row['number']}{here}: {row['state']}{ended}{lacks}")
+            if job.get("cluster"):
+                say(f"  one machine's output: krater logs {resolve.short(job['id'])} --machine 2")
             box = job.get("box")
             if box:
                 lines = _box_lines(
@@ -1441,7 +1806,11 @@ def run(
 
         out(job, render)
     elif args.command == "logs":
-        job_id = resolve.resolve_job(krater, args.job)
+        if args.bytes is None:
+            args.bytes = 4096 if args.machine == ALL_MACHINES else 65536
+        if args.machine == ALL_MACHINES:
+            return _logs_of_all(krater, args, out, say)
+        job_id = _of_machine(krater, resolve.resolve_job(krater, args.job), args.machine)
         if args.follow:
             if args.attempt is not None or args.json:
                 say("--follow shows the latest attempt as text; leave out --attempt and --json.")
@@ -1460,8 +1829,10 @@ def run(
             latest = data.get("latest_attempt")
             if args.attempt is None and latest and data["attempt"] is not None and latest > data["attempt"]:
                 say(f"[attempt {latest} has no output yet; showing attempt {data['attempt']}]")
+                if data.get("preparing"):
+                    say(f"[{data['preparing']}]")
             if not data["text"]:
-                say("No output yet.")
+                say(" ".join(["No output yet.", data.get("preparing") or ""]).rstrip())
                 return
             if data["truncated"]:
                 say(f"[the last part of attempt {data['attempt']}'s output; krater download {args.job} --only logs]")
@@ -1490,7 +1861,8 @@ def run(
         out(job, lambda: None)
         return follow.exit_code_for(job)
     elif args.command == "download":
-        return _download(krater, http, resolve.resolve_job(krater, args.job), args, say)
+        job_id = _of_machine(krater, resolve.resolve_job(krater, args.job), args.machine)
+        return _download(krater, http, job_id, args, say)
     elif args.command == "compare":
         refs = list(args.jobs)
         if args.sweep:
@@ -1525,6 +1897,8 @@ def run(
                 except argparse.ArgumentTypeError as exc:
                     say(str(exc))
                     return 2
+        if args.reason:
+            body["reason"] = args.reason
         job_id = resolve.resolve_job(krater, args.job)
         changed = krater.post(f"/jobs/{job_id}/limits", body)
         out(
@@ -1533,10 +1907,19 @@ def run(
                 ("Changed: " + "; ".join(changed["changed"]) + ".") if changed.get("changed") else "Nothing to change."
             ),
         )
+    elif args.command == "copy":
+        return _copy(krater, args, say=say, prompt=prompt, out=out)
     elif args.command in ("cancel", "end", "stop", "resume", "move"):
         job_id = resolve.resolve_job(krater, args.job)
+        if args.command == "move":
+            job = krater.get(f"/jobs/{job_id}")
+            if job["kind"] != "box":
+                return _move(krater, args, job, say=say, prompt=prompt, out=out)
+            if args.stop or args.wait or args.machine:
+                say("--stop, --wait and --machine are for a running job, not for a box.")
+                return 2
         try:
-            job = krater.post(f"/jobs/{job_id}/{args.command}")
+            job = krater.post(f"/jobs/{job_id}/{args.command}", {"reason": args.reason} if args.reason else None)
         except httpx.TimeoutException:
             # Krater may have done it and only been slow to answer (a slow Weave check of who you are, say). Asking
             # again could act twice, so look at the job instead of guessing.
@@ -1577,8 +1960,11 @@ def run(
         job = krater.get(f"/jobs/{resolve.resolve_job(krater, args.job)}")
         machine = job.get("machine") or {}
         if job["kind"] != "box":
-            say(f"{job['name']} is a job, not a box; only boxes take SSH.")
-            return 1
+            try:
+                return _job_shell(krater, job, args, say=say, which=which, call=call_ssh)
+            except shell.ShellError as exc:
+                say(str(exc))
+                return 2
         if job["state"] != "running":
             # A machine can have an address long before the box is up (starting) or after it is gone (stopped).
             yet = " yet" if job["state"] in ("queued", "starting") else ""
@@ -1622,6 +2008,27 @@ def run(
         else:
             data = krater.delete(f"{base}/{args.name}")
             out(data, lambda: say(f"Deleted {args.name}."))
+    elif args.command == "models":
+        base = f"/projects/{resolve.resolve_project(krater, args.project)}/models"
+        if args.models_command == "fetch":
+            data = krater.post(base, {"model": args.model})
+            if data["state"] == "ready":
+                told = f"Krater has {data['name']} already ({_size(data['total_bytes'])})."
+            else:
+                told = (
+                    f"Krater fetches {data['name']} ({_size(data['total_bytes'])}). "
+                    f"See how far it is: krater models list {args.project}"
+                )
+            out(data, lambda: say(told))
+        elif args.models_command == "cancel":
+            found = [m for m in krater.get(base)["models"] if args.model in (m["name"], m["id"])]
+            if not found:
+                raise ResolveError(f"The project's list has no model {args.model!r}. krater models list shows it.")
+            for each in found:  # the same name twice: two versions of the model
+                data = krater.delete(f"{base}/{each['id']}")
+            out(data, lambda: say(f"{found[0]['name']} is off the list."))
+        else:
+            _show_models(krater.get(base), out, say)
     elif args.command == "definitions":
         base = f"/projects/{resolve.resolve_project(krater, args.project)}/definitions"
         if args.definitions_command == "submit":
@@ -1674,7 +2081,14 @@ def run(
         elif args.inputs_command == "upload":
             try:
                 return _upload_inputs(
-                    krater, http, base, args.paths, args.as_name, say, allow_keys=args.allow_private_keys
+                    krater,
+                    http,
+                    base,
+                    args.paths,
+                    args.as_name,
+                    say,
+                    replace=args.replace,
+                    allow_keys=args.allow_private_keys,
                 )
             except private_keys.PrivateKeyFound as exc:
                 say(str(exc))
@@ -1972,7 +2386,7 @@ def _input_files(paths: list[str], as_name: str | None) -> list[tuple[str, str]]
         raise KraterError("--as names one file or folder; give one path with it.", status=2)
     found = []
     for path in paths:
-        base = (as_name or os.path.basename(os.path.normpath(path))).strip("/")
+        base = (as_name or os.path.basename(os.path.abspath(path))).strip("/")  # `.` by its folder's own name
         if os.path.isdir(path):
             for root, dirs, names in os.walk(path):
                 dirs.sort()
@@ -1994,10 +2408,11 @@ def _upload_inputs(
     as_name: str | None,
     say: Callable[[str], None],
     *,
+    replace: bool = False,
     allow_keys: bool = False,
 ) -> int:
     files = _input_files(paths, as_name)
-    stored = {f["name"]: f["size_bytes"] for f in krater.get(base)["inputs"]}
+    stored = {} if replace else {f["name"]: f["size_bytes"] for f in krater.get(base)["inputs"]}
     new = [(path, name) for path, name in files if stored.get(name) != os.path.getsize(path)]
     if not allow_keys:
         private_keys.refuse(new)  # all of them, before the first one goes out
@@ -2006,7 +2421,7 @@ def _upload_inputs(
         _send_input(krater, http, base, path, name, size)
         say(f"Uploaded {name} ({_size(size)})")
     if skipped := len(files) - len(new):
-        say(f"{skipped} already there at the same size, skipped.")
+        say(f"{skipped} already there at the same size, skipped. If you changed one, --replace sends it again.")
     if not files:
         say("No files to upload.")
     return 0
@@ -2023,6 +2438,25 @@ def _send_input(krater: Krater, http: httpx.Client, base: str, path: str, name: 
                 _put(http, url, handle, n * part, min(part, size - n * part)) for n, url in enumerate(upload["parts"])
             ]
             krater.post(f"{base}/complete", {"name": name, "upload_id": upload["upload_id"], "etags": etags})
+
+
+def _show_models(data: dict, out, say: Callable[[str], None]) -> None:
+    def table() -> None:
+        if not data["models"]:
+            say("No models. krater models fetch <project> <model> has Krater fetch one before a job needs it.")
+            return
+        rows = [["NAME", "STATE", "SIZE"]]
+        for each in data["models"]:
+            size = _size(each["total_bytes"])
+            if each["state"] in ("waiting", "fetching"):
+                size = f"{_size(each['fetched_bytes'])} of {size}"
+            rows.append([each["name"], "not stored" if each["state"] == "gone" else each["state"], size])
+        _table(rows, say)
+        for each in data["models"]:
+            if each["note"]:
+                say(f"{each['name']}: {each['note']}")
+
+    out(data, table)
 
 
 def _show_sifs(data: dict, out, say: Callable[[str], None]) -> None:
@@ -2212,11 +2646,39 @@ def _fetch_once(http: httpx.Client, url: str, target: str) -> httpx.Response | N
     return None
 
 
+def _unsaved_mark(job: dict) -> str:
+    unsaved = job.get("unsaved")
+    if not unsaved:
+        return ""
+    return " (files not saved)" if unsaved["certain"] else " (files may be missing)"
+
+
+def _unsaved_help(job: dict) -> str:
+    name = short(job["id"])
+    return (
+        f"what Krater has: `krater download {name}`. If it has checkpoints, a new job can go on from them: "
+        f"`krater submit --checkpoints-from {name} ...`"
+    )
+
+
+def _unsaved_of(krater: Krater, job_id: str, only: str | None) -> str | None:
+    """What Krater says is missing of an ended job's files, unless it is all of another kind than `only`. None from a
+    Krater that doesn't say. Never a reason not to download the rest."""
+    try:
+        unsaved = krater.get(f"/jobs/{job_id}").get("unsaved")
+    except (KraterError, httpx.HTTPError):
+        return None
+    if not unsaved or (only and unsaved["areas"] and only not in unsaved["areas"]):
+        return None
+    return follow.clean(unsaved["message"])
+
+
 def _download(krater: Krater, http: httpx.Client, job_id: str, args: argparse.Namespace, say) -> int:
     """`krater download`. Presigned URLs last 15 minutes, so a long download asks for fresh ones when one runs out."""
     files = _file_list(krater, job_id, args.only)
+    lacks = _unsaved_of(krater, job_id, args.only)
     if not files:
-        say("Nothing to download yet.")
+        say("Nothing to download yet." if lacks is None else f"Nothing to download. {lacks}")
         return 0
     root = os.path.abspath(args.folder or args.to or ".")
     fetched = already = failed = total = 0
@@ -2262,6 +2724,8 @@ def _download(krater: Krater, http: httpx.Client, job_id: str, args: argparse.Na
     saved = f"{fetched} file" + ("" if fetched == 1 else "s")
     extra = (f", {already} already here" if already else "") + (f", {failed} failed" if failed else "")
     say(f"Saved {saved}{extra}: {_size(total)} in all, under {root}.")
+    if lacks is not None:
+        say(f"These aren't all of the job's files, or may not be. {lacks}")
     return 1 if failed else 0
 
 
@@ -2410,6 +2874,8 @@ FIELD_OPTIONS = {
     "data_in_gb": "--data-in",
     "data_out_gb": "--data-out",
     "inputs": "--input",
+    "checkpoints_from": "--checkpoints-from",
+    "model": "--model",
 }
 
 

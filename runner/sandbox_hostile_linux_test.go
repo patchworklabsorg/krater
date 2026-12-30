@@ -240,6 +240,10 @@ func TestPathsAndMountsThatTell(t *testing.T) {
 		"/@/var/lib/krater-agent/jobs/1/data" + at + "btrfs /dev/sda1 rw":               true,
 		"/jobs/1/data" + at + "zfs tank/jobs rw":                                        true,
 		neutralRoot + "/jobs/1/data" + at + "ext4 /dev/mapper/ubuntu--vg-ubuntu--lv rw": true,
+		stagingRoot + "/jobs/1/data" + at + "ext4 /dev/sda1 rw":                         true, // staging's agent
+		"/lib/krater-agent-staging/jobs/1/data" + at + "ext4 /dev/sda1 rw":              true,
+		stagingRoot + "/jobs/2/data" + at + "ext4 /dev/sda1 rw":                         false,
+		"/var/lib/krater-agent-other/jobs/1/data" + at + "ext4 /dev/sda1 rw":            false,
 		"/home/someone/jobs/1/data" + at + "ext4 /dev/sda1 rw":                          false,
 		neutralRoot + "/jobs/1/data" + at + "ext4 /dev/mapper/big--box--vg-root rw":     false,
 		neutralRoot + "/jobs/1/data" + at + "zfs tank/al/jobs rw":                       false,
@@ -534,8 +538,14 @@ P`); code != ExitInterrupted || len(f.exitCodes) != 0 || !strings.Contains(j.log
 	if code := j.run(`dd if=/dev/zero of=$KRATER_SHARED_DIR/big bs=1M count=200 2>/dev/null; sleep 60`); code != ExitInterrupted || len(f.exitCodes) != 0 {
 		t.Errorf("over the shared limit: %d, %v\n%s", code, f.exitCodes, j.log())
 	}
-	if code := j.run("true"); code != ExitShared || f.starts != 1 {
-		t.Errorf("with a full folder: %d after %d starts", code, f.starts)
+	if code := j.run("true"); code != ExitShared || f.starts != 1 || f.sharedAsked != 1 {
+		t.Errorf("with a full folder: %d after %d starts, asked %d times", code, f.starts, f.sharedAsked)
+	}
+	// Krater counted it a third time: the job ends there.
+	f, j = job()
+	f.sharedEnd = "The project's shared folder was over its limit 3 times in a row."
+	if code := j.run(`dd if=/dev/zero of=$KRATER_SHARED_DIR/big bs=1M count=200 2>/dev/null; sleep 60`); code != 0 || len(f.exitCodes) != 1 || !strings.Contains(j.log(), f.sharedEnd) {
+		t.Errorf("over the shared limit for the last time: %d, %v\n%s", code, f.exitCodes, j.log())
 	}
 	f, j = job()
 	j.spec.Limits.DiskBytes = 32 << 20
@@ -619,6 +629,44 @@ func TestSandboxAProgramThatHidesItsFilesEndsItsJob(t *testing.T) {
 	j.image(testImage(t, "tools"))
 	j.run(`/unreadable-sleep 60; exit 0`) // nobody may read it, so the kernel keeps its files from all but root
 	if !strings.Contains(j.log(), errHidden.Error()) || len(f.exitCodes) != 1 {
+		t.Errorf("Krater got %v:\n%s", f.exitCodes, j.log())
+	}
+}
+
+// A program whose first thread ended goes on in the others. The kernel keeps that thread's files from all but root, as it
+// does for a moment with every program that ends, and nothing is hidden there.
+const firstThreadEnds = `
+import ctypes, mmap, os, platform, threading, time
+def rest():
+    time.sleep(25)
+    print("to the end", flush=True)
+    os._exit(0)
+def first_ends():
+    threading.Thread(target=rest).start()
+    ctypes.CDLL(None).syscall({"aarch64": 93, "x86_64": 60}[platform.machine()], 0)
+`
+
+func TestSandboxAThreadThatEndedHidesNothing(t *testing.T) {
+	f := newFakeKrater(t)
+	j := newHostJob(t, f)
+	j.image(testImage(t, "tools"))
+	j.run("python3 - <<'P'" + firstThreadEnds + "first_ends()\nP")
+	if !strings.Contains(j.log(), "to the end") || len(f.exitCodes) != 1 || f.exitCodes[0] != 0 {
+		t.Errorf("Krater got %v:\n%s", f.exitCodes, j.log())
+	}
+	// What such a program keeps of a deleted file counts all the same.
+	f = newFakeKrater(t)
+	j = newHostJob(t, f)
+	j.image(testImage(t, "tools"))
+	j.spec.Limits.DiskBytes = 32 << 20
+	j.run("python3 - <<'P'" + firstThreadEnds + `
+path = os.environ["KRATER_OUTPUT_DIR"] + "/big"
+with open(path, "wb") as f: f.write(b"x" * (48 << 20))
+with open(path, "rb") as f: kept = mmap.mmap(f.fileno(), 0, prot=mmap.PROT_READ)
+os.remove(path)
+first_ends()
+P`)
+	if !strings.Contains(j.log(), "its files take") {
 		t.Errorf("Krater got %v:\n%s", f.exitCodes, j.log())
 	}
 }
@@ -879,7 +927,7 @@ func TestTheJobsLogSaysWhenTheInternetIsAway(t *testing.T) {
 	defer syscall.Close(job)
 	defer syscall.Close(relay)
 	said := make(chan string, 10)
-	link := startTunnel(inner, outer, func(s string) { said <- s })
+	link := startTunnel(inner, outer, func(s string) { said <- s }, nil)
 	defer link.Close()
 	expect := func(want string) {
 		t.Helper()
@@ -905,6 +953,86 @@ func TestTheJobsLogSaysWhenTheInternetIsAway(t *testing.T) {
 	}
 }
 
+func TestALinkGoesToTheRelaysOtherServerWhenOneIsAway(t *testing.T) {
+	was, wasServer := relayPatience, serverPatience
+	relayPatience, serverPatience = 20*time.Second, 300*time.Millisecond
+	defer func() { relayPatience, serverPatience = was, wasServer }()
+	pair := func() (int, int) {
+		p, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = syscall.SetsockoptTimeval(p[1], syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &syscall.Timeval{Sec: 5})
+		return p[0], p[1]
+	}
+	inner, job := pair()
+	defer syscall.Close(job)
+	var servers, relays []int
+	for range 3 {
+		ours, theirs := pair()
+		defer syscall.Close(theirs)
+		servers, relays = append(servers, ours), append(relays, theirs)
+	}
+	said := make(chan string, 10)
+	link, err := startRelayTunnel(inner, servers, func(s string) { said <- s }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer link.Close()
+	for word, fine := range map[string]bool{useServerWord + " 3": false, useServerWord: false, useServerWord + " x": false,
+		goodServersWord + " 0 9": false, useServerWord + " 0": true, goodServersWord + " 0 2": true} { // 1 refused the job
+		if ok, err := link.heardOfServers(word); !ok || (err == nil) != fine {
+			t.Errorf("%q: %v, %v", word, ok, err)
+		}
+	}
+	if ok, err := link.heardOfServers(noRelayWord); ok || err != nil {
+		t.Errorf("another word of the stage was taken for one about servers: %v", err)
+	}
+	link.mayUse([]int{0, 2})
+	buf := make([]byte, 2000)
+	arrives := func(at int, what byte) {
+		t.Helper()
+		if n, err := syscall.Read(relays[at], buf); err != nil || n != 4 || buf[0] != what {
+			t.Fatalf("server %d got %v, %v", at, buf[:max(n, 0)], err)
+		}
+	}
+	_, _ = syscall.Write(job, []byte{4, 0, 0, 0})
+	arrives(0, 4)
+	_, _ = syscall.Write(job, []byte{handshakeAsked, 0, 0, 0})
+	arrives(0, handshakeAsked)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		link.using.Lock()
+		now := link.current
+		link.using.Unlock()
+		if now == 2 {
+			break
+		}
+		if now == 1 || time.Now().After(end) {
+			t.Fatalf("the link goes to server %d", now)
+		}
+	}
+	_, _ = syscall.Write(job, []byte{handshakeAsked, 0, 0, 0})
+	arrives(2, handshakeAsked)
+	_, _ = syscall.Write(relays[2], []byte{handshakeAnswered, 0, 0, 0})
+	select {
+	case s := <-said:
+		if !strings.Contains(s, "by another way") {
+			t.Errorf("the log says %q", s)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the job's log doesn't say that connections ended")
+	}
+	// The relay asked for a handshake itself, and data comes: the server is there, though nobody answered the job's.
+	_, _ = syscall.Write(job, []byte{handshakeAsked, 0, 0, 0})
+	arrives(2, handshakeAsked)
+	_, _ = syscall.Write(relays[2], []byte{linkData, 0, 0, 0})
+	time.Sleep(1500 * time.Millisecond)
+	if link.using.Lock(); link.current != 2 {
+		t.Errorf("the link left a server that works for server %d", link.current)
+	}
+	link.using.Unlock()
+}
+
 func TestAJobSendsNoMorePacketsThanItsShare(t *testing.T) {
 	inner, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_DGRAM, 0)
 	if err != nil {
@@ -914,7 +1042,7 @@ func TestAJobSendsNoMorePacketsThanItsShare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	link := startTunnel(inner[0], outer[0], func(string) {})
+	link := startTunnel(inner[0], outer[0], func(string) {}, nil)
 	go func() {
 		for {
 			if _, err := syscall.Write(inner[1], []byte{4}); err != nil && !errors.Is(err, syscall.EINTR) {
@@ -968,5 +1096,30 @@ func TestOnlyTheGuardsOwnVerdictCounts(t *testing.T) {
 		if got := out.String(); (got == "out") != fine || (!fine && got != "") {
 			t.Errorf("%.40q: the job's log got %.40q", said, got)
 		}
+	}
+}
+
+// The watch says that the folder was the reason, so that Krater counts it.
+func TestASharedFolderOverItsLimitIsSaidToBeTheReason(t *testing.T) {
+	folder, shared := t.TempDir(), t.TempDir()
+	for _, dir := range []string{"data", "work"} {
+		_ = os.Mkdir(filepath.Join(folder, dir), 0o700)
+	}
+	if err := errors.Join(os.WriteFile(filepath.Join(folder, "cgroup.procs"), nil, 0o600),
+		os.WriteFile(filepath.Join(shared, "big"), make([]byte, 2<<20), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	stopped, done := make(chan StopRequest, 1), make(chan struct{})
+	defer close(done)
+	watch := &diskWatch{limits: Limits{DiskBytes: 1 << 40, SharedBytes: 1 << 20}, folder: folder, shared: shared,
+		box: cgroup(folder), stop: func(req StopRequest) { stopped <- req }, kill: func() {}}
+	go watch.run(done)
+	select {
+	case req := <-stopped:
+		if !req.Interrupted || !req.Shared || !strings.Contains(req.Why, errShared.Error()) {
+			t.Errorf("%+v", req)
+		}
+	case <-time.After(40 * time.Second):
+		t.Error("it went on")
 	}
 }

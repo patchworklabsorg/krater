@@ -36,6 +36,8 @@ type imageCache struct {
 	Reserve func() int64 // free disk to leave: the machine's own, and what jobs may still write
 	HTTP    *http.Client
 	Free    func(dir string) (int64, error)
+	// Relieve makes room outside the cache until `enough`, for a job that finds none; optional.
+	Relieve func(enough func() bool)
 
 	mu     sync.Mutex
 	locks  map[string]chan struct{} // one download of a file at a time
@@ -222,7 +224,9 @@ func withoutURL(err error) error {
 
 // makeRoom removes images that no job needs until the disk has the reserve, with room for the images on their way and
 // for a new one of `size` bytes, which is on its way from then on. Without a new one (blank), it only makes that room.
-func (c *imageCache) makeRoom(sha string, size int64) error {
+func (c *imageCache) makeRoom(sha string, size int64) error { return c.room(sha, size, true) }
+
+func (c *imageCache) room(sha string, size int64, comes bool) error {
 	reserve := c.Reserve() // it counts files, so not under the lock
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -258,10 +262,19 @@ func (c *imageCache) makeRoom(sha string, size int64) error {
 		}
 		fits := free-missing >= reserve
 		if fits && (total <= c.Max || len(idle) == 0) { // the cache's limit gives way to live jobs, the disk's doesn't
-			if sha != "" {
+			if sha != "" && comes {
 				c.coming[sha] = size
 			}
 			return nil
+		}
+		if len(idle) == 0 && comes && c.Relieve != nil {
+			c.Relieve(func() bool {
+				free, err := c.Free(c.Dir)
+				return err != nil || free-missing >= reserve
+			})
+			if free, err = c.Free(c.Dir); err == nil && free-missing >= reserve {
+				continue
+			}
 		}
 		if len(idle) == 0 {
 			return errNoRoom
@@ -294,6 +307,72 @@ func fileSHA256(ctx context.Context, path string) (string, error) {
 		}
 	}
 	return "", ctx.Err()
+}
+
+// Ahead gets an image that no job needs yet. It goes for any image that a job does need. One try: the caller has a fresh
+// address for the next.
+func (c *imageCache) Ahead(ctx context.Context, sif SIF) error {
+	c.hold(sif.SHA256, 0) // makes its lock
+	c.mu.Lock()
+	lock := c.locks[sif.SHA256]
+	c.mu.Unlock()
+	select {
+	case lock <- struct{}{}:
+	default:
+		return nil // a job gets it
+	}
+	defer func() { <-lock }()
+	path := filepath.Join(c.Dir, sif.SHA256+".sif")
+	if _, err := os.Lstat(path); err == nil {
+		return nil
+	}
+	if err := c.room(sif.SHA256, sif.Bytes, false); err != nil {
+		return err
+	}
+	part := path + ".part"
+	err := c.download(ctx, sif, part)
+	sum := ""
+	if err == nil {
+		sum, err = fileSHA256(ctx, part)
+	}
+	if err == nil && sum != sif.SHA256 {
+		err = errMismatch
+	}
+	if errors.Is(err, errMismatch) || errors.Is(err, syscall.ENOSPC) {
+		_ = os.Remove(part)
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(part, 0o400); err != nil {
+		return err
+	}
+	return os.Rename(part, path)
+}
+
+// Names are the images that are here, by their sums.
+func (c *imageCache) Names(most int) []string {
+	files, _ := filepath.Glob(filepath.Join(c.Dir, "*.sif"))
+	names := []string{}
+	for _, f := range files {
+		if sha := strings.TrimSuffix(filepath.Base(f), ".sif"); sha256Hex.MatchString(sha) && len(names) < most {
+			names = append(names, sha)
+		}
+	}
+	return names
+}
+
+// stored is what all images take, also the parts of those on their way.
+func (c *imageCache) stored() (total int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entries, _ := os.ReadDir(c.Dir)
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil {
+			total += info.Size()
+		}
+	}
+	return total
 }
 
 // spare is what the images that no job needs take, less what is still to come of the images in `need` (sum and size).

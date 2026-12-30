@@ -40,7 +40,9 @@ runs with compute off (`KRATER_COMPUTE_MODE=off`) until the paid checks in [comp
 Each job runs on one provider (added Nov 26, 2026). Krater can have several enabled (`KRATER_COMPUTE_PROVIDERS`), and
 the member picks one per job from those the project may use: every enabled provider, unless an admin limited the
 project to some of them, and only those whose own checks the project passes. With one provider, nothing changes for
-members.
+members. A provider the project may not use is never shown to them (decided Dec 23, 2026), and the job form asks only
+for what the chosen provider can do. "Run again" on a job whose provider the project has lost asks where to run it, so a
+job never moves to another provider, and its price, by itself.
 
 A job may be CPU only (added Nov 27, 2026): no GPU (`num_gpus = 0`), with the CPU cores it needs (1 to 512) and,
 optionally, at least so much memory. Only a provider with CPU-only machines (`ProviderInfo.cpu_only`) runs one; Vast
@@ -471,13 +473,14 @@ job archives them then. Projects that finished before `finished_at` existed are 
 **Per-project reviewers-only channel** (`ganymede-rev-<slug>-<id>`): created with the first review message posted
 after it came in (never for older projects all at once) and reused after that. Members are every current reviewer
 **except** anyone the project's lead or has invited to its team, accepted or not: they may never review it. The review
-message and its buttons are posted here; the team's channel gets a notice that the revision is in review, which the
-decision then updates with the outcome and any reason. The periodic job invites new reviewers and takes out a reviewer
+message and its buttons are posted here; the team's channel gets a notice that the revision is in review. A decision
+posts a new message in both channels, with the amount and any reason; the team's mentions the lead. The review message
+and the notice then show the outcome too. The periodic job invites new reviewers and takes out a reviewer
 who has joined or been invited to the team (accepting an invitation does it at once). It's archived with the project
 channel. A revision whose review message was posted before this keeps it in the team channel, and is decided there.
 If the job that posts a submission's review message fails (Slack down, a bad bot token), the periodic job posts it
 later, with the channel, the invites and the feed line. It waits 10 minutes after the submission, so it doesn't race
-the submission's own job.
+the submission's own job. It does the same for a decision that didn't reach one of the channels, for a week.
 
 **Extra members** (`KRATER_SLACK_EXTRA_MEMBER_IDS`, empty by default): Slack accounts that belong in every project
 channel of both kinds without being reviewers or on a team, such as the community's bot or a shared admin account.
@@ -488,9 +491,9 @@ logged, and holds up nobody else and no review message. An account taken off the
 Krater no longer takes it out of a reviewer channel: an admin does that in Slack.
 
 **Admin alerts channel:** the worker posts there when something behind the portal keeps failing (Quilt delivery,
-Slack tasks, the compute scheduler, background jobs ending in errors or stuck, prices not refreshed), again every 6 hours
-while it lasts, and when it clears (`krater.services.ops_alerts`). A dead worker can't post: `/healthz/worker`
-answers 503 once its heartbeat is 5 minutes old, for an uptime check outside Krater.
+Slack tasks, the compute scheduler, background jobs ending in errors or stuck, prices not refreshed, storage
+that takes no writes), again every 6 hours while it lasts, and when it clears (`krater.services.ops_alerts`). A dead
+worker can't post: `/healthz/worker` answers 503 once its heartbeat is 5 minutes old, for an uptime check outside Krater.
 
 **Master feed channel:** one top-level post per new submission, for visibility across Ganymede. It carries no decisions.
 
@@ -580,7 +583,7 @@ proposal, budget or compute here, so they are `PastProject` rows, not projects (
   setting for members under 18. People without one are credited by a typed name, the one place Krater stores a name
   (`docs/weave-integration.md` "Member data"); whoever writes it confirms they agreed to it, and it may not hold an
   email address.
-- Every invitation, submission, decision, edit of a public entry and deletion is in the audit log. Slack tells the
+- Every invitation, submission, submission taken back, decision, edit of a public entry and deletion is in the audit log. Slack tells the
   admins' alerts channel about a submission, and the member about an invitation or a decision.
 
 **Image storage:** S3-compatible object storage, as a placeholder until a provider is chosen (see Open questions).
@@ -599,6 +602,36 @@ served publicly.
   pays: at 0.2× a $1.00/h machine costs the budget $0.20/h. A rental keeps the multiplier it was rented at. Budgets,
   holds, a job's target and max, and its spend cap count the multiplied price; the organization's spending caps and
   the credit reserve count the provider's own. Vast takes bids, so it stays at 1.00×.
+- **Fixed price** (decided Dec 23, 2026). A provider can have one price for an hour of a machine, whatever its GPUs and
+  however many of them a job uses, and nothing else to pay: partner compute, $0.15 until an admin sets another. The
+  member names no price there. A queued job starts at the price of that moment; a running one keeps its own.
+- **Longest max runtime** (decided Dec 23, 2026). Set per provider by admins: 30 days on partner compute and 7 days
+  elsewhere by default. Jobs already queued or running keep theirs.
+- **Saving at a limit** (decided Dec 26, 2026). A batch job is stopped a little before its max runtime or its spend cap,
+  timed so that its outputs and checkpoints are stored at the limit. It may go over by up to 10 minutes when saving takes
+  longer than estimated. The job form, the job's page and the guide say so.
+- **Priorities** (decided Dec 23, 2026). Admins give a project's jobs, or one job, one of five priorities, from Lowest
+  to Highest, with a reason. Queued jobs start by priority, then by the longest wait. A priority never stops a running
+  job, except for a cluster job as below.
+- **Cluster jobs** (decided Dec 23, 2026; [compute/clusters.md](compute/clusters.md)). On partner compute, one job can run
+  on several machines that start together and reach each other over encrypted links. Admins set the most machines of one
+  job; until then there are none. Each machine costs the price of a machine. A lost machine is replaced, and the command
+  starts again everywhere from the newest checkpoint that every machine has or can get. Machines keep copies of each
+  other's checkpoints; when one can't be had and the only choice left is to start from nothing, the job ends as failed
+  instead. Machines that finish are kept free for the
+  cluster next in line. Krater may stop smaller jobs to replace a lost machine, and only if an admin allows it to start a
+  cluster; never a job with a higher priority. Machines' addresses go only to the same cluster's runners.
+- **Models** (added Dec 25, 2026; [compute/models.md](compute/models.md)). A job can name a public model on Hugging Face,
+  or a folder of its project's inputs, and finds it on the machine before its command starts. Krater checks each download,
+  and refuses a model that asks for a licence, because it can't accept one for a member. Partner machines keep models
+  for the next job. On a cluster job, each machine can get only its own layers.
+- **Files of another job** (added Dec 25, 2026; [compute/runner.md](compute/runner.md)). A finished job's outputs and
+  checkpoints can be inputs of a later job, and a job on one machine can start from another one's checkpoints. Both only
+  within one project. The earlier job's files stay as they are, and use no storage quota a second time.
+- **Partner machines' use** (decided Dec 23, 2026). A partner machine's agent reports the machine's own CPU, memory,
+  disk, network and GPU use, and nothing while the partner uses the machine or outside the site's hours. Admins see the newest figures and charts of
+  the last 24 hours, one reading per 5 minutes, deleted with job metrics. Admins also see on a cluster job's page how
+  fast data goes over its machines' links; members don't. No page shows an address. Nothing is billed or stopped on these figures.
 - **Who pays** (added Nov 26, 2026). Each provider is funded by `cash` (Vast), `credits` (a cloud's credits) or is
   `free` (nothing billed). Cash and credits spend both count against the budget: the ceiling, the warnings and the
   stop read the total. Quilt hears only the cash part. A free provider's machines accrue nothing and hold no budget, so
@@ -776,18 +809,41 @@ At any point an admin can:
 - set, change or clear a project's funding hold (see "Funding holds");
 - record an OSPool grant, or change what its usage is valued at (see "OSPool grants");
 - change Krater Compute's policy numbers, globally or for one project (`/admin/compute`);
+- cancel a team's job, change its limits or its place in the queue, move it to another machine while it runs, and stop, resume,
+  move or end its box;
+- start a changed copy of a team's queued, failed or cancelled job (see "Admin copies of a job");
 - withdraw a project.
 
 The exception is the admin's own project (they lead it, are on its team or are invited to it): they
 can't decide it, add to its budget or raise its hourly cap, so an admin can never fund their own work without someone
 else signing off. Another
-admin, or the normal review, has to do it. Cutting or reclaiming its budget and withdrawing it are still allowed.
+admin, or the normal review, has to do it. The one budget nobody else signs off is the small fixed one of an admin's
+test project (see "Admin test runs"). Cutting or reclaiming its budget and withdrawing it are still allowed.
 
 No override clears a team member (see "Verification before funding"): the budget an admin approval or increase
 grants is held, and the compute waits, until Weave clears the team.
 
 Every override writes an `AuditEvent` with who, what, when and a required reason. Budget changes also write a
-`BudgetEntry`. Overrides are posted in the project's channel so reviewers can see them.
+`BudgetEntry`. Overrides are posted in the project's channel so reviewers can see them. A decision is
+also listed under its revision on the project page, with its reason, and the team reads why an application came back at the
+top of that page.
+
+### Admin copies of a job
+
+A team's job can be stuck in a way that its own settings cause: it asks for 12 machines and 10 fit. An admin can queue
+a copy with another number of machines, disk, max runtime or command (`krater.services.job_copies`), on the project's budget and
+with its secrets. Decided 2026-12-26:
+
+- **No conflict of interest.** The admin doesn't join the team, so their review of the project still counts. An admin on the
+  team or invited to it can't use this.
+- **The command may change too.** Admins can read a project's files and log in to its boxes anyway.
+- **The team is told, not asked:** in the history of both jobs, and in the channel, with the reason. It can cancel the copy.
+- **Nothing else is skipped.** Budget, caps, holds, verification, file approval and provider permissions hold as for the
+  team's own job.
+
+If the old job still waits, it is cancelled in the same transaction, and the copy gets its place in the queue (not a
+job that its max wait would cancel: the wait is counted from there, so it starts anew). The copy
+belongs to whoever queued the old job, so notices about it reach the team.
 
 ### Admin changes to the compute asked for
 
@@ -824,21 +880,51 @@ That check is for display only: every `/admin` page still checks Weave fresh. Re
 - `/admin/live` lists the jobs and boxes queued or holding a machine on every project, each linked to its job page.
 
 **Container images.** `/admin/images` lists every image members have named, with the digest each machine got, and
-inspects one from its registry: its config and build history. With image scans on, it also lists what the scans found,
-and an admin who isn't on the team can allow an image whose vulnerabilities block it, with a reason. A private key blocks
-an image for everyone (`docs/compute/images.md`).
+inspects one from its registry: its config and build history. With image scans on, it also lists what the scans found.
+A private key blocks an image for everyone. A high or critical vulnerability only warns, with the fixed version if there
+is one. A setting makes those with a fix block too, and then an admin who isn't on the team can allow the image, with a
+reason (`docs/compute/images.md`).
 
 **Uploaded SIFs.** For compute that runs only SIF files, a team can upload a finished SIF of up to 20 GB and name it in
 a job in place of an image. An admin who isn't on the team allows this for each project, with a reason and an audit
-event. It is off by default, and off everywhere while image scans are off. The worker computes the file's sha256 and
-checks that it is an amd64 SIF, and the scan must pass before a job starts. A file belongs to its project alone, and
-counts in its storage quota (`docs/compute/sif-uploads.md`).
+event. It is off by default. While image scans are off it is off everywhere, unless a setting of its own lets uploads
+run without a scan: then the project's page marks each such file "Not scanned". The worker computes the file's sha256
+and checks that it is an amd64 SIF. With scans on, the scan must pass before a job starts. A file belongs to its project
+alone, and counts in its storage quota (`docs/compute/sif-uploads.md`).
 
 **Admin SSH access to boxes.** Every Krater admin's SSH keys are on every box, next to the owner's, with nothing to
 request (Adam, 2026-11-08). Who is an admin comes from Weave: the worker copies Weave's admin list every five minutes,
 and a box picks up a change within a heartbeat. If Weave can't be reached for an hour, no admin's keys are sent.
 Changes to the list write an `AuditEvent`. The new-box form and the job page tell the team, and the job page names
 the admins (`docs/compute/runner.md` "Admin access").
+
+**A shell in a running job.** Partner machines have no boxes, so a member can open a terminal in their own running job
+there, to debug it. Any job of any project can have one, once an admin turned shells on for the provider, the partner agreed
+and the machine passed its test for them. An admin can stop shells for a project. Only the member who queued the job and admins can open one. An admin gives a reason,
+which the team reads. There is no root and no `sudo`, and sessions are limited in time and data. Krater keeps who, when
+and how long, never what was typed (`docs/compute/shell.md`).
+
+### Admin test runs
+
+On `/admin/compute/tests` an admin queues short tests of Krater's own compute, one kind or all at once, and sees how
+the last test of each went (`krater.services.admin_tests`).
+
+- **What can be tested** follows from the enabled providers and what each can do: a GPU job at each kind of price, a
+  CPU-only job, and a box. A provider added later shows up by itself, and one that is off until an admin turns it on for
+  a project can be tested without that. A provider with no GPUs gets only the CPU-only job, and every test runs on one
+  machine.
+- **Limits.** A test takes the best value at or under $1.00/h unless the admin sets another price, never above the
+  hourly cap. Partner compute has one fixed price, which a test pays when the admin sets none. It is cancelled after 30 minutes without an offer. A job shows the hardware, saves one file and runs as a
+  smoke test; a box is stopped after at most 30 minutes and destroyed an hour later. Each stops once it has cost $1.00,
+  or the admin's own amount up to $10.
+- **Whose budget.** Each admin has one test project, made at their first test, with no proposal, team or Slack channel.
+  It gets `KRATER_COMPUTE_TEST_BUDGET_CENTS` ($20 by default) once. That is the only budget an admin gets without
+  someone else signing off, so it is never refilled: another admin adds more from the project's page.
+- **The rules stay.** ID verification, the caps, the stop switch and the image checks hold as for any job. The project
+  can't be withdrawn, and only its admin launches on it, while they are one.
+- **Where it shows.** Its spend and machines are in the compute overview and on `/admin/live`, not in the lists of
+  members' projects, the funder packet or the reviewers' pages. Quilt hears only of submitted projects, so it doesn't
+  hear what tests cost.
 
 ## Deployment architecture
 
@@ -856,7 +942,7 @@ Networking:
 - Slack must reach `portal` over public HTTPS.
 - Rented machines must reach the portal's runner API (`/runner/v1/`) and the storage host over public HTTPS.
 
-**Stack:** Python + FastAPI + Postgres; the runner on rented machines is a small Go binary (standard library only).
+**Stack:** Python + FastAPI + Postgres; the runner on rented machines is a small Go binary.
 
 ## Open questions
 
@@ -881,4 +967,3 @@ Designed for, not built now:
 - **Multi-approval policy:** new `ApprovalPolicy` rows with `min_approvals > 1`.
 - **Reviewer tiers by budget size:** `ApprovalPolicy.min_budget_cents` plus `required_group`.
 - **Comment mirroring from Slack,** if the channel link turns out not to be enough.
-- **Project secrets** (such as a Hugging Face token) stored encrypted for jobs, and a member CLI.

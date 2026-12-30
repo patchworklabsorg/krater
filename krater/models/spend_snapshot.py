@@ -4,18 +4,14 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column
 
 from krater.db import Base
 from krater.models.enums import SpendSource, pg_enum
 from krater.models.mixins import UUIDPrimaryKeyMixin
-
-if TYPE_CHECKING:
-    from krater.models.project import Project
 
 
 class SpendSnapshot(UUIDPrimaryKeyMixin, Base):
@@ -24,9 +20,9 @@ class SpendSnapshot(UUIDPrimaryKeyMixin, Base):
 
     project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), sa.ForeignKey("projects.id"), nullable=False)
     estimated_spend_cents: Mapped[int] = mapped_column(sa.Integer, nullable=False)
-    # The same spend at the providers' own prices, before any price multiplier (`krater.compute.spend`): what the
-    # organization's spending caps count. Null where it is the same as `estimated_spend_cents` (every snapshot from
-    # before multipliers, and every one not written by the scheduler).
+    # The same spend at the providers' own prices, before any price multiplier, and without the providers that bill
+    # nothing (`krater.compute.spend`): what the organization's spending caps count. Null where it is the same as
+    # `estimated_spend_cents` (every snapshot from before multipliers, and every one not written by the scheduler).
     list_spend_cents: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     # The part paid in cash (machines of providers with `funding == "cash"`): what Quilt is told. Null where it is the
     # whole of `estimated_spend_cents` (every snapshot with no credits spend, and every one from before 2026-11-26).
@@ -43,8 +39,6 @@ class SpendSnapshot(UUIDPrimaryKeyMixin, Base):
     taken_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC), server_default=sa.func.now()
     )
-
-    project: Mapped[Project] = relationship(back_populates="spend_snapshots")
 
     def __repr__(self) -> str:
         return f"<SpendSnapshot project_id={self.project_id} estimated_spend_cents={self.estimated_spend_cents}>"

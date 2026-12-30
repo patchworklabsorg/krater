@@ -93,6 +93,9 @@ class Settings(BaseSettings):
     # account with this prefix that it has no record of, so give each Krater (staging, production) sharing a Vast
     # account its own prefix, and never start another tool's labels with it.
     compute_label_prefix: str = DEFAULT_COMPUTE_LABEL_PREFIX
+    # What partner machines are used for here, as the grant report says: `projects`, or `testing` on a staging that
+    # production lends machines to (docs/compute/partner.md "Shared with staging").
+    compute_partner_use: Literal["projects", "testing"] = "projects"
     # Where a rented machine reaches Krater: the runner downloads itself from here and reports to it. Blank means
     # `base_url`; local staging sets its public tunnel URL.
     compute_runner_url: str = ""
@@ -103,12 +106,12 @@ class Settings(BaseSettings):
     # Run every job from Patchwork's private copy of its image (docs/compute/images.md "One image for every provider"):
     # an Apptainer SIF for a provider that runs only SIF files (krater.compute.image_import), and the image itself for
     # Vast and Lambda (krater.compute.image_copy), which pull it from Krater with a login per machine. Off: Vast and
-    # Lambda pull the member's image, and SIF providers take no jobs. The worker that runs the `images` queue needs
-    # apptainer, and `compute_store_capacity_gb` must be set.
+    # Lambda pull the member's image, and SIF providers take only jobs on a definition file. The worker
+    # that runs the `images` queue needs apptainer, and `compute_store_capacity_gb` must be set.
     compute_image_imports: bool = False
-    # Scan every image Krater stores for a job, and start no job on one with a private key or a fixable high or critical
-    # vulnerability (krater.compute.image_scan). Needs image imports: without them Krater never holds the image. The
-    # worker that runs the `images` queue needs trivy and sqfs2tar. Off: nothing is scanned, and no result is looked at.
+    # Scan every image Krater stores for a job, and start no job on one with a private key (krater.compute.image_scan).
+    # Needs image imports: without them Krater never holds the image. The worker that runs the `images` queue needs
+    # trivy and sqfs2tar. Off: nothing is scanned, and no result is looked at.
     compute_image_scans: bool = False
     # Sign every SIF once its scan passed, and start no job on one that isn't signed (krater.compute.image_signing,
     # docs/compute/images.md "Signing"). The public keys, each on one line, first the one that signs now and then older
@@ -116,10 +119,23 @@ class Settings(BaseSettings):
     compute_image_signing_keys: Annotated[list[str], NoDecode] = []
     # The file with the private key of the first of them. Only the import worker has it.
     compute_image_signing_key_file: str = ""
+    # With scans on, start no job on an image with a high or critical vulnerability that an update fixes either, until
+    # an admin allows it. Off: these only warn. A change counts at once for every image that was scanned already.
+    compute_image_scans_block_fixable: bool = False
+    # Let the projects that an admin allows it run SIFs their team uploaded (krater.compute.sif_upload) while image
+    # scans are off. Nobody looks in those files then. With scans on it changes nothing: every upload is scanned.
+    compute_sif_uploads_unscanned: bool = False
     # Let a team run a job from its own Apptainer definition file, once a reviewer approved it and it was built on a
     # throwaway machine (docs/compute/definition-files.md). Needs a provider that runs SIF files,
     # and `compute_store_capacity_gb`.
     compute_definition_files: bool = False
+    # Who makes the machine that builds an approved definition file: an admin, by hand, or Krater, on Azure
+    # (krater.compute.auto_build, docs/compute/azure.md "Definition builds"). The portal and the worker both read it.
+    compute_definition_builder: Literal["by_hand", "azure"] = "by_hand"
+    # What Krater may spend on build machines in a calendar month (UTC), by its own estimate, and how many it may have
+    # at once.
+    compute_build_monthly_limit_cents: int = Field(default=2000, ge=0)
+    compute_build_max_open: int = Field(default=2, ge=1)
     # Where the import pulls and builds; a CUDA image needs about five times its compressed size free. Blank: the
     # system's temporary folder.
     compute_image_work_dir: str = ""
@@ -147,9 +163,9 @@ class Settings(BaseSettings):
     # storage's public host must not be the same or below it: Docker sends its login along to such a host when it
     # follows the registry's redirect (`_storage_gets_no_pull_login`). Only `/v2/` has to reach the portal there.
     compute_image_registry_host: str = ""
-    # A bucket of its own for images. Blank: `images/` in the compute bucket. With an endpoint it is on another S3
-    # service, so images take no space from checkpoints: then it needs its own keys and size. A blank public endpoint
-    # is the same as the endpoint. `krater.storage.ensure_bucket` makes the bucket if it's missing.
+    # A bucket of its own for images, on the main storage. Blank: `images/` in the compute bucket. With an endpoint
+    # it is on another S3 service, so images take no space from checkpoints: then it needs its own keys and size. A
+    # blank public endpoint is the same as the endpoint. `krater.storage.ensure_bucket` makes a missing bucket.
     compute_image_s3_bucket: str = ""
     compute_image_s3_endpoint_url: str = ""
     compute_image_s3_public_endpoint_url: str = ""
@@ -164,9 +180,29 @@ class Settings(BaseSettings):
     # How big Krater's object store is, in GB (infra sets it from SeaweedFS's volume limit), for the admin overview
     # and the "storage nearly full" alert. 0 = unknown: no alert.
     compute_store_capacity_gb: int = 0
-    # The bucket for job checkpoints and outputs, on the same S3 storage as screenshots. Machines only ever get
-    # presigned URLs for their own job's keys in it.
+    # How much of that store the models that jobs name may fill (docs/compute/models.md), in percent. The one that no
+    # job used for longest goes first. 0: jobs can't name a model on Hugging Face. Needs the store's size above.
+    compute_model_store_percent: int = Field(default=40, ge=0, le=90)
+    # The most that Krater downloads from Hugging Face, in MB per second: its host's line serves the site too.
+    compute_model_fetch_mbytes_per_second: int = Field(default=40, ge=1)
+    # The bucket for job checkpoints and outputs. Machines only ever get presigned URLs for their own job's keys in it.
+    # Without an endpoint it is on the same S3 storage as screenshots.
     compute_s3_bucket: str = "krater-compute"
+    # With an endpoint the bucket is on another S3 service, such as Cloudflare R2 (docs/dev/r2.md). It is there already,
+    # with its CORS rules: Krater sets up neither. A blank public endpoint is the same as the endpoint. Images don't go
+    # along, so they need a bucket or a service of their own.
+    compute_s3_endpoint_url: str = ""
+    compute_s3_public_endpoint_url: str = ""
+    compute_s3_region: str = "auto"
+    compute_s3_access_key_id: str = ""
+    compute_s3_secret_access_key: str = ""
+    # How much of that service Krater may fill, in GB, as `compute_store_capacity_gb`. A hosted service has no end, so
+    # it is what you want to pay for.
+    compute_s3_capacity_gb: int = Field(default=0, ge=0)
+    # While the files move there from the main storage: `compute_s3_old_bucket` is where they were, and Krater reads
+    # both and writes to the one that this names. `krater.storage.move` copies them. Blank: only the settings above.
+    compute_s3_move: Literal["", "old", "new"] = ""
+    compute_s3_old_bucket: str = ""
     # Keep a completed project's results for admins when its files are deleted (docs/compute/result-archive.md). Turn on
     # only once members can read about it. Projects completed while it was on are archived even if it is off later.
     result_archive_enabled: bool = False
@@ -186,6 +222,10 @@ class Settings(BaseSettings):
         500,
         validation_alias=AliasChoices("KRATER_COMPUTE_MAX_HOURLY_COST_CENTS", "KRATER_SKYPILOT_MAX_HOURLY_COST_CENTS"),
     )
+
+    # What an admin's test project starts with (`krater.services.admin_tests`), granted once, in cents. Only another
+    # admin can add to it.
+    compute_test_budget_cents: int = Field(default=2_000, ge=0)
 
     # The public GPU price catalog behind /pricing and the budget estimator (krater.pricing.catalog,
     # docs/dev/pricing.md): SkyPilot's Vast catalog CSV, fetched from GitHub with no server or credentials. `fake`
@@ -231,6 +271,23 @@ class Settings(BaseSettings):
     lambda_ssh_key_name: str = ""
     lambda_regions: Annotated[list[str], NoDecode] = []
     lambda_timeout_seconds: float = 30.0
+    # Azure, for Krater Compute's jobs with no GPU (docs/compute/azure.md). Like Vast's key, only the worker reads the
+    # service principal: `azure_credentials_file` is JSON with `tenant_id`, `client_id`, `client_secret` and
+    # `subscription_id`. `azure_regions` are the regions Krater rents in. `fake` serves an in-memory Azure
+    # (`krater.azure.fake.FakeAzure`) and nothing at all in production. Used only when KRATER_COMPUTE_PROVIDERS names
+    # `azure`.
+    azure_mode: Literal["fake", "live"] = "fake"
+    azure_credentials_file: str = ""
+    azure_regions: Annotated[list[str], NoDecode] = Field(default=["eastus2"], min_length=1)
+    azure_timeout_seconds: float = 30.0
+    # The same for the machines that build definition files. `azure_build_regions` is `azure_regions` when blank.
+    # Builds are in a subscription of their own unless `azure_builds_share_jobs_subscription` is on: then Krater lets
+    # them run in the jobs' one, and with `azure_build_credentials_file` blank it uses the jobs' credentials file
+    # (docs/compute/azure.md "One subscription"). Off by default, so a build file that names the jobs' subscription by
+    # mistake is still refused.
+    azure_build_credentials_file: str = ""
+    azure_build_regions: Annotated[list[str], NoDecode] = []
+    azure_builds_share_jobs_subscription: bool = False
     # Partner compute (docs/compute/partner.md): the private file of partner sites, their agent tokens' hashes and the
     # windows when their machines are free (`krater.partner.sites`). Both the portal (agents authenticate) and the
     # worker (windows) read it. It never goes in this repository. Blank: no sites.
@@ -349,7 +406,13 @@ class Settings(BaseSettings):
         return bool(self.compute_provider_names)
 
     @field_validator(
-        "compute_providers", "compute_image_signing_keys", "lambda_regions", "slack_extra_member_ids", mode="before"
+        "compute_providers",
+        "compute_image_signing_keys",
+        "lambda_regions",
+        "azure_regions",
+        "azure_build_regions",
+        "slack_extra_member_ids",
+        mode="before",
     )
     @classmethod
     def _split_list(cls, value: object) -> object:
@@ -380,6 +443,15 @@ class Settings(BaseSettings):
                 raise ValueError(f"KRATER_COMPUTE_IMAGE_SIGNING_KEYS: key {number}: {exc}") from None
         if len(value) > signing_keys.MAX_KEYS or len(set(value)) != len(value):
             raise ValueError(f"KRATER_COMPUTE_IMAGE_SIGNING_KEYS has at most {signing_keys.MAX_KEYS} keys, none twice")
+        return value
+
+    @field_validator("azure_regions", "azure_build_regions")
+    @classmethod
+    def _regions_are_names(cls, value: list[str]) -> list[str]:
+        for region in value:
+            # They go into Azure's query texts.
+            if not re.fullmatch(r"[a-z0-9]+", region):
+                raise ValueError(f"an Azure region: {region!r} is not a region's name like 'eastus2'")
         return value
 
     @field_validator("slack_extra_member_ids")
@@ -426,15 +498,46 @@ class Settings(BaseSettings):
             r"[A-Za-z0-9.-]+(:\d+)?", self.compute_image_registry_host
         ):
             raise ValueError("KRATER_COMPUTE_IMAGE_REGISTRY_HOST is a host name, with no https:// and no path")
-        own = self.compute_image_s3_public_endpoint_url or self.compute_image_s3_endpoint_url
-        public = own or self.s3_public_endpoint_url
+        from krater.storage import places  # it needs this module
+
         runner = self.compute_image_registry_host or urlsplit(self.compute_runner_url or self.base_url).netloc
-        storage, registry = urlsplit(public).hostname or "", urlsplit(f"//{runner}").hostname or ""
-        if registry not in ("localhost", "127.0.0.1") and f".{storage}".endswith(f".{registry}"):
+        registry = urlsplit(f"//{runner}").hostname or ""
+        for public in places.public_urls(self, places.IMAGES):
+            storage = urlsplit(public).hostname or ""
+            if registry not in ("localhost", "127.0.0.1") and f".{storage}".endswith(f".{registry}"):
+                raise ValueError(
+                    f"KRATER_COMPUTE_IMAGE_IMPORTS: machines would pull images from {registry} and be sent on to "
+                    f"{storage} with their login. Set KRATER_COMPUTE_IMAGE_REGISTRY_HOST to a host name that storage "
+                    "isn't below."
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _compute_service_is_complete(self) -> Settings:
+        # Without this, a missing key would only show at the first upload.
+        if not self.compute_s3_endpoint_url:
+            for name in ("public_endpoint_url", "move"):
+                if getattr(self, f"compute_s3_{name}"):
+                    raise ValueError(f"KRATER_COMPUTE_S3_{name.upper()} needs KRATER_COMPUTE_S3_ENDPOINT_URL")
+            return self
+        needed = {
+            "BUCKET": self.compute_s3_bucket,
+            "ACCESS_KEY_ID": self.compute_s3_access_key_id,
+            "SECRET_ACCESS_KEY": self.compute_s3_secret_access_key,
+            "CAPACITY_GB": self.compute_s3_capacity_gb,
+            "OLD_BUCKET": self.compute_s3_old_bucket or not self.compute_s3_move,
+        }
+        if missing := [f"KRATER_COMPUTE_S3_{name}" for name, value in needed.items() if not value]:
+            raise ValueError(f"KRATER_COMPUTE_S3_ENDPOINT_URL needs {', '.join(missing)}")
+        if not (self.compute_image_s3_bucket or self.compute_image_s3_endpoint_url):
             raise ValueError(
-                f"KRATER_COMPUTE_IMAGE_IMPORTS: machines would pull images from {registry} and be sent on to {storage} "
-                "with their login. Set KRATER_COMPUTE_IMAGE_REGISTRY_HOST to a host name that storage isn't below."
+                "KRATER_COMPUTE_S3_ENDPOINT_URL: the images that jobs run from would go there too. Set "
+                "KRATER_COMPUTE_IMAGE_S3_BUCKET to their bucket on the main storage. If they are in the old compute "
+                "bucket, that one's name leaves them where they are (docs/dev/r2.md)"
             )
+        new = (self.compute_s3_endpoint_url.rstrip("/"), self.compute_s3_bucket)
+        if self.compute_s3_move and new == (self.s3_endpoint_url.rstrip("/"), self.compute_s3_old_bucket):
+            raise ValueError("KRATER_COMPUTE_S3_MOVE: the old bucket and the new one are the same")
         return self
 
     @model_validator(mode="after")
@@ -477,6 +580,9 @@ class Settings(BaseSettings):
             raise ValueError(
                 "KRATER_COMPUTE_LABEL_PREFIX must be specific to this deployment and end with '-' (e.g. 'krater-prod-')"
             )
+        if value.startswith("build-"):
+            # Build machines are labelled `build-<prefix>...`: such a prefix could be another Krater's builds'.
+            raise ValueError("KRATER_COMPUTE_LABEL_PREFIX can't start with 'build-', which build machines' labels do")
         return value
 
     @model_validator(mode="after")
@@ -493,9 +599,14 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "KRATER_LAMBDA_MODE must be 'live' when Krater Compute rents from Lambda in production"
                 )
-            if self.compute_on and self.compute_label_prefix == DEFAULT_COMPUTE_LABEL_PREFIX:
-                # The scheduler destroys unknown instances with its prefix: two Kraters on one Vast account with the
-                # same prefix would destroy each other's machines.
+            if "azure" in self.compute_provider_names and self.azure_mode != "live":
+                raise ValueError("KRATER_AZURE_MODE must be 'live' when Krater Compute rents from Azure in production")
+            if self.compute_definition_builder == "azure" and self.azure_mode != "live":
+                raise ValueError("KRATER_AZURE_MODE must be 'live' when Krater builds on Azure in production")
+            rents = self.compute_on or self.compute_definition_builder == "azure"
+            if rents and self.compute_label_prefix == DEFAULT_COMPUTE_LABEL_PREFIX:
+                # The scheduler destroys unknown instances with its prefix, and `auto_build` build machines: two Kraters
+                # on one account with the same prefix would destroy each other's machines.
                 raise ValueError("Set KRATER_COMPUTE_LABEL_PREFIX to this deployment's own prefix in production")
             if self.slack_mode == "fake":
                 raise ValueError("KRATER_SLACK_MODE cannot be 'fake' when KRATER_ENV=production")

@@ -4,6 +4,11 @@ From nothing to a finished training run on a rented GPU, using Krater's starter:
 Krater needs. Allow about 20 minutes, most of it waiting; the GPU time costs a few cents. You don't need to build or
 publish an image.
 
+This is the way with the `krater` command. **Without a terminal:** open **New job or box** on your project's Compute page
+and choose **Try the starter job**. It fills in the form, with **Smoke test first** ticked, which takes the place of step 2
+for about a cent. To change the script first, open **Start from a job file**, choose **Download the starter job**, and send
+your version under **A folder of code to run it in**.
+
 When this works, [Running jobs and boxes](compute-jobs.md) has everything else: prices, boxes, inputs, secrets.
 
 ## What you need

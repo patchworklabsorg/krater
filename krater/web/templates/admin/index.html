@@ -21,14 +21,14 @@
   </div>
 </div>
 
-<dl class="stats stats--compact">
+<nav class="stats stats--compact" aria-label="Projects by status">
   {% for status in statuses %}
-    <div class="stat">
-      <dt>{{ status.value.replace('_', ' ') | capitalize }}</dt>
-      <dd>{{ counts[status] }}</dd>
-    </div>
+    <a class="stat" href="/admin?status={{ status.value }}#all-projects">
+      <span class="stat__label">{{ status.value.replace('_', ' ') | capitalize }}</span>
+      <span class="stat__value">{{ counts[status] }}</span>
+    </a>
   {% endfor %}
-</dl>
+</nav>
 
 <section aria-labelledby="held-grants">
   <div class="section-head">

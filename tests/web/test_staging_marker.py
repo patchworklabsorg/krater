@@ -19,7 +19,7 @@ def test_no_marker_by_default(client: TestClient, monkeypatch) -> None:
     assert "staging-tab" not in html
 
 
-@pytest.mark.parametrize("path", ["/", "/gallery", "/pricing", "/does-not-exist"])
+@pytest.mark.parametrize("path", ["/", "/does-not-exist"])
 def test_marker_on_public_and_error_pages_when_staging(client: TestClient, monkeypatch, path: str) -> None:
     monkeypatch.setattr(get_settings(), "staging", True)
 

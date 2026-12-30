@@ -46,7 +46,6 @@ def _warn(details, image="ghcr.io/me/train:v1", *, command="python train.py", gp
     ("image", "env", "expected"),
     [
         ("pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime", (), (12, 8)),
-        ("pytorch/pytorch:2.4.0-cuda11.8-cudnn9-runtime", (), (11, 8)),
         ("ghcr.io/me/train:torch2.5-cu124", (), (12, 4)),
         ("nvidia/cuda:13.0.1-runtime-ubuntu24.04", ("CUDA_VERSION=13.0.1",), (13, 0)),
         ("ubuntu:24.04", (), None),

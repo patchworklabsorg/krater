@@ -10,61 +10,77 @@ import contextlib
 import logging
 import time
 import uuid
-from datetime import UTC, datetime
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 
 import procrastinate
+from sqlalchemy.orm import Session
 
 from krater import net_errors, providers
 from krater.compute import (
+    auto_build,
     checkpoint_watch,
+    clusters,
     definition_build,
     egress_guard,
     image_cleanup,
     image_scan,
     image_signing,
+    job_shell,
+    machine_use,
     sif_upload,
 )
 from krater.compute import image_copy as compute_image_copy
 from krater.compute import image_import as compute_image_import
 from krater.compute import launch as compute_launch
 from krater.compute import metrics as compute_metrics
+from krater.compute import model_fetch as compute_model_fetch
 from krater.compute import reconcile as compute_reconciler
 from krater.compute import scheduler as compute_scheduler
 from krater.compute import search_quota as compute_search_quota
 from krater.compute import ssh_reach as compute_ssh_reach
 from krater.compute import storage_cleanup as compute_storage
+from krater.compute.image_room import room_for
 from krater.compute.image_scanner import TrivyScanner
 from krater.compute.search_pacing import SearchPacer
 from krater.config import Settings, get_settings
 from krater.db import CONNECTION_OPTIONS, get_sessionmaker
-from krater.models import ImageCopy, ImageImport, Project, ProjectRevision
+from krater.hub import get_hub
+from krater.models import ComputeJob, ComputeJobKind, ImageCopy, ImageImport, Project, ProjectRevision
 from krater.models.definition_file import BUILD_FAILED
 from krater.models.image_import import IMPORT_FAILED
+from krater.models.stored_model import MODEL_FAILED, MODEL_PENDING, MODEL_READY
 from krater.ospool.accounting import get_accounting_client
+from krater.partner.model_sharing import port as share_port
 from krater.pricing.catalog import CatalogError, get_price_catalog
 from krater.quilt import sender as quilt_sender
 from krater.registry import get_registry, registry_behind_proxy, scheduler_registry
 from krater.services import (
     box_access,
+    compute_jobs,
     compute_watch,
     draft_reminders,
     grants,
+    job_copies,
     job_history,
+    job_models,
     live_prices,
     network_watch,
     ops_alerts,
     ospool_grants,
     people,
     price_history,
+    quilt_events,
     result_archive,
     slack_notify,
     slack_reviews,
 )
+from krater.services.actor import Actor
 from krater.services.pricing import refresh_prices
 from krater.slack import SlackError, get_slack_client
 from krater.stash import sender as stash_sender
 from krater.stash.access import AccessChecker
-from krater.storage import StorageError, get_compute_store, get_job_image_store, get_object_store
+from krater.storage import StorageError, get_compute_store, get_job_image_store, get_object_store, places
 from krater.weave import WeaveUnavailableError, get_weave_client
 
 logger = logging.getLogger(__name__)
@@ -80,7 +96,22 @@ def _psycopg_conninfo(database_url: str) -> str:
     return database_url.replace("postgresql+psycopg://", "postgresql://", 1)
 
 
-app = procrastinate.App(
+#: Seconds a stopping worker lets its tasks run before `context.should_abort` tells the long ones to stop. Until the
+#: last task has ended no new worker starts, so in every deploy a long task holds up every job's start.
+STOP_GRACE_SECONDS = 5.0
+
+
+class KraterApp(procrastinate.App):
+    async def run_worker_async(self, **kwargs) -> None:
+        """One job more at a time than `--concurrency` says, where the worker serves the `images` queue: `model_fetch`
+        can take that long, and must not keep a place from the scheduler."""
+        if kwargs.get("concurrency") and (not kwargs.get("queues") or "images" in kwargs["queues"]):
+            kwargs["concurrency"] += 1
+        await super().run_worker_async(**kwargs)
+
+
+app = KraterApp(
+    worker_defaults={"shutdown_graceful_timeout": STOP_GRACE_SECONDS},
     # `min_size`/`max_size`: the web app also opens this same connector (see `krater.web.app`'s
     # lifespan) purely to defer jobs, which needs far fewer connections than a worker actually running
     # tasks -- kept small so `create_app()` (and every test that builds one) doesn't reserve a large
@@ -126,6 +157,32 @@ def _failure(exc: BaseException) -> str:
     """What failed and why for an alert: the error, its root cause (a DNS lookup, a refused connection ...) and what
     that usually means (`krater.net_errors`)."""
     return net_errors.describe(exc, limit=1000)
+
+
+@contextlib.contextmanager
+def _session(task: str, alert: str) -> Iterator[Session]:
+    """The session of a periodic task that never raises: an error is logged, rolled back and counted towards the admin
+    alert `alert`, and the next run tries again."""
+    session = get_sessionmaker()()
+    try:
+        yield session
+    except Exception as exc:
+        logger.exception("krater.%s failed", task)
+        session.rollback()
+        _report_failure(alert, _failure(exc))
+    finally:
+        session.close()
+
+
+def _kick(defer: Callable[[], object], failed: str) -> None:
+    """Defer a job, unless the same one waits already. Never fails the caller: `failed`, for the log, names the job and
+    what does its work instead."""
+    try:
+        defer()
+    except procrastinate.exceptions.AlreadyEnqueued:
+        pass
+    except Exception:
+        logger.warning("krater: could not defer %s", failed, exc_info=True)
 
 
 #: Problems an alert quotes from one scheduler pass; the rest are counted.
@@ -251,15 +308,15 @@ PRICE_HISTORY_SEARCH_PAUSE_SECONDS = 2.0
 
 
 @app.periodic(cron=_price_history_cron())
-@app.task(name="price_history_record")
-def price_history_record(timestamp: int) -> None:
-    """Sample Vast's prices for the tracked GPU models. Fails soft: a failed run leaves a gap in the history."""
+@app.task(name="price_history_record", pass_context=True)
+def price_history_record(context: procrastinate.JobContext, timestamp: int) -> None:
+    """Sample Vast's prices for the tracked GPU models. Fails soft: a failed run leaves a gap in the history. A worker
+    that is stopping keeps what it has, and the next worker takes the rest."""
     settings = get_settings()
     client = _price_client(settings)
     if client is None:
         return
-    session = get_sessionmaker()()
-    try:
+    with _session("price_history_record", "price_history") as session:
         result = price_history.record(
             session,
             client,
@@ -268,6 +325,7 @@ def price_history_record(timestamp: int) -> None:
             now=datetime.fromtimestamp(timestamp, tz=UTC),
             # Vast rate-limits about 30 searches in quick succession (staging, 2026-10-11).
             pause_seconds=PRICE_HISTORY_SEARCH_PAUSE_SECONDS,
+            should_stop=context.should_abort,
         )
         compute_search_quota.record(session, client.search_quota, now=datetime.now(UTC))
         price_history.prune_observations(session, now=datetime.now(UTC))
@@ -278,12 +336,8 @@ def price_history_record(timestamp: int) -> None:
             result.failed,
             " (stopped early)" if result.stopped_early else "",
         )
-    except Exception as exc:
-        logger.exception("krater.price_history_record failed")
-        session.rollback()
-        _report_failure("price_history", _failure(exc))
-    finally:
-        session.close()
+        if result.cut_off:
+            price_history_record.defer(timestamp=timestamp)
 
 
 #: The scheduler's memory of when it last searched for what (`krater.compute.search_pacing`), for this process.
@@ -306,13 +360,48 @@ COMPUTE_SCHEDULER_LOCK = "compute_scheduler"
 def compute_schedule(timestamp: int) -> None:
     """One Krater Compute scheduler pass (`krater.compute.scheduler`) over every enabled provider with a usable
     client; with none, nothing is rented or destroyed. One provider runs `run_pass`, as before there could be more."""
+    _schedule_compute(timestamp)
+
+
+#: Only one kick waits in the queue at a time: the pass that it starts sees all that was queued until then.
+COMPUTE_KICK_LOCK = "compute_schedule_now"
+
+
+@app.task(name="compute_schedule_now", lock=COMPUTE_SCHEDULER_LOCK, queueing_lock=COMPUTE_KICK_LOCK)
+def compute_schedule_now() -> None:
+    """The same as `compute_schedule`, before its next minute. The searches of the providers that rent machines out keep
+    their own pace (`SEARCH_PACER`)."""
+    _schedule_compute(int(time.time()))
+
+
+def kick_compute() -> None:
+    """Defer `compute_schedule_now`, after a job for partner compute is queued or one there ended: its machines are
+    there already, and a job shouldn't wait for the next minute. Never fails the caller: the periodic pass is the
+    safety net."""
+    _kick(compute_schedule_now.defer, "compute_schedule_now; the periodic pass starts the job")
+
+
+@app.periodic(cron="* * * * * 20,40")
+@app.task(name="compute_schedule_clusters", lock=COMPUTE_SCHEDULER_LOCK, queueing_lock="compute_schedule_clusters")
+def compute_schedule_clusters(timestamp: int) -> None:
+    """Between the scheduler's passes, one that looks at clusters only, while one waits for a machine: its other
+    machines do nothing until it has it (`krater.compute.clusters.in_motion`)."""
+    session = get_sessionmaker()()
+    try:
+        if not clusters.in_motion(session):
+            return
+    finally:
+        session.close()
+    _schedule_compute(timestamp, only_clusters=True)
+
+
+def _schedule_compute(timestamp: int, *, only_clusters: bool = False) -> None:
     settings = get_settings()
     several = len(settings.compute_provider_names) > 1
     client = None if several else providers.get_provider(settings)
     if not several and client is None:
         return
-    session = get_sessionmaker()()
-    try:
+    with _session("compute_schedule", "compute_schedule") as session:
         common = {
             "now": max(datetime.now(UTC), datetime.fromtimestamp(timestamp, tz=UTC)),
             "runner_sha256": compute_launch.runner_sha256(settings.compute_runner_binary_path),
@@ -320,6 +409,7 @@ def compute_schedule(timestamp: int) -> None:
             "pacer": SEARCH_PACER,
             "network": NETWORK_CHECK,
             "ssh_check": SSH_CHECK,
+            "only_clusters": only_clusters,
             "registry": scheduler_registry(),
             "image_store": get_job_image_store()
             if settings.compute_image_imports or settings.compute_definition_files
@@ -347,12 +437,6 @@ def compute_schedule(timestamp: int) -> None:
         except SlackError:
             logger.exception("krater.compute_schedule: budget notices failed; the Slack reconcile retries them")
             session.rollback()
-    except Exception as exc:
-        logger.exception("krater.compute_schedule failed")
-        session.rollback()
-        _report_failure("compute_schedule", _failure(exc))
-    finally:
-        session.close()
 
 
 @app.periodic(cron="7 * * * *")
@@ -413,8 +497,7 @@ def compute_storage_cleanup(timestamp: int) -> None:
     that have ended (`krater.compute.storage_cleanup`). All but the last run with compute off too: finished projects
     keep files from when it was on, and the images share the store."""
     now = datetime.fromtimestamp(timestamp, tz=UTC)
-    session = get_sessionmaker()()
-    try:
+    with _session("compute_storage_cleanup", "compute_storage_cleanup") as session:
         store = get_compute_store()
         images = get_job_image_store()
         # Raised after the rest is done: with the images on a service of their own, only that one may be down.
@@ -430,6 +513,7 @@ def compute_storage_cleanup(timestamp: int) -> None:
         failed = failed or unused.error
         if unused.objects:
             logger.info("krater compute_storage_cleanup: deleted %d unused image files", unused.objects)
+        job_models.clean_up(session, store, now=now)
         if providers.active(get_settings()) is not None:
             aborted = compute_storage.abort_abandoned_uploads(session, store, now=now)
             if aborted:
@@ -443,16 +527,39 @@ def compute_storage_cleanup(timestamp: int) -> None:
             store,
             get_object_store(),
             images if images is not store else None,
-            job_images_apart=bool(get_settings().compute_image_s3_endpoint_url),
+            job_images_apart=places.apart(get_settings(), places.IMAGES),
             now=now,
         )
         session.commit()
         if failed is not None:
             raise failed
-    except StorageError as exc:
-        logger.exception("krater.compute_storage_cleanup failed")
-        session.rollback()
-        _report_failure("compute_storage_cleanup", _failure(exc))
+
+
+STORAGE_WRITES_LOCK = "storage_writes"
+
+
+@app.periodic(cron="*/5 * * * *")
+@app.task(name="storage_write_check", lock=STORAGE_WRITES_LOCK, queueing_lock=STORAGE_WRITES_LOCK)
+def storage_write_check(timestamp: int) -> None:
+    """Every five minutes: see that each bucket still takes a write (`compute_watch.failed_writes`), and count a
+    failure towards the "storage_writes" admin alert. With compute off too: screenshots need the storage as well. If
+    this can't run at all, the "jobs_waiting" alert or `/healthz/worker` says so, and an open alert stays open."""
+    try:
+        compute, images = get_compute_store(), get_job_image_store()
+        stores = {"screenshots": get_object_store(), "checkpoints and outputs": compute}
+        if images is not compute:
+            stores["job images"] = images
+        failed = compute_watch.failed_writes(stores)
+    except Exception as exc:
+        logger.exception("krater.storage_write_check failed")
+        failed = _failure(exc)
+    if failed is not None:
+        _report_failure("storage_writes", failed)
+        return
+    session = get_sessionmaker()()
+    try:
+        ops_alerts.record_success(session, "storage_writes", now=datetime.now(UTC))
+        session.commit()
     finally:
         session.close()
 
@@ -469,8 +576,7 @@ def result_archive_run(timestamp: int) -> None:
     (`krater.services.result_archive`), before `compute_storage_cleanup` deletes the rest of their files."""
     now = datetime.fromtimestamp(timestamp, tz=UTC)
     deadline = time.monotonic() + RESULT_ARCHIVE_SECONDS
-    session = get_sessionmaker()()
-    try:
+    with _session("result_archive", "result_archive") as session:
         store = get_compute_store()
         done, failed = result_archive.run_due(
             session,
@@ -484,12 +590,6 @@ def result_archive_run(timestamp: int) -> None:
             logger.info("krater result_archive: archived the results of %d projects", done)
         if failed:
             _report_failure("result_archive", "; ".join(failed)[:1000])
-    except Exception as exc:
-        logger.exception("krater.result_archive failed")
-        session.rollback()
-        _report_failure("result_archive", _failure(exc))
-    finally:
-        session.close()
 
 
 #: One at a time: each downloads and builds an image of up to tens of GB on the worker's disk.
@@ -632,6 +732,51 @@ def image_import(context: procrastinate.JobContext, timestamp: int) -> None:
         session.close()
 
 
+MODEL_FETCH_LOCK = "model_fetch"
+
+
+@app.periodic(cron="* * * * *")
+@app.task(name="model_fetch", queue="images", lock=MODEL_FETCH_LOCK, queueing_lock=MODEL_FETCH_LOCK, pass_context=True)
+def model_fetch(context: procrastinate.JobContext, timestamp: int) -> None:
+    """Fetch the next model that a job waits for from Hugging Face (`krater.compute.model_fetch`). On the `images`
+    queue, because it can take long: where that has a worker of its own, the scheduler never waits for a model. It runs
+    nothing of what it fetches, so any worker may do it, unlike an image import."""
+    del timestamp
+    settings = get_settings()
+    if compute_model_fetch.limit_bytes(settings) <= 0:
+        return
+    with _session("model_fetch", "model_fetch") as session:
+        model = compute_model_fetch.run_next(
+            session,
+            get_compute_store(),
+            get_hub(settings.compute_image_egress_proxy),
+            settings,
+            clock=lambda: datetime.now(UTC),
+            should_stop=context.should_abort,
+        )
+        if model is None:
+            if share_port(session) is not None and compute_model_fetch.add_sums(
+                session,
+                get_compute_store(),
+                settings,
+                clock=lambda: datetime.now(UTC),
+                should_stop=context.should_abort,
+            ):
+                kick_model_fetch()
+            return
+        if model.state == MODEL_READY:
+            kick_compute()
+        elif model.state == MODEL_FAILED:
+            _report_failure("model_fetch", f"Model {model.id} couldn't be fetched. Its error is in `stored_models`.")
+        if model.state != MODEL_PENDING or model.next_try_at is None:
+            kick_model_fetch()  # it, or the next one, goes on now
+
+
+def kick_model_fetch() -> None:
+    """Defer `model_fetch` before its next minute. Never fails the caller."""
+    _kick(lambda: model_fetch.defer(timestamp=int(time.time())), "model_fetch; it runs every minute anyway")
+
+
 DEFINITION_BUILD_LOCK = "definition_builds"
 
 
@@ -660,6 +805,84 @@ def definition_builds(timestamp: int) -> None:
         logger.error("krater.definition_builds failed (%s)", type(exc).__name__)
         session.rollback()
         _report_failure("definition_build", f"The definition build task stopped on a {type(exc).__name__}.")
+    finally:
+        session.close()
+
+
+JOB_SHELLS_LOCK = "job_shells"
+
+
+@app.periodic(cron="* * * * *")
+@app.task(name="job_shells", lock=JOB_SHELLS_LOCK, queueing_lock=JOB_SHELLS_LOCK)
+def job_shells(timestamp: int) -> None:
+    """Every minute: look at the open shells in jobs, ask Weave again about each person, and end those that may not go
+    on (`krater.compute.job_shell.check`). While this doesn't run, a session ends by itself after some minutes."""
+    del timestamp
+    session = get_sessionmaker()()
+    try:
+        if ended := job_shell.check(session, get_weave_client(), now=datetime.now(UTC)):
+            logger.info("krater job_shells: ended %d", ended)
+    except Exception as exc:  # only the kind: a database error's text quotes the row
+        logger.error("krater.job_shells failed (%s)", type(exc).__name__)
+        session.rollback()
+    finally:
+        session.close()
+
+
+BUILD_MACHINES_LOCK = "definition_build_machines"
+
+
+@app.periodic(cron="* * * * *")
+@app.task(name="definition_build_machines", lock=BUILD_MACHINES_LOCK, queueing_lock=BUILD_MACHINES_LOCK)
+def definition_build_machines(timestamp: int) -> None:
+    """Every minute, with build machines set up: start the builds that admins want, rent their machines, and delete each
+    one that no open build is on (`krater.compute.auto_build`). Also with `KRATER_COMPUTE_DEFINITION_BUILDER` switched
+    back, for what is left. Not on the `images` queue: a machine that costs money can't wait for an import."""
+    del timestamp
+    settings = get_settings()
+    session = get_sessionmaker()()
+    try:
+        machines = providers.build_machines(settings)
+        if machines is None:
+            left = auto_build.machines_left(session)
+            if left:
+                # Whatever the builder is set to now: nothing else deletes them.
+                _report_failure(
+                    "build_machines",
+                    f"Krater has no usable credentials to delete {left} build machine(s), which may still cost money. "
+                    "Delete them at the provider, or give the credentials back (docs/compute/azure.md).",
+                )
+            elif auto_build.on() and auto_build.not_set_up(session):
+                _report_failure("build_machines", "No usable credentials for build machines (docs/compute/azure.md).")
+            return
+        result = auto_build.run(
+            session,
+            settings,
+            machines,
+            weave_client=get_weave_client(),
+            store=get_job_image_store(),
+            files=get_compute_store(),
+            room=room_for(settings),
+            clock=lambda: datetime.now(UTC),
+        )
+        if result.problems:
+            _report_failure("build_machines", "; ".join(result.problems))
+        if result.started or result.rented or result.destroyed:
+            logger.info(
+                "krater definition_build_machines: started %d, rented %d, destroyed %d",
+                result.started,
+                len(result.rented),
+                len(result.destroyed),
+            )
+    except providers.ProviderError as exc:
+        logger.warning("krater.definition_build_machines: %s", exc)
+        session.rollback()
+        _report_failure("build_machines", f"Krater can't see its build machines: {exc}")
+    except Exception as exc:
+        # Only the kind of error: a database error's text quotes the row.
+        logger.error("krater.definition_build_machines failed (%s)", type(exc).__name__)
+        session.rollback()
+        _report_failure("build_machines", f"The task stopped on a {type(exc).__name__}.")
     finally:
         session.close()
 
@@ -695,20 +918,16 @@ def sif_uploads(timestamp: int) -> None:
 @app.task(name="compute_metrics_cleanup")
 def compute_metrics_cleanup(timestamp: int) -> None:
     """Daily: delete the machines' resource use older than `compute_metrics_retention_days`
-    (`krater.compute.metrics`). Runs with compute off too, so rows from when it was on still go."""
+    (`krater.compute.metrics`, and partner machines' own, `krater.compute.machine_use`). Runs with compute off too, so
+    rows from when it was on still go."""
     now = datetime.fromtimestamp(timestamp, tz=UTC)
-    session = get_sessionmaker()()
-    try:
-        deleted = compute_metrics.delete_old(session, now=now, days=get_settings().compute_metrics_retention_days)
+    with _session("compute_metrics_cleanup", "compute_metrics_cleanup") as session:
+        days = get_settings().compute_metrics_retention_days
+        deleted = compute_metrics.delete_old(session, now=now, days=days)
+        deleted += machine_use.delete_old(session, now=now, days=days)
         session.commit()
         if deleted:
             logger.info("krater compute_metrics_cleanup: deleted %d old rows", deleted)
-    except Exception as exc:
-        logger.exception("krater.compute_metrics_cleanup failed")
-        session.rollback()
-        _report_failure("compute_metrics_cleanup", _failure(exc))
-    finally:
-        session.close()
 
 
 @app.periodic(cron="53 4 * * *")
@@ -716,20 +935,13 @@ def compute_metrics_cleanup(timestamp: int) -> None:
 def job_history_cleanup(timestamp: int) -> None:
     """Daily: delete finished background jobs older than `krater.services.job_history` keeps, a batch at a time."""
     now = datetime.fromtimestamp(timestamp, tz=UTC)
-    session = get_sessionmaker()()
     total = 0
-    try:
+    with _session("job_history_cleanup", "job_history_cleanup") as session:
         while deleted := job_history.delete_old(session, now=now):
             session.commit()
             total += deleted
         if total:
             logger.info("krater job_history_cleanup: deleted %d finished jobs", total)
-    except Exception as exc:
-        logger.exception("krater.job_history_cleanup failed")
-        session.rollback()
-        _report_failure("job_history_cleanup", _failure(exc))
-    finally:
-        session.close()
 
 
 @app.periodic(cron="*/15 * * * *")
@@ -740,17 +952,11 @@ def compute_checkpoint_watch(timestamp: int) -> None:
     if providers.active(get_settings()) is None:
         return
     now = datetime.fromtimestamp(timestamp, tz=UTC)
-    session = get_sessionmaker()()
-    try:
+    with _session("compute_checkpoint_watch", "compute_checkpoint_watch") as session:
         warned = checkpoint_watch.warn_overdue(session, get_compute_store(), now=now)
         session.commit()
         if warned:
             logger.info("krater compute_checkpoint_watch: warned about %d jobs", warned)
-    except Exception:
-        logger.exception("krater.compute_checkpoint_watch failed")
-        session.rollback()
-    finally:
-        session.close()
 
 
 # --------------------------------------------------------------------------------------------------
@@ -766,18 +972,11 @@ GRANT_RELEASE_LOCK = "grant_release"
 def grant_release(timestamp: int) -> None:
     """Every five minutes: release the held budget grants whose teams Weave now clears."""
     now = max(datetime.now(UTC), datetime.fromtimestamp(timestamp, tz=UTC))
-    session = get_sessionmaker()()
-    try:
+    with _session("grant_release", "grant_release") as session:
         released = grants.release_ready(session, get_weave_client(), now=now)
         if released:
             logger.info("krater grant_release: released %d held grants", released)
             kick_quilt_delivery()
-    except Exception as exc:
-        logger.exception("krater.grant_release failed")
-        session.rollback()
-        _report_failure("grant_release", _failure(exc))
-    finally:
-        session.close()
 
 
 # --------------------------------------------------------------------------------------------------
@@ -794,16 +993,9 @@ def box_admins_sync(timestamp: int) -> None:
     KRATER_COMPUTE_MODE says, so the list is current when compute is turned on. On a failure the last list stands,
     but only for `box_access.ROSTER_STALE`."""
     now = max(datetime.now(UTC), datetime.fromtimestamp(timestamp, tz=UTC))
-    session = get_sessionmaker()()
-    try:
+    with _session("box_admins_sync", "box_admins") as session:
         box_access.sync_admins(session, get_weave_client(), now=now)
         session.commit()
-    except Exception as exc:
-        logger.exception("krater.box_admins_sync failed")
-        session.rollback()
-        _report_failure("box_admins", _failure(exc))
-    finally:
-        session.close()
 
 
 # --------------------------------------------------------------------------------------------------
@@ -819,17 +1011,10 @@ def ospool_usage_import(timestamp: int) -> None:
     """Daily: read every OSPool grant's usage from OSG's accounting. A grant OSG can't answer for keeps its last
     import (and its page says when that was)."""
     now = max(datetime.now(UTC), datetime.fromtimestamp(timestamp, tz=UTC))
-    session = get_sessionmaker()()
-    try:
+    with _session("ospool_usage_import", "ospool_accounting") as session:
         failed = ospool_grants.import_all(session, get_accounting_client(), now=now)
         if failed:
             _report_failure("ospool_accounting", f"OSG's accounting couldn't be read for {', '.join(failed)}.")
-    except Exception as exc:
-        logger.exception("krater.ospool_usage_import failed")
-        session.rollback()
-        _report_failure("ospool_accounting", _failure(exc))
-    finally:
-        session.close()
 
 
 # --------------------------------------------------------------------------------------------------
@@ -906,11 +1091,28 @@ def slack_past_project(kind: str, target_id: str) -> None:
         session.close()
 
 
+#: How long to wait before each new try at a Slack task that nothing else does later: telling a team its decision, and
+#: who is in its channel. An outage of Slack or Weave can last some hours.
+SLACK_RETRIES = tuple(timedelta(minutes=m) for m in (2, 10, 60, 360))
+
+
+def _try_again(task, attempt: int = 0, **arguments: str) -> None:
+    """Run `task` again after a while. Never raises: the failure it follows is already reported."""
+    if attempt >= len(SLACK_RETRIES):
+        return
+    wait = int(SLACK_RETRIES[attempt].total_seconds())
+    try:
+        task.configure(schedule_in={"seconds": wait}).defer(**arguments, attempt=attempt + 1)
+    except Exception:
+        logger.exception("krater: could not defer another try of %s", task.name)
+
+
 @app.task(name="slack_notify_decision")
-def slack_notify_decision(revision_id: str) -> None:
-    """Update the review message to show a revision's decided outcome. A no-op if the revision is
-    still pending -- see `krater.services.slack_notify.notify_decision` -- so it's safe to defer
-    unconditionally after any decision (web, Slack, or admin override)."""
+def slack_notify_decision(revision_id: str, attempt: int = 0) -> None:
+    """Post a revision's decision to its channels, and show the outcome on its review message. A no-op if the revision
+    is still pending -- see `krater.services.slack_notify.notify_decision` -- so it's safe to defer
+    unconditionally after any decision (web, Slack, or admin override). Tried again later if Slack or Weave is down; the
+    periodic Slack reconcile posts any decision this misses (`slack_notify.sync_missed_decisions`)."""
     session = get_sessionmaker()()
     try:
         revision = session.get(ProjectRevision, uuid.UUID(revision_id))
@@ -918,12 +1120,72 @@ def slack_notify_decision(revision_id: str) -> None:
             return
         slack_notify.notify_decision(session, get_slack_client(), get_weave_client(), revision=revision)
         session.commit()
-    except SlackError as exc:
+    except (SlackError, WeaveUnavailableError) as exc:
         logger.exception("krater.slack_notify_decision failed")
         session.rollback()
+        _try_again(slack_notify_decision, attempt, revision_id=revision_id)
         _report_failure("slack", f"slack_notify_decision: {_failure(exc)}")
     finally:
         session.close()
+
+
+def after_copy(job: ComputeJob, actor: Actor, *, reason: str, what: str) -> None:
+    """What follows once an admin's copy of a job (`krater.services.job_copies`) is saved."""
+    post_job_override(
+        job.project, job.id, action=job_copies.AUDIT_COPY, actor_sub=actor.user.weave_sub, reason=reason, what=what
+    )
+    if job.provider == "partner":
+        kick_compute()
+    if job.model is not None and not job.model.ready:
+        kick_model_fetch()
+
+
+#: What the project's channel reads of an admin's action on a team's job. A cancelled job has a notice of its own, with
+#: the reason (`krater.compute.scheduler`), but a box hasn't.
+_OVERRIDES = {
+    "cancel": "Ended the box {name}.",
+    "end": "Ending the box {name}.",
+    "stop": "Stopping the box {name}, after a save of its /workspace.",
+    "resume": "Resuming the box {name}.",
+    "move": "Starting the box {name} on another machine, from its saved /workspace.",
+    "move_job": "Moving {name} to another machine. It saves its checkpoints first, and stays where it is if it can't.",
+    "stay": "Stopped the move of {name}: it stays on its machine.",
+    "limits": "Changed the limits of {name}: {changed}.",
+    "priority": "Changed the priority of {name}: {changed}.",
+    "shell": "Opened a shell in {name}.",
+    "end-shell": "Ended the shell that was open in {name}.",
+}
+
+
+def after_override(job: ComputeJob, actor: Actor, action: str, *, reason: str | None, changed: str = "") -> None:
+    """Tell the team what an admin did to their job, once that is saved. Nothing for the team's own actions, which the
+    channel doesn't hear of either."""
+    if not compute_jobs.is_override(actor, job.project) or (action == "cancel" and job.kind is not ComputeJobKind.BOX):
+        return
+    post_job_override(
+        job.project,
+        job.id,
+        action=f"compute_job_{action}",
+        actor_sub=actor.user.weave_sub,
+        reason=(reason or "").strip(),
+        what=_OVERRIDES["move_job" if action == "move" and job.kind is ComputeJobKind.JOB else action].format(
+            name=job.whole.name, changed=changed
+        ),
+    )
+
+
+def post_job_override(
+    project: Project, job_id: uuid.UUID, *, action: str, actor_sub: str, reason: str, what: str
+) -> None:
+    """Defer the channel's notice of what an admin did to a team's job, once that is saved. Never fails the caller, who
+    would do it again: the job's history says the same."""
+    link = f"{get_settings().base_url.rstrip('/')}/projects/{project.id}/compute/{job_id}"
+    try:
+        slack_post_admin_override.defer(
+            project_id=str(project.id), action=action, actor_sub=actor_sub, reason=reason, extra=f"{what} {link}"
+        )
+    except Exception:
+        logger.warning("krater: could not defer the notice of %s on job %s", action, job_id, exc_info=True)
 
 
 @app.task(name="slack_post_admin_override")
@@ -938,7 +1200,6 @@ def slack_post_admin_override(
         if project is None:
             return
         slack_notify.post_admin_override(
-            session,
             get_slack_client(),
             project=project,
             action=action,
@@ -979,10 +1240,10 @@ def slack_post_application_edit(project_id: str, *, actor_sub: str, change: str,
 
 
 @app.task(name="slack_invite_team")
-def slack_invite_team(project_id: str) -> None:
+def slack_invite_team(project_id: str, attempt: int = 0) -> None:
     """Invite a project's team to its channel after someone joins, and take a reviewer who joined out of its
     reviewers-only channel. A no-op while the project has no channel: submitting creates it and invites the whole
-    team then."""
+    team then. Tried again later if Slack or Weave is down."""
     session = get_sessionmaker()()
     try:
         project = session.get(Project, uuid.UUID(project_id))
@@ -993,17 +1254,19 @@ def slack_invite_team(project_id: str) -> None:
         # Someone who joined the team may be a reviewer: they leave its reviewers-only channel now.
         slack_notify.sync_review_channel(session, slack_client, weave_client, project=project)
         session.commit()
-    except SlackError as exc:
+    except (SlackError, WeaveUnavailableError) as exc:
         logger.exception("krater.slack_invite_team failed")
         session.rollback()
+        _try_again(slack_invite_team, attempt, project_id=project_id)
         _report_failure("slack", f"slack_invite_team: {_failure(exc)}")
     finally:
         session.close()
 
 
 @app.task(name="slack_remove_from_channel")
-def slack_remove_from_channel(project_id: str, user_id: str) -> None:
-    """Take someone who left a project's team out of its channel (`slack_notify.remove_from_channel`)."""
+def slack_remove_from_channel(project_id: str, user_id: str, attempt: int = 0) -> None:
+    """Take someone who left a project's team out of its channel (`slack_notify.remove_from_channel`). Tried again
+    later if Slack or Weave is down: until then they read the team's talk with its reviewers."""
     session = get_sessionmaker()()
     try:
         project = session.get(Project, uuid.UUID(project_id))
@@ -1013,9 +1276,10 @@ def slack_remove_from_channel(project_id: str, user_id: str) -> None:
             session, get_slack_client(), get_weave_client(), project=project, user_id=uuid.UUID(user_id)
         )
         session.commit()
-    except SlackError as exc:
+    except (SlackError, WeaveUnavailableError) as exc:
         logger.exception("krater.slack_remove_from_channel failed")
         session.rollback()
+        _try_again(slack_remove_from_channel, attempt, project_id=project_id, user_id=user_id)
         _report_failure("slack", f"slack_remove_from_channel: {_failure(exc)}")
     finally:
         session.close()
@@ -1058,9 +1322,10 @@ def slack_process_approve(revision_id: str, slack_user_id: str, response_url: st
             response_url=response_url,
         )
         kick_quilt_delivery()
-    except SlackError as exc:
+    except (SlackError, WeaveUnavailableError) as exc:
         logger.exception("krater.slack_process_approve failed")
         session.rollback()
+        _try_again(slack_notify_decision, revision_id=revision_id)  # the decision may stand; a no-op if it doesn't
         _report_failure("slack", f"slack_process_approve: {_failure(exc)}")
     finally:
         session.close()
@@ -1081,9 +1346,10 @@ def slack_process_reject(revision_id: str, slack_user_id: str, reason: str, resp
             response_url=response_url,
         )
         kick_quilt_delivery()
-    except SlackError as exc:
+    except (SlackError, WeaveUnavailableError) as exc:
         logger.exception("krater.slack_process_reject failed")
         session.rollback()
+        _try_again(slack_notify_decision, revision_id=revision_id)  # the decision may stand; a no-op if it doesn't
         _report_failure("slack", f"slack_process_reject: {_failure(exc)}")
     finally:
         session.close()
@@ -1095,11 +1361,16 @@ def _slack_reconcile_cron() -> str:
     return f"*/{get_settings().slack_reconcile_interval_minutes} * * * *"
 
 
+SLACK_RECONCILE_LOCK = "slack_reconcile"
+
+
+# One at a time: two runs that overlap, as when Slack is slow, would each post the same notices.
 @app.periodic(cron=_slack_reconcile_cron())
-@app.task(name="slack_reconcile")
+@app.task(name="slack_reconcile", lock=SLACK_RECONCILE_LOCK, queueing_lock=SLACK_RECONCILE_LOCK)
 def slack_reconcile(timestamp: int) -> None:
     """Invite newly-added reviewers to open project channels, post any missed budget warning/teardown
-    notifications, archive any finished project's channel that was missed, and post any missed review message.
+    notifications, archive any finished project's channel that was missed, and post any missed review message or
+    decision.
     Thin wrapper around `krater.services.slack_notify.reconcile`."""
     del timestamp
     session = get_sessionmaker()()
@@ -1134,20 +1405,12 @@ def draft_reminders_send(timestamp: int) -> None:
     now = max(datetime.now(UTC), datetime.fromtimestamp(timestamp, tz=UTC))
     weave_client = get_weave_client()
     checker = AccessChecker(get_settings(), weave_client)
-    session = get_sessionmaker()()
-    try:
+    with _session("draft_reminders", "draft_reminders") as session, contextlib.closing(checker):
         result = draft_reminders.run(session, weave_client, get_slack_client(), checker.result, now=now)
         if result.reminded:
             logger.info("krater draft_reminders: %d projects, %d messages", result.reminded, result.messages)
         if result.problems:
             _report_failure("draft_reminders", "; ".join(result.problems))
-    except Exception as exc:
-        logger.exception("krater.draft_reminders failed")
-        session.rollback()
-        _report_failure("draft_reminders", _failure(exc))
-    finally:
-        checker.close()
-        session.close()
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1171,8 +1434,7 @@ _QUILT_STOPPED_HTTP = (
 
 
 def _quilt_deliver() -> None:
-    session = get_sessionmaker()()
-    try:
+    with _session("quilt_deliver", "quilt") as session:
         result = quilt_sender.run(session, get_weave_client(), get_settings())
         if result is not None and result.failed:
             _report_failure("quilt", f"Quilt refused {result.failed} events for good; see the outbox on /admin.")
@@ -1186,12 +1448,6 @@ def _quilt_deliver() -> None:
                 result.retried,
                 result.failed,
             )
-    except Exception as exc:
-        logger.exception("krater.quilt_deliver failed")
-        session.rollback()
-        _report_failure("quilt", _failure(exc))
-    finally:
-        session.close()
 
 
 @app.periodic(cron="* * * * *")
@@ -1200,6 +1456,15 @@ def quilt_deliver(timestamp: int) -> None:
     """Send due outbox rows to Quilt. A no-op while `KRATER_QUILT_URL` is blank."""
     del timestamp
     _quilt_deliver()
+
+
+@app.periodic(cron="*/5 * * * *")
+@app.task(name="quilt_sync_limited")
+def quilt_sync_limited(timestamp: int) -> None:
+    """Give Quilt's commitment back for projects that can't spend cash any more (`quilt_events.needs_no_cash`)."""
+    del timestamp
+    with _session("quilt_sync_limited", "quilt") as session:
+        quilt_events.sync_limited_projects(session)
 
 
 @app.task(name="quilt_deliver_now", queueing_lock=QUILT_KICK_LOCK)
@@ -1213,12 +1478,7 @@ def kick_quilt_delivery() -> None:
     the safety net."""
     if not get_settings().quilt_url:
         return
-    try:
-        quilt_deliver_now.defer()
-    except procrastinate.exceptions.AlreadyEnqueued:
-        pass
-    except Exception:
-        logger.warning("krater: could not defer quilt_deliver_now; the periodic run sends the events", exc_info=True)
+    _kick(quilt_deliver_now.defer, "quilt_deliver_now; the periodic run sends the events")
 
 
 # --------------------------------------------------------------------------------------------------
@@ -1242,8 +1502,7 @@ _STASH_STOPPED_HTTP = "Stash answered {}: check KRATER_STASH_URL and the `stash`
 
 
 def _stash_archive() -> None:
-    session = get_sessionmaker()()
-    try:
+    with _session("stash_archive", "stash") as session:
         result = stash_sender.run(session, get_weave_client(), get_settings())
         if result is not None and result.stopped and result.stopped != "rate_limited":
             # Nothing gets through until someone fixes the setup, so count it towards the alert like a crash.
@@ -1271,12 +1530,6 @@ def _stash_archive() -> None:
                 result.follows_retried,
                 result.follows_refreshed,
             )
-    except Exception as exc:
-        logger.exception("krater.stash_archive failed")
-        session.rollback()
-        _report_failure("stash", _failure(exc))
-    finally:
-        session.close()
 
 
 @app.periodic(cron="* * * * *")
@@ -1316,12 +1569,7 @@ def live_quote(key: str) -> None:
 def kick_live_quote(key: str) -> None:
     """Defer `live_quote` for `key`, once: a second request while one waits is the same check. Never fails the
     caller: the page then shows the hourly prices only."""
-    try:
-        live_quote.configure(queueing_lock=f"live_quote:{key[:32]}").defer(key=key)
-    except procrastinate.exceptions.AlreadyEnqueued:
-        pass
-    except Exception:
-        logger.warning("krater: could not defer live_quote", exc_info=True)
+    _kick(lambda: live_quote.configure(queueing_lock=f"live_quote:{key[:32]}").defer(key=key), "live_quote")
 
 
 LIVE_TABLE_LOCK = "live_table"
@@ -1354,12 +1602,7 @@ def live_table() -> None:
 
 def kick_live_table() -> None:
     """Defer `live_table`, once. Never fails the caller."""
-    try:
-        live_table.defer()
-    except procrastinate.exceptions.AlreadyEnqueued:
-        pass
-    except Exception:
-        logger.warning("krater: could not defer live_table", exc_info=True)
+    _kick(live_table.defer, "live_table")
 
 
 def kick_stash_archiving() -> None:
@@ -1367,9 +1610,4 @@ def kick_stash_archiving() -> None:
     safety net."""
     if not get_settings().stash_url:
         return
-    try:
-        stash_archive_now.defer()
-    except procrastinate.exceptions.AlreadyEnqueued:
-        pass
-    except Exception:
-        logger.warning("krater: could not defer stash_archive_now; the periodic run archives the links", exc_info=True)
+    _kick(stash_archive_now.defer, "stash_archive_now; the periodic run archives the links")

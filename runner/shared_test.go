@@ -100,12 +100,12 @@ func TestOnlyFoldersThatNoJobUsesAreRemoved(t *testing.T) {
 	}
 	// One that is full goes at once, but never under a job.
 	live = map[string]bool{projectA: true}
-	if s.Empty(projectA, liveNow) || !has(projectA) {
+	if s.Empty(projectA, "it is full", liveNow) || !has(projectA) {
 		t.Error("the folder went while a job used it")
 	}
 	live = nil
 	_ = os.Chmod(filepath.Join(root, projectA), 0)
-	if !s.Empty(projectA, liveNow) {
+	if !s.Empty(projectA, "it is full", liveNow) {
 		t.Error("it says that the folder stays")
 	}
 	s.Clean(liveNow)

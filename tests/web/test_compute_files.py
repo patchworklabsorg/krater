@@ -16,11 +16,6 @@ from tests.web.conftest import actor_for
 
 
 @pytest.fixture
-def project(login_as, approved_project):
-    return approved_project(login_as(MEMBER_SUB), login_as(REVIEWER_SUB))
-
-
-@pytest.fixture
 def job(db_session, project, login_as):
     spec = JobSpec(
         name="train",

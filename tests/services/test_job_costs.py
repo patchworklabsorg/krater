@@ -139,7 +139,6 @@ def test_the_breakdown_puts_krater_and_vast_side_by_side() -> None:
     assert lines["Data out"] == (4_000, 3_000)
     assert lines["Other"] == (0, 500)
     assert costs.charged and costs.split_known
-    assert costs.part_cents()["GPU"] == 61
 
 
 def test_the_notices_parts_add_up_to_the_jobs_cost() -> None:

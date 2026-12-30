@@ -10,6 +10,10 @@ from __future__ import annotations
 import io
 import json
 import logging
+import sys
+import time
+
+import pytest
 
 from krater.config import Settings
 from krater.web.logging_config import JsonFormatter, RequestIdFilter, ScrubbingFilter, request_id_var, scrub
@@ -63,6 +67,73 @@ def test_scrub_leaves_ordinary_text_alone() -> None:
     assert scrub(line) == line
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "a" * 100_000,
+        "key" * 33_000,
+        "token " * 17_000,
+        "token" + " " * 100_000,
+        "token=" * 17_000,
+        "'token': '" * 11_000,
+        "://" * 33_000,
+        "://a:" * 20_000,
+        "." * 100_000,
+    ],
+    ids=lambda text: text[:9],
+)
+def test_scrub_is_quick_on_a_long_line(text: str) -> None:
+    began = time.perf_counter()
+    scrub(text)
+    assert time.perf_counter() - began < 1
+
+
+def test_scrub_finds_a_key_after_a_long_name() -> None:
+    assert scrub(f"{'a' * 100_000}_token=verysecret") == f"{'a' * 100_000}_token=***"
+
+
+@pytest.mark.parametrize("line", ["KeyError: 5", "Traceback:\nkrater.weave.TokenException: no answer\n"])
+def test_scrub_keeps_the_message_of_an_exception(line: str) -> None:
+    assert scrub(line) == line
+
+
+@pytest.mark.parametrize(
+    ("line", "scrubbed"),
+    [
+        ("KeyError: token=verysecret", "KeyError: token=***"),
+        ("session_error: verysecret", "session_error: ***"),
+        ("{'token': 'verysecret', 'a': 1}", "{'token': ***, 'a': 1}"),
+        ('{"api_key": "very secret", "a": 1}', '{"api_key": ***, "a": 1}'),
+        ('{"password": "verysecret\\"verysecret"}', '{"password": ***}'),
+        ("{'cookie': b'verysecret'}", "{'cookie': ***}"),
+        ("postgresql://krater:verysecret@db:5432/krater", "postgresql://krater:***@db:5432/krater"),
+        ("redis://:very@secret@db", "redis://:***@db"),
+        ("http://localhost:8000/a?b=c", "http://localhost:8000/a?b=c"),
+    ],
+)
+def test_scrub_redacts_quoted_values_and_url_passwords(line: str, scrubbed: str) -> None:
+    assert scrub(line) == scrubbed
+
+
+@pytest.mark.parametrize(
+    ("line", "scrubbed"),
+    [
+        ("AuthorizationError: Bearer abc123SECRET", "AuthorizationError: Bearer ***"),
+        ("InvalidTokenError: eyJhbGciOiJIUzI1NiJ9.e30.sig", "InvalidTokenError: ***"),
+        ("{'token': ['abc123SECRET', 'def']}", "{'token': ***"),
+        ("{'session': {'id': 'abc123SECRET'}}", "{'session': ***"),
+        ("http://localhost:8000?email=bob@example.com", "http://localhost:8000?email=bob@example.com"),
+        (
+            '{"url":"http://a.com:8080","email":"x@example.com"}',
+            '{"url":"http://a.com:8080","email":"x@example.com"}',
+        ),
+        ("Bearer authentication is missing", "Bearer authentication is missing"),
+    ],
+)
+def test_scrub_covers_errors_lists_and_ports(line: str, scrubbed: str) -> None:
+    assert scrub(line) == scrubbed
+
+
 def test_scrub_survives_percent_signs_in_the_redacted_text() -> None:
     """A query string with URL-encoded characters (`%20`, `%3D`, ...) next to a token must not blow up
     `%`-style log formatting once scrubbed -- see `ScrubbingFilter`'s docstring on why `args` gets
@@ -93,6 +164,20 @@ def test_scrubbing_filter_mutates_the_record_and_clears_args_for_ordinary_logger
     # No exception formatting the record even though it now contains a raw literal that would otherwise
     # be interpreted as a `%`-format spec (it isn't, since `args` is empty).
     assert record.getMessage() == record.msg
+
+
+@pytest.mark.parametrize("formatter", [JsonFormatter(), logging.Formatter("%(message)s")])
+def test_a_traceback_is_scrubbed_and_keeps_its_place(formatter: logging.Formatter) -> None:
+    try:
+        raise RuntimeError("404 for https://x.test/cb?token=verysecrettoken123")
+    except RuntimeError:
+        record = logging.LogRecord("krater", logging.ERROR, __file__, 1, "call failed", (), sys.exc_info())
+
+    ScrubbingFilter().filter(record)
+    line = formatter.format(record)
+
+    assert "verysecrettoken123" not in line
+    assert "RuntimeError: 404 for https://x.test/cb?token=***" in line and "test_logging_scrub.py" in line
 
 
 def test_scrubbing_filter_preserves_uvicorns_access_log_args_shape() -> None:
@@ -178,3 +263,28 @@ def test_configure_logging_scrubs_uvicorn_access_log_query_strings() -> None:
     assert "supersecrettoken" not in output
     assert "/internal/skypilot/policy" in output
     assert "POST" in output and "200" in output
+
+
+@pytest.mark.parametrize(
+    ("path", "status", "logged"),
+    [
+        ("/partner/v1/poll", 200, False),
+        ("/healthz", 200, False),
+        ("/healthz/worker?from=edge", 200, False),
+        ("/partner/v1/poll", 403, True),
+        ("/healthz", 500, True),
+        ("/healthz/worker", 503, True),
+        ("/partner/v1/token", 200, True),
+        ("/projects/healthz", 200, True),
+    ],
+)
+def test_routine_requests_are_logged_only_when_they_fail(path: str, status: int, logged: bool) -> None:
+    from krater.web.logging_config import configure_logging
+
+    configure_logging(Settings(env="development"))
+    configure_logging(Settings(env="development"))  # as each create_app() does
+    access = logging.getLogger("uvicorn.access")
+    args = ("127.0.0.1:0", "POST", path, "1.1", status)
+    record = logging.LogRecord(access.name, logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d', args, None)
+
+    assert bool(access.filter(record)) is logged

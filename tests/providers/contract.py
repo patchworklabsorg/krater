@@ -61,13 +61,20 @@ class Harness:
     #: Ids of the instances made in this test, for cleanup and the charges check.
     made: list[str] = field(default_factory=list)
 
+    @property
+    def num_gpus(self) -> int:
+        """What the suite's machines have: a GPU, or none for a provider that has only CPU-only machines."""
+        return 0 if self.info.gpu_names == frozenset() else 1
+
 
 def _rental(harness: Harness) -> str:
     return "ondemand" if harness.info.capabilities.on_demand else "bid"
 
 
 def _offer(harness: Harness) -> Offer:
-    offers = harness.client.search_offers(OfferQuery(rental_type=_rental(harness), disk_gb=16))
+    offers = harness.client.search_offers(
+        OfferQuery(rental_type=_rental(harness), num_gpus=harness.num_gpus, disk_gb=16)
+    )
     assert offers, "the fake has no offer to rent"
     return offers[0]
 
@@ -82,6 +89,7 @@ def _launch(harness: Harness, offer: Offer, *, label: str | None = None) -> Laun
         label=label or f"krater-contract-{next(_labels):05d}-",  # the dash: no label is a prefix of another
         bootstrap=compute_launch.bootstrap_script("0" * 64),
         bid_price=bid,
+        num_gpus=harness.num_gpus,
         env={"KRATER_JOB_TOKEN": TOKEN, "KRATER_RUNNER_URL": "https://krater.example"},
     )
 
@@ -167,7 +175,9 @@ def _calls(harness: Harness, instance_id: str, *, bids: bool | None = None) -> d
     """Every call on `instance_id`; `change_bid` only with `bids` (the provider's capability unless given)."""
     since = datetime.now(UTC) - timedelta(days=1)
     calls: dict[str, Callable[[], object]] = {
-        "search_offers": lambda: harness.client.search_offers(OfferQuery(rental_type=_rental(harness))),
+        "search_offers": lambda: harness.client.search_offers(
+            OfferQuery(rental_type=_rental(harness), num_gpus=harness.num_gpus)
+        ),
         "show_instance": lambda: harness.client.show_instance(instance_id),
         "list_instances": lambda: harness.client.list_instances(),
         "stop_instance": lambda: harness.client.stop_instance(instance_id),
@@ -219,6 +229,9 @@ def test_contract_calls_on_a_machine_the_account_lacks_raise_only_provider_error
 def test_contract_offers_carry_a_canonical_gpu_name_and_no_negative_price(harness: Harness) -> None:
     offers = harness.client.search_offers(OfferQuery(rental_type=_rental(harness)))
 
+    if harness.info.gpu_names == frozenset():
+        assert offers == []  # the CPU-only search below finds its machines
+        return
     assert offers
     for offer in offers:
         assert gpus.canonical(offer.gpu_name) == offer.gpu_name, offer.gpu_name

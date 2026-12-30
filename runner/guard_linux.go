@@ -28,7 +28,8 @@ const (
 	guardPath   = guardFolder + "/guard"
 	jobFolder   = "/krater"
 	sharedPath  = "/krater-shared"
-	boxHostname = "krater"
+	modelsPath  = guardFolder + "/models"
+	boxHostname = boxName
 	imageMeta   = "/.singularity.d"          // the image's own scripts: hidden
 	imageEnv    = guardFolder + "/image-env" // but its environment, for the command
 	driverLibs  = guardFolder + "/libs"
@@ -44,7 +45,10 @@ type guardOrder struct {
 	Listeners      []string          `json:"listeners"` // open on the host: none may answer
 	Devices        []string          `json:"devices"`   // the job's GPU nodes, all of them and no others
 	Shared         bool              `json:"shared"`
-	Escape         *escapeTargets    `json:"escape,omitempty"` // try to get out, and run no command
+	Models         bool              `json:"models,omitempty"`
+	Cluster        string            `json:"cluster,omitempty"` // the machine's address in a cluster job; blank: none
+	Shell          bool              `json:"shell,omitempty"`   // the job has terminals of its own, and standard input stays open
+	Escape         *escapeTargets    `json:"escape,omitempty"`  // try to get out, and run no command
 }
 
 var namespaceKinds = []string{"user", "pid", "ipc", "net", "mnt", "uts", "cgroup"}
@@ -57,13 +61,7 @@ func namespaces(process string) map[string]string {
 	return out
 }
 
-// jobCommand is all of the order that is still there when the image's own programs run: they can read it.
-type jobCommand struct {
-	Command string   `json:"command"`
-	Env     []string `json:"env"`
-	Driver  bool     `json:"driver"` // the GPU driver's libraries are there
-}
-
+// command is all of the order that is still there when the image's own programs run: they can read it.
 func (o guardOrder) command() jobCommand {
 	return jobCommand{Command: o.Command, Env: o.Env, Driver: len(o.Devices) > 0}
 }
@@ -86,7 +84,7 @@ func guardMain() int {
 		wrong = append(wrong, "files of the host are open: "+strings.Join(extra, ", "))
 	}
 	for _, check := range []func(guardOrder) []string{
-		checkRights, checkCalls, checkNamespaces, checkCgroup, checkMounts, checkDevices, checkNetwork,
+		checkRights, checkCalls, checkNamespaces, checkCgroup, checkMounts, checkTerminals, checkDevices, checkNetwork,
 	} {
 		wrong = append(wrong, check(order)...)
 	}
@@ -101,10 +99,13 @@ func guardMain() int {
 	if order.Command == "" {
 		return 0
 	}
-	null, err := os.Open("/dev/null")
-	if err == nil {
-		err = syscall.Dup3(int(null.Fd()), 0, 0)
+	var err error
+	if order.Shell {
+		if err = startShellHelper(); err != nil { // the job runs without one: Krater never hears that a shell is ready
+			fmt.Println("krater: this job has no shell:", err)
+		}
 	}
+	err = emptyInput()
 	if err == nil {
 		err = os.Chdir(jobFolder)
 	}
@@ -112,35 +113,64 @@ func guardMain() int {
 		err = leaveCommand(order.command())
 	}
 	if err == nil {
-		// The image's environment is made by its own scripts. They come first and in a shell of their own; then this program
-		// puts the job's variables over theirs.
-		const script = `for f in ` + imageEnv + `/*.sh; do [ -f "$f" ] && . "$f"; done; exec ` + guardPath + ` command`
-		err = syscall.Exec("/bin/sh", []string{"sh", "-c", script}, jobEnvironment(os.Environ(), nil))
+		err = syscall.Exec("/bin/sh", []string{"sh", "-c", imageScript}, jobEnvironment(os.Environ(), nil))
 	}
 	fmt.Println("krater: can't run the command:", err)
 	return 127
 }
 
+// imageScript: the image's environment is made by its own scripts. They come first and in a shell of their own; then this
+// program puts the job's variables over theirs.
+const imageScript = `for f in ` + imageEnv + `/*.sh; do [ -f "$f" ] && . "$f"; done; exec ` + guardPath + ` command`
+
+// emptyInput puts /dev/null in the place of the order. It closes the file that it opened, and at once: Go would do that
+// when it likes, by a number that can be the command's by then (leaveCommand).
+func emptyInput() error {
+	null, err := os.Open("/dev/null")
+	if err != nil {
+		return err
+	}
+	defer null.Close()
+	return syscall.Dup3(int(null.Fd()), 0, 0)
+}
+
 // leaveCommand keeps the command in memory, as open file 3, for `guard command`. Not in an argument or in the shell's
 // environment: the image's scripts would have to carry it whole, whatever is in it.
 func leaveCommand(job jobCommand) error {
-	name := []byte("krater\x00")
-	fd, _, e := syscall.RawSyscall(sysMemfdCreate[runtime.GOARCH], uintptr(unsafe.Pointer(&name[0])), 1, 0) // close-on-exec
-	if e != 0 {
-		return e
-	}
-	f := os.NewFile(fd, "command")
-	if err := json.NewEncoder(f).Encode(job); err != nil {
-		return err
-	}
-	if _, err := f.Seek(0, 0); err != nil {
+	fd, err := commandFile(job)
+	if err != nil {
 		return err
 	}
 	if fd == 3 {
-		_, _, e := syscall.RawSyscall(syscall.SYS_FCNTL, fd, syscall.F_SETFD, 0)
+		_, _, e := syscall.RawSyscall(syscall.SYS_FCNTL, uintptr(fd), syscall.F_SETFD, 0)
 		return errnoOf(e)
 	}
-	return syscall.Dup3(int(fd), 3, 0)
+	defer syscall.Close(fd)
+	return syscall.Dup3(fd, 3, 0)
+}
+
+// commandFile is that file, open under any number and closed in other programs.
+func commandFile(job jobCommand) (int, error) {
+	name := []byte("krater\x00")
+	fd, _, e := syscall.RawSyscall(sysMemfdCreate[runtime.GOARCH], uintptr(unsafe.Pointer(&name[0])), 1, 0) // close-on-exec
+	if e != 0 {
+		return -1, e
+	}
+	// No os.File: see emptyInput.
+	data, err := json.Marshal(job)
+	for err == nil && len(data) > 0 {
+		var n int
+		n, err = syscall.Write(int(fd), data)
+		data = data[max(n, 0):]
+	}
+	if err == nil {
+		_, err = syscall.Seek(int(fd), 0, 0)
+	}
+	if err != nil {
+		syscall.Close(int(fd))
+		return -1, err
+	}
+	return int(fd), nil
 }
 
 var sysMemfdCreate = map[string]uintptr{"amd64": 319, "arm64": 279}
@@ -169,10 +199,18 @@ func commandMain() int {
 	return 127
 }
 
-// withDriver adds the GPU driver's libraries at the end, so that the image's own win. Apptainer's folder for them is
-// one of those that are hidden.
+// ncclHostMemory chooses how NCCL (2.24 and newer) shares memory between the GPUs of one machine. Its default allocates
+// it on a NUMA node, for which CUDA reads the machine's /sys; a job has none, and every program on two GPUs would end
+// with "Cuda failure 801 'operation not supported'". 0 is the way of older versions, through /dev/shm.
+const ncclHostMemory = "NCCL_CUMEM_HOST_ENABLE"
+
+// withDriver adds what the GPUs need: the driver's libraries at the end, so that the image's own win (Apptainer's
+// folder for them is one of those that are hidden), and a setting for NCCL, unless the image or the job has its own.
 func withDriver(env []string) []string {
 	const key = "LD_LIBRARY_PATH="
+	if !hasEnv(env, ncclHostMemory) {
+		env = append(env, ncclHostMemory+"=0")
+	}
 	for i, entry := range env {
 		if old, ok := strings.CutPrefix(entry, key); ok {
 			dirs := slices.DeleteFunc(strings.Split(old, ":"), func(dir string) bool { return dir == "" || dir == imageMeta+"/libs" })
@@ -486,7 +524,7 @@ func checkMounts(order guardOrder) []string {
 		return []string{err.Error()}
 	}
 	var wrong []string
-	shared := false
+	shared, models := false, false
 	for _, m := range mounts {
 		if why := m.tells(); why != "" {
 			wrong = append(wrong, why)
@@ -495,6 +533,11 @@ func checkMounts(order guardOrder) []string {
 		switch {
 		case at == sharedPath && order.Shared:
 			shared = true
+		case at == modelsPath && order.Models: // read-only, which is checked below: other projects' jobs have the same files
+			models = true
+			if !slices.Contains(options, "ro") {
+				wrong = append(wrong, at+" isn't read-only")
+			}
 		case slices.Contains(order.Devices, at):
 			continue
 		case !boxMounts.MatchString(at):
@@ -509,6 +552,9 @@ func checkMounts(order guardOrder) []string {
 		if !writable && !slices.Contains(options, "ro") && canWrite(at) {
 			wrong = append(wrong, at+" can be written")
 		}
+	}
+	if order.Models && !models {
+		wrong = append(wrong, "the folder of the models isn't there")
 	}
 	if order.Shared && !shared {
 		wrong = append(wrong, "the shared folder isn't there")
@@ -588,11 +634,20 @@ func checkNetwork(order guardOrder) []string {
 	if err != nil {
 		return []string{"the network can't be read"}
 	}
+	clustered := false
 	for _, l := range links {
+		if order.Cluster != "" && l.Name == clusterLink {
+			addrs, err := l.Addrs()
+			clustered = err == nil && len(addrs) == 1 && addrs[0].String() == fmt.Sprintf("%s/%d", order.Cluster, clusterRange.Bits())
+			continue
+		}
 		// Some kernels put links such as tunl0 in every namespace. They are down, and only root can change that.
 		if addrs, err := l.Addrs(); l.Name != "lo" && l.Name != jobLink && (err != nil || l.Flags&net.FlagUp != 0 || len(addrs) > 0) {
 			wrong = append(wrong, "the network link "+l.Name+" is visible")
 		}
+	}
+	if order.Cluster != "" && !clustered {
+		wrong = append(wrong, "the link to the other machines isn't as it was set")
 	}
 	if len(order.Listeners) == 0 {
 		wrong = append(wrong, "nothing on the machine to test the network rules with")

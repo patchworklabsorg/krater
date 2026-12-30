@@ -7,12 +7,11 @@ for the app setup this was built against.
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import Protocol
 
 from krater.slack.types import SlackUserInfo
 
 
-@runtime_checkable
 class SlackClient(Protocol):
     def create_channel(self, name: str) -> str:
         """Create a new private channel named `name` and return its id.
@@ -38,11 +37,11 @@ class SlackClient(Protocol):
         """Archive `channel_id`. Safe to call on a channel that's already archived."""
         ...
 
-    def post_message(self, channel_id: str, *, blocks: list[dict], text: str) -> str:
+    def post_message(self, channel_id: str, *, blocks: list[dict], text: str, thread_ts: str | None = None) -> str:
         """Post a message to `channel_id` and return its `ts` (used to update it later).
 
         `text` is the plain-text fallback Slack shows in notifications/unfurls; `blocks` is the actual
-        rendered content.
+        rendered content. With `thread_ts` it is a reply in the thread of that message.
 
         Sent again when the connection drops, so it can arrive twice: for a message people would miss.
         """

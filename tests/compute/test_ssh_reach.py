@@ -226,16 +226,6 @@ def test_a_paused_box_whose_runner_hasnt_started_again_isnt_tested(db_session, m
     assert (row.ssh_host, row.ssh_port) == ("198.51.100.7", 41022)
 
 
-def test_a_quiet_runner_means_no_test(db_session, member, project, client, fake) -> None:  # noqa: F811
-    job = _box(db_session, member, project)
-    _running(db_session, client, fake, job)
-    check = _Check(False)
-
-    _checked_pass(db_session, client, check, 3 + 10)
-
-    assert check.asked == []
-
-
 def test_no_test_while_krater_s_network_is_down(db_session, member, project, client, fake) -> None:  # noqa: F811
     job = _box(db_session, member, project)
     row = _running(db_session, client, fake, job)

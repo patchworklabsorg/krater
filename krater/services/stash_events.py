@@ -15,7 +15,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from krater.models import StashArchive, StashEvent, StashFollow
+from krater.models import StashArchive, StashEvent, StashFollow, StashLastArchive
 
 logger = logging.getLogger(__name__)
 
@@ -79,12 +79,13 @@ def mark(session: Session, *, now: datetime) -> None:
         known = 0
         # More than one row can have an id: two links of one project that Stash takes for the same URL.
         if event.archive_id is not None:
-            known += session.execute(
-                sa.update(StashArchive)
-                .where(StashArchive.archive_id == event.archive_id)
-                # `updated_at` stays: it orders the read-back, and this isn't a look at the archive.
-                .values(refresh_due_at=now, updated_at=StashArchive.updated_at)
-            ).rowcount
+            for table in (StashArchive, StashLastArchive):
+                known += session.execute(
+                    sa.update(table)
+                    .where(table.archive_id == event.archive_id)
+                    # `updated_at` stays: it orders the read-back, and this isn't a look at the archive.
+                    .values(refresh_due_at=now, updated_at=table.updated_at)
+                ).rowcount
         if event.follow_id is not None:
             known += session.execute(
                 sa.update(StashFollow)
@@ -103,7 +104,9 @@ def mark(session: Session, *, now: datetime) -> None:
         session.commit()
 
 
-def settle(row: StashArchive | StashFollow, due: datetime | None, *, now: datetime, read: bool) -> None:
+def settle(
+    row: StashArchive | StashLastArchive | StashFollow, due: datetime | None, *, now: datetime, read: bool
+) -> None:
     """After a read of `row`, which was due at `due`: nothing more waits when Stash answered (`read`), else try again
     after `RETRY_AFTER`. An event that came during the read has moved the time, and gets a read of its own."""
     if row.refresh_due_at == due and due is not None:

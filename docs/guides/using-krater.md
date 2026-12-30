@@ -16,7 +16,8 @@ This guide covers everything except running compute. For that, start with [Your 
 [Progress updates and top-ups](#progress-updates-and-top-ups) ·
 [Amendments](#asking-for-more-budget-amendments) · [Finishing and the gallery](#finishing-completion-and-the-gallery)
 
-**Also:** [Withdrawing](#withdrawing) · [Slack](#slack) · [Questions](#questions)
+**Also:** [Withdrawing](#withdrawing) · [Slack](#slack) · [Search and shortcuts](#search-and-shortcuts) ·
+[Questions](#questions)
 
 ## The life of a project
 
@@ -168,7 +169,8 @@ what they changed and why.
 ## Review
 
 Reviewers discuss your proposal in the project's channel. Answer their questions there: that's what the channel is
-for. Decisions are made with the buttons in Slack or on the project page.
+for. Decisions are made with the buttons in Slack or on the project page. Krater posts each one in the project's
+channel, mentioning the project's lead.
 
 - **Approved.** The project becomes **Approved**, and its budget is granted: the amount you asked for, or **less**,
   if a reviewer chose to fund a smaller first step, or now and then **more**, if the work needs it. In that case the
@@ -286,6 +288,22 @@ and the Slack channels are archived a week later.
 Reviewers also have a reviewers-only channel for each project, where they decide; nobody on your team is ever in it.
 New reviewers are invited to open project channels automatically. If you leave or are removed from a team, you're
 taken out of its channel.
+
+## Search and shortcuts
+
+When you're signed in, press **Ctrl+K** (**⌘K** on a Mac) on any page, or choose **Search** in the top bar.
+
+- **Find a project:** type at least two letters of its title. You find the projects you're on, at any status. Reviewers
+  also find other teams' projects once they've been submitted, and admins find all of them. It shows the five newest that
+  match.
+- **Go to a page:** type part of its name, such as `pricing`, `ssh` or `help`.
+- **Switch between light and dark**, or **sign out**.
+
+Move with the arrow keys and open with **Enter** (**Ctrl+Enter** or **⌘Enter** for a new tab). **Esc** closes it. Before
+you type, it lists what you opened from it lately; that list stays in your browser and goes when you sign out.
+
+It can also show results from other Patchwork apps, which open in a new tab. If one of them doesn't answer, or you aren't
+signed in there, it says so, and the other results still work.
 
 ## Questions
 

@@ -27,10 +27,28 @@ Outside Compose, run it yourself with `uv run python -m krater.storage.ensure_bu
 | `KRATER_S3_MODE` | `fake` (default; in-memory, no network) or `live`. Like `KRATER_PRICING_MODE`, the app refuses to start with `fake` when `KRATER_ENV=production`. |
 | `KRATER_S3_ENDPOINT_URL` | The **internal** endpoint Krater's own process uses for server-side calls (`head`, `delete`): `http://storage:8333` inside Docker Compose, `http://localhost:8333` running the portal directly against `docker compose up storage`. |
 | `KRATER_S3_PUBLIC_ENDPOINT_URL` | The endpoint a **browser** can reach, embedded in every presigned URL handed to it (direct uploads, thumbnails). In dev this is the same host as above (`http://localhost:8333`, since the browser and the portal are both on your machine); in a real deployment it has to be whatever public hostname/port the `storage` container is actually exposed on -- these two vars are *not* interchangeable, and a presigned URL built from the wrong one embeds a host the browser can't reach (see `krater/storage/live.py`'s docstring). |
-| `KRATER_COMPUTE_IMAGE_S3_*` | A bucket, or a whole S3 service, for the images jobs run from. Unset: the compute bucket. See [images.md](../compute/images.md#room-for-images). |
+| `KRATER_COMPUTE_S3_BUCKET` | The bucket for jobs' files. Default `krater-compute`. |
+| `KRATER_COMPUTE_S3_ENDPOINT_URL`, `_PUBLIC_ENDPOINT_URL`, `_REGION`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_CAPACITY_GB` | An S3 service of its own for that bucket, such as Cloudflare R2. Someone else makes the bucket and its CORS rules: `ensure_bucket` only tries that it takes a file. Job images don't go along. |
+| `KRATER_COMPUTE_S3_MOVE`, `_OLD_BUCKET` | Only while the files move there ([r2.md](r2.md)). |
+| `KRATER_COMPUTE_IMAGE_S3_*` | A bucket on the storage above, or a whole S3 service, for the images jobs run from. Unset: the compute bucket. See [images.md](../compute/images.md#room-for-images). |
 | `KRATER_S3_BUCKET` | Default `krater-screenshots`. |
 | `KRATER_S3_REGION` | Default `us-east-1` -- SeaweedFS doesn't care, but SigV4 needs some value. |
 | `KRATER_S3_ACCESS_KEY_ID` / `KRATER_S3_SECRET_ACCESS_KEY` | Match whatever `storage`'s generated identity file was given. |
+
+## Watching that it takes writes
+
+The worker's `storage_write_check` writes a 74-byte object, `write-check`, to each bucket every five minutes and
+deletes it. Three failures, each within 15 minutes of the one before, open an admin alert (what to do:
+[compute-runbook.md](../guides/compute-runbook.md#kraters-storage-doesnt-take-writes)). It exists because stored bytes
+don't show that SeaweedFS is out of volumes: each bucket gets volumes of its own out of one limit (`-volume.max`).
+Krater can't read the volumes themselves: SeaweedFS tells them on its master's port, and Krater has the address and
+login of the S3 port only.
+
+The first check of a bucket makes SeaweedFS give it volumes, seven at once if it has them (4.47). So a small volume limit
+needs room for every bucket that Krater is set up with, also one that nothing uses yet.
+
+Leave SeaweedFS's `-filer.saveToFilerLimit` at 0, its default. Above that, small objects go into the filer and not
+into a volume, and the check would pass on a full store.
 
 ## CORS: verified, not assumed
 
@@ -65,7 +83,8 @@ what this app relies on).
 A team that may upload a SIF ([sif-uploads.md](../compute/sif-uploads.md)) sends its parts from the browser straight to
 the store for job images. If that is a bucket on the main storage, the rule above covers it. If it is a service of its
 own (`KRATER_COMPUTE_IMAGE_S3_ENDPOINT_URL`), `krater.storage.ensure_bucket` sets a narrower rule on its bucket at each
-deploy, but only while `KRATER_COMPUTE_IMAGE_SCANS` is on (`upload_cors_rules`). It replaces the bucket's earlier rules:
+deploy, but only while `KRATER_COMPUTE_IMAGE_SCANS` or `KRATER_COMPUTE_SIF_UPLOADS_UNSCANNED` is on
+(`upload_cors_rules`). It replaces the bucket's earlier rules:
 
 | Rule | Value |
 | --- | --- |
@@ -74,7 +93,7 @@ deploy, but only while `KRATER_COMPUTE_IMAGE_SCANS` is on (`upload_cors_rules`).
 | Request headers | All |
 | Header that the page may read | `ETag` |
 
-With scans on, the portal's `Content-Security-Policy` also names the origin of
+With either on, the portal's `Content-Security-Policy` also names the origin of
 `KRATER_COMPUTE_IMAGE_S3_PUBLIC_ENDPOINT_URL` in `connect-src`.
 
 **The proxy in front of the store that holds the images** must let this through:
@@ -134,4 +153,12 @@ skips cleanly without a `weed` binary configured:
 ```bash
 export STORAGE_LIVE_WEED_BIN=/path/to/weed   # a SeaweedFS binary (e.g. from https://github.com/seaweedfs/seaweedfs/releases)
 uv run pytest -m live tests/live/test_storage_live.py
+```
+
+`tests/storage/` moves the compute files between two services in memory ([r2.md](r2.md)). Its `real` variants do the same
+between two running S3 servers. Never use servers with files that matter:
+
+```bash
+export STORAGE_LIVE_ENDPOINTS=http://127.0.0.1:18333,http://127.0.0.1:18334   # both with the login of .env.example
+uv run pytest -m "live or not live" tests/storage tests/live/test_storage_live.py
 ```

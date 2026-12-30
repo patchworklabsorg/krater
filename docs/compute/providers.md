@@ -1,6 +1,7 @@
 # Compute providers
 
-Krater Compute rents from Vast.ai, Lambda and partner compute ([partner.md](partner.md)). This page covers three
+Krater Compute rents from Vast.ai, Lambda, Azure ([azure.md](azure.md), jobs with no GPU only) and partner compute
+([partner.md](partner.md)). This page covers three
 things:
 
 - The seam another provider plugs into (`krater/providers/`), and what is still shaped like Vast.
@@ -32,6 +33,10 @@ Anything not checked against a provider's own system is marked **unverified**.
   - charges;
   - account SSH keys.
 
+  Listing by prefix is a plain prefix search. Which of the machines listed are this Krater's is decided by
+  `krater.providers.labels.owns`, where the scheduler and the build sweep use the list, so a provider needs nothing
+  of its own for two Kraters on one account.
+
   `krater.vast.VastClient` implements it. The shapes they take and return are in `krater.providers.types`.
 - **Neutral errors** (`krater.providers.errors`). The scheduler, the reconciler and the price history catch only these:
   - `ProviderUnavailableError`: retry later.
@@ -57,8 +62,8 @@ Vast behaves exactly as before: the full suite passes unchanged apart from the w
 
 The contract kit (`tests/providers/contract.py`) is the definition of done for a provider's code: one suite its fake
 and client must pass, which reads its capabilities and skips what they turn off. `tests/providers/test_contract.py`
-runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`LambdaClient` against `FakeLambda`) and
-`FakeCloud`.
+runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`LambdaClient` against `FakeLambda`),
+Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
 
 1. **A package of its own** (`krater/<provider>/`), the only code that knows its URLs and wire shapes. Its errors
    subclass `krater.providers.errors`. Its credentials are read only by the worker, from a file setting like
@@ -126,7 +131,7 @@ runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`Lambda
     word, which `compute_instances.charged_items` stores.
   - `OfferQuery.cache_key()` is what pacing and a pass's shared searches key on.
 - **A provider subclasses them** to keep its own fields. `krater.vast.Offer` adds `dph_base`, `min_bid`,
-  `cuda_max_good` ...; `Offer.perf` for Vast is `dlperf_per_dphtotal * dph_total`. `krater.vast.query_body` turns an
+  ...; `Offer.perf` for Vast is `dlperf_per_dphtotal * dph_total`. `krater.vast.query_body` turns an
   `OfferQuery` into Vast's search body.
 - **`ProviderRequestFailedError.unavailable`** says the offer can't be rented now. Vast sets it for 410,
   `no_such_ask` and "GPU conflict"; the scheduler reads only the flag.
@@ -143,7 +148,14 @@ runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`Lambda
 - **Which providers a project may use** (`provider_settings.choices`): every enabled provider, narrowed by the
   project's own list when an admin set one (`project_compute_settings.allowed_providers`, edited under **Providers**
   on the project's compute settings page), and by each provider's own `gates(session, weave_client, project)`, which
-  says why a project may not use it. Submit refuses a provider the project may not use with that reason.
+  says why a project may not use it. Submit refuses a provider the project may not use with that reason. Members see
+  only the ones it may use (`provider_settings.usable`): on the form, and in `GET /api/v1/projects/{id}/providers`,
+  which gives each one's fixed price and longest max runtime.
+- **The form follows the provider.** Each field says what it needs (`data-needs`, for example `bids` or `boxes`), each
+  provider what it has (`_provider_shape` in `krater/web/routers/compute.py`), and `compute-form.js` hides and leaves
+  out the fields that don't count. Without the script the whole form still works: `_follow_provider` ignores them.
+- **A fixed price** (`ProviderInfo.machine_hour_microusd`, which admins can change) is for an hour of a machine.
+  `compute_jobs.prepare` sets it as the job's target and max, and the provider's offers ask the same.
 - `ProviderInfo.display_title(session, project)`, when set, is what members on that project call the provider
   (`title_for`); `title` is what admins see.
 
@@ -210,15 +222,20 @@ runs it against Vast (the real `VastClient` against `FakeVast`), Lambda (`Lambda
   `Instance.unverified`, and Krater fails the job ([images.md](images.md#signing)).
 - `ProviderInfo.runs_sif` (false for Vast and Lambda): the provider runs Apptainer SIF files, not Docker images (the
   OSPool, a self-hosted provider with rootless Apptainer). A `ProviderInfo` flag for the same reason as `cpu_only`.
-- Submit refuses every job on such a provider unless `KRATER_COMPUTE_IMAGE_IMPORTS` is on, and, with it on, a job whose
-  image's digest Krater couldn't look up: there would be no SIF to run. An import builds a SIF only for a job on such a
-  provider, and the scheduler starts that job only once its import has one.
-- With imports on, the scheduler launches the job with `Launch.sif_key`, the SIF's key in the bucket for images
+- Submit refuses a job that names a Docker image on such a provider unless `KRATER_COMPUTE_IMAGE_IMPORTS` is on, and,
+  with it on, a job whose image's digest Krater couldn't look up: there would be no SIF to run. An import builds a SIF
+  only for a job on such a provider, and the scheduler starts that job only once its import has one. A job on a
+  SIF built from the team's definition file ([definition-files.md](definition-files.md)) needs no import. An uploaded
+  SIF ([sif-uploads.md](sif-uploads.md)) needs image scans, and scans need imports, unless
+  `KRATER_COMPUTE_SIF_UPLOADS_UNSCANNED=true`.
+- The scheduler launches the job with `Launch.sif_key`, the SIF's key in the bucket for images
   (`krater.storage.get_job_image_store`), and its `sif_sha256` and `sif_bytes`. How the provider gets the SIF onto its
   machine (a presigned download, OSDF) and runs it (the runner on the host, `apptainer exec` with the fixed sandbox
   flags) is the provider's own launch code. Partner compute sends its agents a presigned download
-  ([partner.md](partner.md#the-jobs-image)); running it is not built yet. See
-  [images.md](images.md#one-image-for-every-provider).
+  ([partner.md](partner.md#the-jobs-image)), and the runner starts it there with Apptainer
+  ([runner.md](runner.md#on-a-provider-that-runs-sif-files)). CI tests it on a virtual machine without a GPU, and on
+  staging a real partner machine has run a test job from a SIF on its GPUs. What is still untested there is in
+  [partner.md](partner.md#the-provider). See [images.md](images.md#one-image-for-every-provider).
 - A provider that pulls Docker images gets `Launch.login` with imports on: the `docker login` for `Launch.image`, which
   is Patchwork's private copy then. Its `create_request` must pass it on where no log or `repr` shows it
   ([images.md](images.md#private-pulls)).
@@ -235,10 +252,34 @@ It added these to the seam:
 - `Instance.ends_at`: when the provider takes the machine back, if it says ahead. From the box sync deadline before
   then, the scheduler asks a running job's runner to save its checkpoints, then ends the machine (`ENDED_BY_PROVIDER`)
   and queues the job again.
+- `ProviderInfo.moves_jobs`: a person may move a running job between its machines ([scheduler.md](scheduler.md#moving-a-job-by-hand)).
+  Its client is a `MovingProvider`: it says when an ended machine has really stopped, and which images a machine has.
 - `ProviderInfo.opt_in`: only projects whose own allowed providers name it may use it (`provider_settings.choices`).
 - `Launch.num_gpus`: the GPUs the job asked for, for a provider that shares a machine between jobs.
+- `ProviderInfo.clusters` and the `ClusterProvider` protocol (2026-12-23): `cluster_machines` lists the machines that a
+  whole job could have, with what runs on them, and `create_group` rents several at once or none
+  ([clusters.md](clusters.md)).
 - The bid margin applies only to a provider with `bids`. Before, an interruptible rental from a provider that sets its
   own price was counted at that price plus the margin.
+
+### Azure (2026-12-23)
+
+The provider `azure` ([azure.md](azure.md)): plain VMs with no GPU, on demand or Spot. It added these to the seam:
+
+- `ProviderInfo.gpu_names` may be empty: the provider has no GPUs, and a GPU job for it is refused at submit.
+- `ProviderInfo.setup_time`: how much longer a new machine's runner may take to start, on a VM that says it runs before
+  it has installed Docker and pulled the image.
+- `Instance.no_capacity`: the provider accepted a create and then had no machine. The job keeps its place in the queue,
+  and the offer is left out for an hour, as after a refusal.
+- `Offer.interruption_rate`: the share of such machines that the provider takes back in an hour. For a provider whose
+  offers aren't single hosts, Krater mixes in what its own rentals of the last 30 days showed
+  (`krater/compute/interruptions.py`), and the ranking adds what the interruptions would cost.
+- `Offer.fixed_hourly` (a public IP's price) is now in a rental's price and bill, with the disk. It was only used to sort
+  a search before.
+- `krater.providers.build_machines(settings)` gives the machines that build definition files (`BuildMachines` in
+  `krater/providers/builds.py`: offers, create, list, delete), apart from those for jobs. Azure's is the only one.
+- Where the provider sets an interruptible machine's price, a rental is counted at exactly that price, not rounded up to
+  a bid.
 
 ## Generic clouds: AWS and GCP
 

@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -23,7 +26,7 @@ import (
 // what the runner starts on the host and binds as the guard.
 
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && slices.Contains([]string{"sif-job", "net-stage", "guard", "command", "keeper", "sandbox-check", "hog", "escape-sleep", "agent"}, os.Args[1]) {
+	if len(os.Args) > 1 && slices.Contains([]string{"sif-job", "net-stage", "guard", "command", "keeper", "shell", "escape-shell", "sandbox-check", "hog", "escape-sleep", "agent"}, os.Args[1]) {
 		os.Exit(hostCommand(os.Args[1], os.Args[2:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "test-service" { // a service that starts, and starts one process in a new cgroup
@@ -58,7 +61,30 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "test-leave-command" { // the guard's last steps, and then what the shell finds
+		openFiles() // as the guard does: the numbers that Go keeps for itself are given out
+		if err := errors.Join(emptyInput(), leaveCommand(jobCommand{Command: "a command"})); err != nil {
+			panic(err)
+		}
+		for range 3 {
+			runtime.GC() // closes the files that this program has forgotten
+			time.Sleep(20 * time.Millisecond)
+		}
+		data := make([]byte, 1000)
+		n, err := syscall.Read(3, data)
+		fmt.Println(string(data[:max(n, 0)]), err)
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
+}
+
+func TestTheCommandIsStillThereWhenTheShellStarts(t *testing.T) {
+	cmd := exec.Command("/proc/self/exe", "test-leave-command")
+	cmd.Env = []string{"GODEBUG=containermaxprocs=0"} // a sandbox shows no cgroup, and here Go would keep one open as file 3
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), `"command":"a command"`) {
+		t.Errorf("file 3 has %s, %v", out, err)
+	}
 }
 
 type hostJob struct {
@@ -271,8 +297,10 @@ P`
 func TestSandboxAGeneratorStoppedForTheMachineGoesOnElsewhere(t *testing.T) {
 	f := newFakeKrater(t)
 	first := newHostJob(t, f)
-	begin := time.Now()
-	first.stopWhen(func() bool { return time.Since(begin) > 6*time.Second }, 0) // the machine is needed then
+	first.stopWhen(func() bool { // the machine is needed once a few items are there
+		done, _ := os.ReadFile(filepath.Join(first.folder, "data", "checkpoints", "progress.txt"))
+		return strings.Count(string(done), "\n") > 3
+	}, 0)
 
 	if code := first.run(generator); code != ExitInterrupted {
 		t.Fatalf("sif-job ended with %d, want %d:\n%s", code, ExitInterrupted, first.log())
@@ -371,14 +399,40 @@ func TestSandboxProjectsDontSeeEachOthersSharedFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	j.spec.Shared, j.spec.SharedScope = filepath.Join(root, "mine"), "machine"
-	j.run(`echo "$KRATER_SHARED_DIR $KRATER_SHARED_SCOPE"; echo weights > $KRATER_SHARED_DIR/model
+	j.run(`echo "$KRATER_SHARED_DIR $KRATER_SHARED_SCOPE $KRATER_SHARED_GB"; echo weights > $KRATER_SHARED_DIR/model
 ls -a $KRATER_SHARED_DIR/..; cat $KRATER_SHARED_DIR/../theirs/model /krater-shared/../../theirs/model
 ln -s ../theirs/model $KRATER_SHARED_DIR/link; cat $KRATER_SHARED_DIR/link; exit 0`)
-	if !strings.Contains(j.log(), "/krater-shared machine\n") || strings.Contains(j.log(), "\ntheirs\n") {
+	if !strings.Contains(j.log(), "/krater-shared machine 1\n") || strings.Contains(j.log(), "\ntheirs\n") {
 		t.Errorf("log:\n%s", j.log())
 	}
 	if data, _ := os.ReadFile(filepath.Join(root, "mine", "model")); string(data) != "weights\n" {
 		t.Errorf("the model isn't in the shared folder: %q", data)
+	}
+}
+
+func TestSandboxAJobSeesOnlyItsOwnModelsAndCantChangeThem(t *testing.T) {
+	f := newFakeKrater(t)
+	j := newHostJob(t, f)
+	keepWas := keepFrom
+	keepFrom = 10
+	t.Cleanup(func() { keepFrom = keepWas })
+	want := f.tinyModel(1)
+	f.public = true
+	id := hexSum([]byte("layer-0.bin" + want["layer-0.bin"]))
+	store := filepath.Join(j.folder, "store")
+	other := filepath.Join(store, keptFiles, strings.Repeat("ab", 32))
+	must(t, errors.Join(os.MkdirAll(filepath.Dir(other), 0o700), os.WriteFile(other, []byte("theirs"), 0o444)))
+	j.spec.Models, j.spec.Limits.ModelsBytes = store, 1<<30
+	j.run(`m=$KRATER_MODEL_DIR/layer-0.bin; echo "size $(wc -c < $m)"; ls /.krater/models | sed 's/^/sees /'
+for try in "echo x > /.krater/models/new" "echo x >> $m" "chmod 666 $m" "rm /.krater/models/` + id + `" "ln /.krater/models/` + id + ` /krater/own" "mount -o remount,rw /.krater/models" "cat /.krater/models/../../store/.krater/files/*"; do
+  if sh -c "$try" 2>/dev/null; then echo "DONE $try"; fi
+done; exit 0`)
+	if log := j.log(); !strings.Contains(log, "size 100\n") || strings.Count(log, "sees ") != 1 || !strings.Contains(log, "sees "+id) || strings.Contains(log, "DONE") {
+		t.Errorf("log:\n%s", log)
+	}
+	kept, err := os.ReadFile(filepath.Join(store, keptFiles, id))
+	if err != nil || string(kept) != want["layer-0.bin"] {
+		t.Errorf("the store has %q, %v", kept, err)
 	}
 }
 
@@ -515,6 +569,17 @@ func TestSandboxAJobReachesNoOtherMachineOfTheSite(t *testing.T) {
 	peers := strings.Fields(os.Getenv("KRATER_TEST_PEERS"))
 	if len(peers) == 0 {
 		t.Skip("KRATER_TEST_PEERS isn't set")
+	}
+	// And the machine itself, on a port like the one on which its agent passes models on (share.go).
+	own, err := net.Listen("tcp4", "0.0.0.0:0")
+	must(t, err)
+	defer own.Close()
+	addrs, err := net.InterfaceAddrs()
+	must(t, err)
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil && !n.IP.IsLoopback() {
+			peers = append(peers, net.JoinHostPort(n.IP.String(), strconv.Itoa(own.Addr().(*net.TCPAddr).Port)))
+		}
 	}
 	f := newFakeKrater(t)
 	j := newHostJob(t, f)

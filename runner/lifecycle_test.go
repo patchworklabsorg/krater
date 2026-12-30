@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"io/fs"
 	"net/http"
 	"os"
@@ -73,19 +72,6 @@ func TestOnExitExitTurnsTheSelfStopSwitchOff(t *testing.T) {
 
 	if s.Fired() || len(vast.calls()) != 0 {
 		t.Errorf("fired=%v, Vast got %v", s.Fired(), vast.calls())
-	}
-}
-
-func TestAnOldRunnerIgnoresTheNewStartFields(t *testing.T) {
-	// What a runner from before this release decodes: unknown fields are dropped, and the rest reads as before.
-	var old struct {
-		JobID          string `json:"job_id"`
-		VastInstanceID int64  `json:"vast_instance_id"`
-	}
-	body := `{"job_id": "j1", "lifecycle": {"on_exit": "exit"},
-		"self_stop": {"method": "flag_file", "path": "/krater/selfstop/stop"}}`
-	if err := json.Unmarshal([]byte(body), &old); err != nil || old.JobID != "j1" || old.VastInstanceID != 0 {
-		t.Errorf("decoded %+v, %v", old, err)
 	}
 }
 
@@ -181,22 +167,6 @@ func TestTheJobsDirectoriesFallBackToTheScratchDir(t *testing.T) {
 	}
 }
 
-func TestAFreshSlotWithNoStateRestoresFromStorage(t *testing.T) {
-	// An HTCondor job evicted and run again lands on a new slot: an empty state dir, nothing on disk from the last run.
-	f := newFakeKrater(t)
-	f.resumed = true
-	f.objects["checkpoints/step-9.pt"] = []byte("weights")
-	f.command = `test "$(cat "$KRATER_CHECKPOINT_DIR/step-9.pt")" = weights`
-	cfg := f.cfg(t)
-	cfg.StateDir = t.TempDir()
-
-	code, err := Run(context.Background(), cfg, http.DefaultClient, http.DefaultClient, noGPU)
-
-	if err != nil || code != 0 {
-		t.Fatalf("Run = %d, %v; want the checkpoint restored", code, err)
-	}
-}
-
 func TestFlagFileWritesTheFileOnceAndTheBoxKeepsHeartbeating(t *testing.T) {
 	f := newFakeKrater(t)
 	f.kind = "box"
@@ -211,6 +181,9 @@ func TestFlagFileWritesTheFileOnceAndTheBoxKeepsHeartbeating(t *testing.T) {
 	// The heartbeats touch the switch's contact with the real clock: fire well after it.
 	*later = time.Now().Add(10 * time.Hour)
 	beatsAtFire := make(chan int, 1)
+	// A box runs until stopped. The timeout only guards against a heartbeat that never comes.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	go func() {
 		for f.beatCount() < 2 {
 			time.Sleep(10 * time.Millisecond)
@@ -222,11 +195,14 @@ func TestFlagFileWritesTheFileOnceAndTheBoxKeepsHeartbeating(t *testing.T) {
 		if first == nil || second == nil || !first.ModTime().Equal(second.ModTime()) {
 			t.Errorf("flag %v then %v", first, second)
 		}
-		beatsAtFire <- f.beatCount()
+		fired := f.beatCount()
+		beatsAtFire <- fired
+		for f.beatCount() <= fired && ctx.Err() == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond) // a box runs until stopped
-	defer cancel()
 	Run(ctx, cfg, http.DefaultClient, http.DefaultClient, noGPU)
 
 	fired := <-beatsAtFire

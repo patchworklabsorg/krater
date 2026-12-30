@@ -9,18 +9,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column
 
 from krater.db import Base
 from krater.models.mixins import CreatedAtMixin, UUIDPrimaryKeyMixin
-
-if TYPE_CHECKING:
-    from krater.models.compute_job import ComputeJob
-    from krater.models.user import User
 
 
 class AdminBoxAccess(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
@@ -36,12 +31,6 @@ class AdminBoxAccess(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     revoked_by_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), sa.ForeignKey("users.id"), nullable=True
     )
-
-    job: Mapped[ComputeJob] = relationship()
-    admin: Mapped[User] = relationship(foreign_keys=[admin_id])
-
-    def is_active(self, now: datetime) -> bool:
-        return self.revoked_at is None and now < self.expires_at
 
     def __repr__(self) -> str:
         return f"<AdminBoxAccess job={self.job_id} admin={self.admin_id} until={self.expires_at}>"

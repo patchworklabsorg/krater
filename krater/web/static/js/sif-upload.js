@@ -82,6 +82,7 @@
     var select = document.getElementById(widget.getAttribute("data-select") || "");
     var input = widget.querySelector("[data-role=file]");
     var status = widget.querySelector("[data-role=status]");
+    var as = widget.querySelector("[data-role=as]");
     var sending = false;
 
     function say(message, isError) {
@@ -200,8 +201,9 @@
       sending = true;
       say("Starting…");
       var id = null;
-      post("", { name: file.name, size: file.size })
+      post("", { name: (as && as.value.trim()) || file.name, size: file.size })
         .then(function (begun) {
+          if (as) as.value = "";
           id = option.value = begun.id;
           option.textContent = begun.name + ", not checked yet";
           return sendParts(begun, file);

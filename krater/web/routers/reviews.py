@@ -37,7 +37,9 @@ def review_queue(
         # kept only when the whole team is verified US residents. The lookups run only with the filter on.
         approved = list(
             db_session.scalars(
-                sa.select(Project).where(Project.status == ProjectStatus.APPROVED).order_by(Project.created_at.desc())
+                sa.select(Project)
+                .where(Project.status == ProjectStatus.APPROVED, Project.admin_test.is_(False))
+                .order_by(Project.created_at.desc())
             )
         )
         by_id = {revision.project_id: revision for revision in queue}

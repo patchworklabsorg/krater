@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -63,6 +64,16 @@ always use nv = no
 always use rocm = no
 `
 
+// conf is apptainerConf, and for a job with a shell also a terminal of the sandbox's own (devpts).
+func (b *apptainerBox) conf() []byte {
+	if b.hasTerminals() {
+		return []byte(strings.Replace(apptainerConf, "mount devpts = no\n", "mount devpts = yes\n", 1))
+	}
+	return []byte(apptainerConf)
+}
+
+func (b *apptainerBox) hasTerminals() bool { return b.Shell != nil || b.testShell }
+
 // apptainerBox starts a job's command with Apptainer, from a SIF file, as a normal user (docs/compute/runner.md "The
 // sandbox").
 type apptainerBox struct {
@@ -72,7 +83,9 @@ type apptainerBox struct {
 	Work      string // its /tmp and /var/tmp
 	Run       string // files of the runner's for one start; the job never sees this folder
 	Shared    string // the project's shared folder, or blank
+	Models    string // the job's links to files of public models, which it sees at modelsPath and can't write; or blank
 	SharedEnv []string
+	Shell     *shellHost // of a job that may have a shell (shell.go); nil: no terminals, and nothing comes in
 	GPUs      []GPUDevice
 	Cgroup    cgroup
 	Limits    Limits
@@ -86,14 +99,21 @@ type apptainerBox struct {
 	alter      func(args []string) []string
 	alterOrder func(*guardOrder)
 	// Set by sandbox-check: the guard tries to get out, and no command runs.
-	escape *escapeTargets
-	nonce  string // of the last start
+	escape        *escapeTargets
+	manyTerminals bool   // leaves out the limit on them
+	testShell     bool   // also with the shell on
+	nonce         string // of the last start
 
 	mu       sync.Mutex
 	starting bool
 	aborted  bool
-	link     *tunnel
-	copied   <-chan struct{} // closed when all output has been passed on
+	links    *jobLinks
+	peers    peerLinks  // of links, while the command runs
+	traffic  jobTraffic // over all the links that the job had
+	linked   func(context.Context, peerNetwork) error
+	cancel   context.CancelFunc // of what `linked` does now
+	team     *clusterPlan       // the other machines of a cluster job; nil: none
+	copied   <-chan struct{}    // closed when all output has been passed on
 	keeper   *keeper
 }
 
@@ -152,7 +172,7 @@ func (b *apptainerBox) buildProbe() (string, error) {
 	if err := os.MkdirAll(empty, 0o700); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(b.Run, "apptainer.conf"), []byte(apptainerConf), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(b.Run, "apptainer.conf"), b.conf(), 0o600); err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -177,6 +197,9 @@ func (b *apptainerBox) Abort() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.aborted = true
+	if b.cancel != nil {
+		b.cancel()
+	}
 	if b.starting {
 		_ = b.Cgroup.child("box").write("cgroup.kill", "1")
 	}
@@ -196,7 +219,11 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 		return nil, false, errAborted
 	}
 	b.starting = true
+	team := b.team
 	b.mu.Unlock()
+	if command == "" {
+		team = nil // only the sandbox itself is tried
+	}
 	defer func() {
 		b.mu.Lock()
 		b.starting = false
@@ -207,7 +234,7 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	}()
 
 	names := privateNames()
-	for _, path := range []string{b.Exe, sif, b.Data, b.Work, b.Run, b.Shared} {
+	for _, path := range []string{b.Exe, sif, b.Data, b.Work, b.Run, b.Shared, b.Models} {
 		if path != "" {
 			if err := checkPath(path, names); err != nil {
 				return nil, false, err
@@ -234,11 +261,12 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	if err != nil {
 		return nil, false, err
 	}
+	plan.Cluster = team != nil
 	root, err := sifRoot(sif)
 	if err != nil {
 		return nil, true, err // Start looks if it is the right file
 	}
-	devices, argv, err := b.prepare(sif, root, command != "", plan)
+	devices, argv, err := b.prepare(sif, root, command != "", plan, team)
 	if err != nil {
 		return nil, false, err
 	}
@@ -254,7 +282,11 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	}
 	order := guardOrder{Nonce: hex.EncodeToString(nonce), Command: command, Env: slices.Concat(env, b.SharedEnv),
 		HostNamespaces: namespaces("self"), Listeners: listeners.Addresses, Devices: devices, Shared: b.Shared != "",
-		Escape: b.escape}
+		Models: b.Models != "",
+		Escape: b.escape, Shell: b.hasTerminals()}
+	if team != nil {
+		order.Cluster = clusterAddress(team.Number).String()
+	}
 	if b.alterOrder != nil {
 		b.alterOrder(&order)
 	}
@@ -263,11 +295,18 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	if err != nil {
 		return nil, false, err
 	}
-	stdinR, stdinW, err := os.Pipe()
+	// Of a job with a shell it is a socket pair, which the guard leaves to the helper (shell_linux.go).
+	withShell := b.Shell != nil && command != ""
+	stdinR, stdinW, err := inputFor(withShell)
 	if err != nil {
 		return nil, false, err
 	}
-	defer stdinW.Close()
+	kept := false
+	defer func() {
+		if !kept {
+			stdinW.Close()
+		}
+	}()
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		stdinR.Close()
@@ -280,7 +319,7 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 		_, _ = io.Copy(verdict, outR)
 		outR.Close()
 	}()
-	cmd, link, err := b.startNetStage(plan, argv, b.hostEnv(), stdinR, outW)
+	cmd, links, err := b.startNetStage(plan, team, argv, b.hostEnv(), stdinR, outW)
 	stdinR.Close()
 	outW.Close()
 	if err != nil {
@@ -291,7 +330,7 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 		return nil, false, fmt.Errorf("%w%s", err, after(verdict.soFar()))
 	}
 	b.mu.Lock()
-	b.copied, b.link = copied, link
+	b.copied, b.links = copied, links
 	b.mu.Unlock()
 	refuse := func(err error) (*exec.Cmd, bool, error) {
 		if errors.Is(err, errEnded) {
@@ -302,6 +341,12 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 		}
 		_ = cmd.Wait()
 		return nil, true, err
+	}
+	if team != nil {
+		if err := b.meet(links); err != nil {
+			cmd, _, err := refuse(err)
+			return cmd, false, err // the image has nothing to do with it
+		}
 	}
 	// Nothing in the sandbox is believed before the host itself has seen that the runner's own program is what waits
 	// there, with every protection on and no program of the image's beside it. Only then it gets the order, with the
@@ -316,7 +361,9 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	if _, err := stdinW.Write(data); err != nil {
 		return refuse(fmt.Errorf("the guard took no order: %w", err))
 	}
-	stdinW.Close()
+	if !withShell {
+		stdinW.Close()
+	}
 	select {
 	case err = <-verdict.verdict:
 	case <-copied: // the output ended: a verdict in it is there by now
@@ -331,8 +378,44 @@ func (b *apptainerBox) start(sif, command string, env []string, out io.Writer) (
 	if err != nil {
 		return refuse(err)
 	}
+	b.mu.Lock()
+	b.peers = links.peers
+	b.mu.Unlock()
+	if withShell {
+		kept = true
+		b.Shell.attach(stdinW, order.command())
+	}
 	return cmd, false, nil
 }
+
+// inputFor makes the guard's standard input, and the runner's end of it.
+func inputFor(shell bool) (*os.File, net.Conn, error) {
+	if !shell {
+		r, w, err := os.Pipe()
+		if err != nil {
+			return nil, nil, err
+		}
+		return r, pipeEnd{w}, nil
+	}
+	pair, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	theirs, ours := os.NewFile(uintptr(pair[0]), "guard"), os.NewFile(uintptr(pair[1]), "runner")
+	defer ours.Close()
+	conn, err := net.FileConn(ours) // a copy
+	if err != nil {
+		theirs.Close()
+		return nil, nil, err
+	}
+	return theirs, conn, nil
+}
+
+// pipeEnd is a pipe where a connection is asked for: only what start uses.
+type pipeEnd struct{ *os.File }
+
+func (pipeEnd) LocalAddr() net.Addr  { return nil }
+func (pipeEnd) RemoteAddr() net.Addr { return nil }
 
 var errEnded = errors.New("the sandbox ended before it was checked")
 
@@ -379,7 +462,16 @@ func (b *apptainerBox) waitForGuard(ended <-chan struct{}, names []string) error
 					wrong = append(wrong, "a program runs beside the guard before the sandbox is checked")
 				}
 			}
+			if b.hasTerminals() && len(wrong) == 0 && !b.manyTerminals {
+				if err := limitTerminals(pid); err != nil {
+					return err
+				}
+			}
 			wrong = append(wrong, checkFromHost(pid, b.mountedFrom(), names)...)
+			if b.hasTerminals() || b.escape != nil {
+				mounts, _ := os.ReadFile(fmt.Sprintf("/proc/%d/mountinfo", pid))
+				wrong = append(wrong, hostTerminals(string(mounts), b.hasTerminals())...)
+			}
 			if len(wrong) > 0 {
 				return errors.New(strings.Join(wrong, "; "))
 			}
@@ -391,7 +483,7 @@ func (b *apptainerBox) waitForGuard(ended <-chan struct{}, names []string) error
 
 // mountedFrom is where on the host the runner's own mounts are from.
 func (b *apptainerBox) mountedFrom() map[string]string {
-	return map[string]string{jobFolder: b.Data, sharedPath: b.Shared, guardPath: b.Exe, "/tmp": filepath.Join(b.Work, "tmp"),
+	return map[string]string{jobFolder: b.Data, sharedPath: b.Shared, modelsPath: b.Models, guardPath: b.Exe, "/tmp": filepath.Join(b.Work, "tmp"),
 		"/var/tmp": filepath.Join(b.Work, "var_tmp"), "/etc/hosts": filepath.Join(b.Run, "hosts"),
 		"/etc/resolv.conf": filepath.Join(b.Run, "resolv.conf"), imageMeta: filepath.Join(b.Run, "nothing")}
 }
@@ -404,7 +496,7 @@ func isGuard(pid int) bool {
 }
 
 // prepare writes the files for one start and returns the GPU device files and Apptainer's command line.
-func (b *apptainerBox) prepare(sif string, root int, withEnv bool, plan netPlan) ([]string, []string, error) {
+func (b *apptainerBox) prepare(sif string, root int, withEnv bool, plan netPlan, team *clusterPlan) ([]string, []string, error) {
 	profile, err := seccompProfile(runtime.GOARCH)
 	if err != nil {
 		return nil, nil, err
@@ -414,8 +506,11 @@ func (b *apptainerBox) prepare(sif string, root int, withEnv bool, plan netPlan)
 		fmt.Fprintf(&resolv, "nameserver %s\n", r)
 	}
 	files := map[string][]byte{
-		"apptainer.conf": []byte(apptainerConf), "seccomp.json": profile, "resolv.conf": []byte(resolv.String()),
+		"apptainer.conf": b.conf(), "seccomp.json": profile, "resolv.conf": []byte(resolv.String()),
 		"hosts": []byte("127.0.0.1 localhost " + boxHostname + "\n"),
+	}
+	if team != nil {
+		files["hosts"] = []byte(team.hosts())
 	}
 	args := []string{apptainerPath, "--quiet", "--config", filepath.Join(b.Run, "apptainer.conf"), "exec",
 		"--userns", "--containall", "--no-home", "--cleanenv", "--no-eval", "--uts", "--hostname", boxHostname, "--no-privs",
@@ -439,6 +534,9 @@ func (b *apptainerBox) prepare(sif string, root int, withEnv bool, plan netPlan)
 	}
 	if b.Shared != "" {
 		args = append(args, "--bind", b.Shared+":"+sharedPath)
+	}
+	if b.Models != "" {
+		args = append(args, "--bind", b.Models+":"+modelsPath+":ro")
 	}
 	var devices []string
 	if len(b.GPUs) > 0 {
@@ -508,12 +606,13 @@ func (b *apptainerBox) Kill(*exec.Cmd) {
 // end ends everything in the sandbox and then its link. It fails when something is left.
 func (b *apptainerBox) end() error {
 	b.mu.Lock()
-	copied, link := b.copied, b.link
-	b.link = nil
+	copied, links := b.copied, b.links
+	b.links, b.peers = nil, nil
 	b.mu.Unlock()
+	b.Shell.detach()
 	err := b.Cgroup.child("box").kill(20 * time.Second)
-	if link != nil {
-		link.Close()
+	if links != nil {
+		links.Close()
 	}
 	if copied != nil {
 		select {

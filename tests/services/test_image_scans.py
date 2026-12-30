@@ -10,6 +10,7 @@ import sqlalchemy as sa
 
 from krater.compute import image_scan
 from krater.compute.image_scanner import FakeScanner, Findings
+from krater.config import get_settings
 from krater.models import AuditEvent, ImageScan, ProjectMember
 from krater.models.image_scan import BLOCKED_PRIVATE_KEY, BLOCKED_VULNERABILITY
 from krater.services import image_scans
@@ -20,6 +21,12 @@ from tests.compute.scan_tools import FIXABLE, KEY, UNFIXABLE
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
 DIGEST = "sha256:" + "d" * 64
+
+
+@pytest.fixture(autouse=True)
+def fixable_blocks(monkeypatch) -> None:
+    """By default they only warn, and nothing needs an override."""
+    monkeypatch.setattr(get_settings(), "compute_image_scans_block_fixable", True)
 
 
 @pytest.fixture
@@ -123,6 +130,26 @@ def test_a_page_shows_what_stops_jobs_first_and_counts_the_rest(blocked, monkeyp
     assert (page["stopping"], page["more_rows"], page["more_stopping"], page["left_out"]) == (3, 2, 1, 7)
     assert [each["path"] for each in page["private_keys"]] == ["/k"]
     assert [each["path"] for each in page["secrets"]] == ["/app/tests/k"]
+
+
+def test_what_only_warns_is_listed_first_if_it_has_a_fix_and_needs_no_override(
+    db_session, admin, blocked, monkeypatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "compute_image_scans_block_fixable", False)
+    monkeypatch.setattr(image_scan, "LISTED_FIXABLE", 3)
+    monkeypatch.setattr(image_scan, "LISTED_OTHERS", 2)
+    headers = FIXABLE | {"id": "CVE-3", "package": "linux-libc-dev"}
+    blocked.vulnerabilities = [UNFIXABLE, headers, UNFIXABLE, *(FIXABLE | {"id": f"CVE-1{n}"} for n in range(4))]
+    blocked.allowed = ["CVE-10 torch"]  # from when they blocked
+    page = image_scan.for_page(blocked)
+    assert [(each["id"], stops) for each, stops in page["rows"]] == [
+        ("CVE-10", "no"), ("CVE-11", "no"), ("CVE-12", "no"), ("CVE-2", "no"), ("CVE-3", "no"),
+    ]  # fmt: skip
+    assert (page["blocked"], page["stopping"], page["with_fix"], page["more_rows"]) == (None, 0, 4, 2)
+    assert blocked.blocked == BLOCKED_VULNERABILITY  # as its scan left it
+    assert [can for _, _, can in image_scans.list_scans(db_session, admin)[0]] == [False]
+    with pytest.raises(InvalidState, match="blocked for its vulnerabilities"):
+        _allow(db_session, admin, blocked)
 
 
 def test_it_needs_a_reason_the_newest_scan_and_a_blocked_image(db_session, admin, blocked) -> None:

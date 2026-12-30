@@ -145,6 +145,18 @@ class ComputeJobState(enum.StrEnum):
     CANCELLED = "cancelled"
 
 
+class ComputeClusterState(enum.StrEnum):
+    """Where a cluster job is: several machines that run one job together (`krater.compute.clusters`)."""
+
+    QUEUED = "queued"  # waiting until all its machines are free at once
+    STARTING = "starting"  # it has its machines, and they get ready
+    RUNNING = "running"
+    REPLACING = "replacing"  # a machine was lost: the others wait for another one
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
 class ComputeEscalation(enum.StrEnum):
     """What a job does once it has waited `max_wait_minutes` for an offer at its target price."""
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -47,8 +48,15 @@ type fakeKrater struct {
 	ckptAtSync string
 	// Storage answers 503 to this many PUTs before working, to stand in for a transient storage outage.
 	storageFails int
+	// Krater answers 503 to this many deletes before working.
+	deleteFails int
 	// Storage answers 503 to this many GETs before working.
 	storageGetFails int
+	// What Krater answers to a full shared folder: why the job ends, or blank (it goes on elsewhere). sharedStatus: another
+	// status than 200, such as an older Krater's 404. sharedAsked counts the calls.
+	sharedEnd    string
+	sharedStatus int
+	sharedAsked  int
 	// The setup errors the runner reported with its exit.
 	setupErrors []string
 	// The job asked for project inputs; inputsGone: Krater refuses the list, as when they were deleted.
@@ -77,6 +85,13 @@ type fakeKrater struct {
 	// The lifecycle /start answers with (nil: none, as an older Krater).
 	lifecycle map[string]any
 
+	// What /start says of the job's model, and its manifest. Its files are the objects "model/<name>".
+	model    map[string]any
+	public   bool
+	parts    func(partsAsk) (partsAnswer, bool)
+	manifest map[string]any
+	reads    []string // "<key> <range>" of each GET of storage
+
 	mu         sync.Mutex
 	objects    map[string][]byte // "area/name" -> content
 	deleted    []string          // names the runner asked to delete
@@ -87,11 +102,23 @@ type fakeKrater struct {
 	exitCodes  []int
 	// Whether each exit report said the smoke test's timer stopped the command.
 	smokeStops []bool
-	starts     int
+	// What each heartbeat is answered about the job's limit (nil: nothing), and what each exit said about it.
+	limit      func(beat int) map[string]any
+	slowBeat   int // this heartbeat is answered only after a second and a half
+	limitStops []string
+	// What each exit report said isn't stored, as JSON; "null" for a report without it.
+	unsaved []string
+	starts  int
 	// The bodies of the workspace save reports, and how many of them were answered 404.
 	saves       []map[string]any
 	saveFails   []map[string]any
 	saveReports int
+	// A job that may have a shell: the session that each heartbeat names now, and what was said of those that ended. The
+	// runner's connections to the gateway come out of shellIn, by their tickets.
+	shell     bool
+	session   map[string]any
+	shellEnds []map[string]any
+	shellIn   chan shellVisit
 	// The metrics batches (records in each) and exit reports, in the order they came.
 	calls []string
 }
@@ -124,6 +151,10 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/storage/") && !f.slowPut(w, r) {
 		return
 	}
+	if r.URL.Path == shellPath {
+		f.gateway(w, r)
+		return
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	path := r.URL.Path
@@ -149,16 +180,44 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		if syncSeconds == 0 {
 			syncSeconds = 3600
 		}
-		f.writeJSON(w, map[string]any{"job_id": "j1", "attempt": 1, "resumed": f.resumed, "command": f.command,
+		answer := map[string]any{"job_id": "j1", "attempt": 1, "resumed": f.resumed, "command": f.command,
 			"kind": kind, "ssh_keys": f.sshKeys, "heartbeat_seconds": 1, "checkpoint_sync_seconds": syncSeconds,
 			"log_sync_seconds": f.logSyncSeconds, "secrets": f.secrets, "inputs": f.inputs,
-			"smoke_seconds": f.smokeSeconds, "lifecycle": f.lifecycle})
+			"smoke_seconds": f.smokeSeconds, "lifecycle": f.lifecycle}
+		if f.model != nil {
+			answer["model"] = f.model
+		}
+		if f.shell {
+			answer["shell"] = map[string]any{"offered": true}
+		}
+		f.writeJSON(w, answer)
+	case path == "/runner/v1/model/parts":
+		first, _ := body["first"].(float64)
+		file, _ := body["file"].(string)
+		answer, ok := f.parts(partsAsk{file, int64(first)})
+		if !ok {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		}
+		f.writeJSON(w, answer)
+	case path == "/runner/v1/model":
+		urls := map[string]string{}
+		for key := range f.objects {
+			if name, ok := strings.CutPrefix(key, "model/"); ok {
+				urls[name] = f.server.URL + "/storage/" + key
+			}
+		}
+		data, _ := json.Marshal(f.manifest)
+		f.objects["manifest.json"] = data
+		f.writeJSON(w, map[string]any{"manifest": f.server.URL + "/storage/manifest.json", "files": urls, "public": f.public})
 	case path == "/runner/v1/heartbeat":
 		f.heartbeats = append(f.heartbeats, body)
 		if f.onBeat != nil {
 			f.onBeat()
 		}
 		n := len(f.heartbeats)
+		if n == f.slowBeat {
+			time.Sleep(1500 * time.Millisecond)
+		}
 		if f.home != "" {
 			seen, _ := os.ReadFile(filepath.Join(f.home, ".ssh", "authorized_keys"))
 			f.keysSeen = append(f.keysSeen, string(seen))
@@ -166,11 +225,26 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		reply := map[string]any{
 			"stop": f.stopAfter > 0 && n >= f.stopAfter,
 			"sync": f.syncAt > 0 && n == f.syncAt,
+			"limit": func() any {
+				if f.limit == nil {
+					return nil
+				}
+				return f.limit(n)
+			}(),
 		}
 		if n <= len(f.beatKeys) && f.beatKeys[n-1] != nil {
 			reply["ssh_keys"] = f.beatKeys[n-1]
 		}
+		if f.shell {
+			reply["shell"] = map[string]any{"session": f.session}
+		}
 		f.writeJSON(w, reply)
+	case path == "/runner/v1/shell/ended":
+		f.shellEnds = append(f.shellEnds, body)
+		if f.session != nil && f.session["id"] == body["session"] {
+			f.session = nil
+		}
+		f.writeJSON(w, map[string]any{"ok": true})
 	case path == "/runner/v1/synced":
 		f.synced++
 		f.ckptAtSync = string(f.objects["checkpoints/ckpt.txt"])
@@ -193,10 +267,24 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		records, _ := body["records"].([]any)
 		f.calls = append(f.calls, fmt.Sprintf("metrics:%d", len(records)))
 		f.writeJSON(w, map[string]any{"stored": len(records)})
+	case path == "/runner/v1/shared-full":
+		f.sharedAsked++
+		if f.sharedStatus != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(f.sharedStatus)
+			f.writeJSON(w, map[string]string{"detail": "Not Found"})
+			return
+		}
+		f.writeJSON(w, map[string]any{"end": f.sharedEnd})
 	case path == "/runner/v1/exit":
 		f.calls = append(f.calls, "exit")
 		f.exitCodes = append(f.exitCodes, int(body["exit_code"].(float64)))
 		f.smokeStops = append(f.smokeStops, body["smoke_stopped"] == true)
+		unsaved, _ := json.Marshal(body["unsaved"])
+		f.unsaved = append(f.unsaved, string(unsaved))
+		if body["limit_stopped"] == true {
+			f.limitStops = append(f.limitStops, fmt.Sprintf("saved %v", body["saved"]))
+		}
 		if why, ok := body["setup_error"].(string); ok {
 			f.setupErrors = append(f.setupErrors, why)
 		}
@@ -212,7 +300,8 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		for key, data := range f.objects {
 			if strings.HasPrefix(key, area+"/") {
 				name := strings.TrimPrefix(key, area+"/")
-				files = append(files, map[string]any{"name": name, "size": len(data), "url": f.server.URL + "/storage/" + key})
+				files = append(files, map[string]any{"name": name, "size": len(data), "url": f.server.URL + "/storage/" + key,
+					"version": fmt.Sprintf("%x", sha256.Sum256(append([]byte(key), data...)))})
 			}
 		}
 		f.writeJSON(w, map[string]any{"files": files})
@@ -233,6 +322,11 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		f.writeJSON(w, up)
 	case strings.HasSuffix(path, "/delete"):
+		if f.deleteFails > 0 {
+			f.deleteFails--
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		area := strings.Split(path, "/")[4]
 		for _, name := range body["names"].([]any) {
 			f.deleted = append(f.deleted, name.(string))
@@ -290,7 +384,10 @@ func (f *fakeKrater) slowPut(w http.ResponseWriter, r *http.Request) bool {
 // beginUpload is Krater's answer for one file: a URL, a multipart upload, or a refusal (f.refuse).
 func (f *fakeKrater) beginUpload(area, name string, size int64) map[string]any {
 	if name == f.refuse {
-		return map[string]any{"name": name, "error": "quota"}
+		return map[string]any{"name": name, "error": "quota", "full": true}
+	}
+	if strings.Contains(name, "(") {
+		return map[string]any{"name": name, "error": "a bad name"}
 	}
 	key := area + "/" + name
 	if size <= f.partBytes {
@@ -323,6 +420,11 @@ func (f *fakeKrater) storage(w http.ResponseWriter, r *http.Request, key string)
 		data, ok := f.objects[key]
 		if !ok {
 			http.NotFound(w, r)
+			return
+		}
+		f.reads = append(f.reads, key+" "+r.Header.Get("Range"))
+		if r.Header.Get("Range") != "" {
+			http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 			return
 		}
 		_, _ = w.Write(data)
@@ -445,6 +547,35 @@ func TestKraterCanStopTheJob(t *testing.T) {
 	}
 	if f.heartbeats[0]["gpu_util"] != 87.0 {
 		t.Errorf("heartbeat: %v", f.heartbeats[0])
+	}
+}
+
+func TestTheRunnerReportsWhileItSavesTheLastFiles(t *testing.T) {
+	f := newFakeKrater(t) // it asks for a heartbeat every second
+	f.putDelay = 2500 * time.Millisecond
+	f.command = `echo result > "$KRATER_OUTPUT_DIR/model.bin"`
+
+	code, err := Run(context.Background(), f.cfg(t), http.DefaultClient, http.DefaultClient, noGPU)
+
+	if err != nil || code != 0 {
+		t.Fatalf("Run = %d, %v", code, err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	saving := 0
+	for _, beat := range f.heartbeats {
+		if beat["phase"] == "saving" {
+			saving++
+			if _, ok := beat["gpu_util"]; ok {
+				t.Errorf("the command is over, so its GPU use says nothing: %v", beat)
+			}
+		}
+	}
+	if saving < 2 {
+		t.Errorf("%d heartbeats during the last uploads, want one a second: %v", saving, f.heartbeats)
+	}
+	if string(f.objects["outputs/model.bin"]) != "result\n" {
+		t.Errorf("stored %v", f.objects)
 	}
 }
 
@@ -831,9 +962,11 @@ func TestARestartCountsTheEarlierOutputTowardsTheCap(t *testing.T) {
 
 // quickRetries makes the runner's retry windows short enough for a test.
 func quickRetries(t *testing.T, window time.Duration) {
-	oldFirst, oldBox, oldFinal := retryFirstWait, boxSaveWindow, finalPushWindow
-	retryFirstWait, boxSaveWindow, finalPushWindow = 5*time.Millisecond, window, window
-	t.Cleanup(func() { retryFirstWait, boxSaveWindow, finalPushWindow = oldFirst, oldBox, oldFinal })
+	oldFirst, oldBox, oldFinal, oldPatience := retryFirstWait, boxSaveWindow, finalPushWindow, finalPushPatience
+	retryFirstWait, boxSaveWindow, finalPushWindow, finalPushPatience = 5*time.Millisecond, window, window, window
+	t.Cleanup(func() {
+		retryFirstWait, boxSaveWindow, finalPushWindow, finalPushPatience = oldFirst, oldBox, oldFinal, oldPatience
+	})
 }
 
 // runSyncingBox runs a box that is asked to sync on its second heartbeat, with `fails` storage outages first.
@@ -903,6 +1036,9 @@ func TestTheFinalUploadRetriesATransientStorageError(t *testing.T) {
 	if strings.Contains(logged, "NOT fully saved") {
 		t.Errorf("warned although the upload worked:\n%s", logged)
 	}
+	if fmt.Sprint(f.unsaved) != "[[]]" {
+		t.Errorf("Krater was told %v; want an empty list, which says that all is stored", f.unsaved)
+	}
 }
 
 func TestAFinalUploadThatKeepsFailingStillReportsTheExitButSaysSo(t *testing.T) {
@@ -916,6 +1052,28 @@ func TestAFinalUploadThatKeepsFailingStillReportsTheExitButSaysSo(t *testing.T) 
 	}
 	if !strings.Contains(logged, "outputs FAILED") || !strings.Contains(logged, "NOT fully saved") {
 		t.Errorf("the lost outputs weren't logged:\n%s", logged)
+	}
+	// The log is lost too here, so the exit report is all that Krater hears of it. The checkpoints had nothing to save.
+	if got := strings.Join(f.unsaved, ""); got != `[{"area":"outputs","bytes":5,"files":1},{"area":"logs"}]` {
+		t.Errorf("Krater was told %s", got)
+	}
+}
+
+// Storage breaks while the command runs: what went up before counts as stored, what changed since doesn't.
+func TestTheExitReportCountsOnlyWhatIsntStored(t *testing.T) {
+	quickRetries(t, 100*time.Millisecond)
+	f := newFakeKrater(t)
+	f.syncSeconds = 1
+	f.command = `cd "$KRATER_CHECKPOINT_DIR"; echo a > kept; echo b > changed; sleep 2.5; echo longer > changed; echo new > added; exit 3`
+	time.AfterFunc(2200*time.Millisecond, func() { f.mu.Lock(); f.storageFails = 100000; f.mu.Unlock() })
+
+	code, err := Run(context.Background(), f.cfg(t), http.DefaultClient, http.DefaultClient, noGPU)
+
+	if err != nil || code != 3 || fmt.Sprint(f.exitCodes) != "[3]" {
+		t.Fatalf("Run = %d, %v; exits %v", code, err, f.exitCodes)
+	}
+	if got := strings.Join(f.unsaved, ""); got != `[{"area":"checkpoints","bytes":11,"files":2},{"area":"logs"}]` {
+		t.Errorf("Krater was told %s; stored: %v", got, keys(f.objects))
 	}
 }
 

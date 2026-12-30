@@ -17,7 +17,7 @@ from krater.partner.sites import BusyTimes, Sites
 from krater.providers import Launch
 from krater.providers.types import OfferQuery
 from krater.services.errors import NotAllowed
-from tests.partner.support import STORE, Clock, make_client, price
+from tests.partner.support import STORE, Clock, give_token, make_client, own_token
 
 #: Tuesday 2026-10-13, 12:00 UTC.
 NOW = datetime(2026, 10, 13, 12, 0, tzinfo=UTC)
@@ -65,7 +65,9 @@ def _poll(
         "jobs": list(jobs),
         **more,
     }
-    return agent.poll(db_session, found, _token(code), body, store=STORE, now=now)
+    if found.for_token(_token(code)) is not None:
+        give_token(db_session, found, body, now, _token(code))
+    return agent.poll(db_session, found, own_token(machine, _token(code)), body, store=STORE, now=now)
 
 
 def _codes(client, **query) -> list[str]:
@@ -85,7 +87,6 @@ def _give(client, machine: str, label: str, num_gpus: int = 1) -> str:
 @pytest.fixture
 def three(db_session):
     """Three sites whose machines all call themselves `m-1`, each with one RTX 4090."""
-    price(db_session, NOW - timedelta(hours=1), "RTX 4090", 300_000)
     found = _sites()
     for code in (TOKYO, ALWAYS, BERLIN):
         _poll(db_session, found, code)
@@ -120,9 +121,7 @@ def test_each_site_is_open_by_its_own_windows_time_zone_and_blackouts(db_session
         {"blackout": []},  # misspelt
         {"token_sha256": "short"},
         {"windows": 1},
-        {"windows": True},
         {"windows": 0},
-        {"blackouts": 5},
         {"blackouts": {"start": "2026-10-13T11:00:00+00:00"}},
         {"blackouts": [{"start": "0001-01-01T00:00:00+01:00", "end": "2026-10-13T11:00:00+00:00"}]},
         {"timezone": "America"},  # a folder of zones, not a zone
@@ -157,7 +156,7 @@ def test_a_blackout_until_further_notice_closes_its_site_for_good() -> None:
 
 
 def test_an_unforeseen_error_in_an_entry_affects_only_its_own_site(monkeypatch) -> None:
-    read, last = sites._site, _last()
+    read, last = sites._site, _sites()
 
     def broken(raw, index):
         if raw["code"] == ALWAYS:
@@ -175,11 +174,6 @@ def test_an_unforeseen_error_in_an_entry_affects_only_its_own_site(monkeypatch) 
     assert ALWAYS in logged[0] and "RuntimeError" in logged[0]
 
 
-def _last() -> Sites:
-    """The three sites as they were used so far."""
-    return sites.parse({"sites": _entries()})
-
-
 @pytest.mark.parametrize("copy_first", [True, False])
 def test_a_copied_token_stays_with_the_site_that_had_it(copy_first: bool) -> None:
     tokyo, always, berlin = _entries()
@@ -192,7 +186,7 @@ def test_a_copied_token_stays_with_the_site_that_had_it(copy_first: bool) -> Non
     assert new.for_token(_token(ALWAYS)).code == ALWAYS
 
     # A site that ran before keeps its last good entry, as with any other wrong entry.
-    running = sites.parse_each(data, _last())
+    running = sites.parse_each(data, _sites())
     assert running.for_token(_token(TOKYO)).code == TOKYO
     assert running.for_token(_token(BERLIN)).code == BERLIN
 
@@ -214,8 +208,8 @@ def test_a_code_listed_twice_stays_with_the_entry_that_has_its_token(copy_first:
     copy = {**always, "code": TOKYO, "token_sha256": hashlib.sha256(b"new").hexdigest()}
     data = {"sites": [copy, tokyo, berlin] if copy_first else [tokyo, copy, berlin]}
 
-    running = sites.parse_each(data, _last())
-    assert running.get(TOKYO) == _last().get(TOKYO) and running.for_token("new") is None
+    running = sites.parse_each(data, _sites())
+    assert running.get(TOKYO) == _sites().get(TOKYO) and running.for_token("new") is None
     assert [site.code for site in sites.parse_each(data, Sites()).sites] == [BERLIN]
 
 
@@ -223,7 +217,7 @@ def test_the_same_site_listed_twice_keeps_its_last_good_entry() -> None:
     tokyo = _entries()[0]
     data = {"sites": [{**tokyo, "windows": []}, {**tokyo, "timezone": "UTC"}]}
 
-    assert sites.parse_each(data, _last()).sites == (_last().get(TOKYO),)
+    assert sites.parse_each(data, _sites()).sites == (_sites().get(TOKYO),)
 
 
 @pytest.mark.parametrize("ended_first", [True, False])
@@ -232,7 +226,7 @@ def test_an_ended_entry_ends_its_site_also_when_it_is_listed_twice(ended_first: 
     ended = {**tokyo, "ended": True}
     data = {"sites": [ended, tokyo] if ended_first else [tokyo, ended]}
 
-    for last in (_last(), Sites()):
+    for last in (_sites(), Sites()):
         found = sites.parse_each(data, last)
         assert found.for_token(_token(TOKYO)) is None and TOKYO in found.codes
 
@@ -257,7 +251,7 @@ def test_a_wrong_entrys_token_isnt_free_for_another_site(order: int) -> None:
     assert fresh.for_token(_token(TOKYO)) is None
     assert [site.code for site in fresh.sites] == [BERLIN]
 
-    running = sites.parse_each(data, _last())
+    running = sites.parse_each(data, _sites())
     assert running.for_token(_token(TOKYO)).code == TOKYO and running.for_token(_token(ALWAYS)).code == ALWAYS
 
 
@@ -269,7 +263,7 @@ def test_a_new_token_in_a_wrong_entry_and_a_right_one_belongs_to_neither(order: 
     data = {"sites": [tokyo, always, berlin][::order]}
 
     assert [site.code for site in sites.parse_each(data, Sites()).sites] == [BERLIN]
-    running = sites.parse_each(data, _last())
+    running = sites.parse_each(data, _sites())
     assert running.for_token("new") is None
     assert running.for_token(_token(TOKYO)).code == TOKYO and running.for_token(_token(ALWAYS)).code == ALWAYS
 
@@ -280,7 +274,7 @@ def test_an_ended_sites_token_stays_dead_when_its_entry_is_wrong(order: int) -> 
     tokyo["ended"], tokyo["timezone"], always["token_sha256"] = True, "Nowhere/Here", tokyo["token_sha256"]
     data = {"sites": [tokyo, always, berlin][::order]}
 
-    for last in (Sites(), _last()):
+    for last in (Sites(), _sites()):
         found = sites.parse_each(data, last)
         assert found.for_token(_token(TOKYO)) is None
         assert TOKYO in found.codes and found.get(TOKYO).ended  # its code is never given out again
@@ -293,7 +287,7 @@ def test_a_code_listed_twice_with_one_wrong_entry_is_not_live_without_a_last_goo
     data = {"sites": [tokyo, {**tokyo, "timezone": "Nowhere/Here"}, berlin]}
 
     assert [site.code for site in sites.parse_each(data, Sites()).sites] == [BERLIN]
-    assert sites.parse_each(data, _last()).get(TOKYO) == _last().get(TOKYO)
+    assert sites.parse_each(data, _sites()).get(TOKYO) == _sites().get(TOKYO)
 
 
 def test_a_file_that_isnt_text_keeps_the_last_good_one(tmp_path, monkeypatch) -> None:
@@ -564,9 +558,8 @@ def test_a_site_cant_take_back_or_free_another_sites_machine(db_session, three) 
 # -- Mixed machines --------------------------------------------------------------------------------------------------
 
 
-def test_offers_and_rates_follow_each_machines_own_gpu(db_session, three) -> None:
+def test_offers_follow_each_machines_own_gpu_at_one_price(db_session, three) -> None:
     found, client = three
-    price(db_session, NOW - timedelta(hours=1), "A100", 900_000)
     _poll(db_session, found, ALWAYS, machine="big", gpu="NVIDIA A100-SXM4-80GB", gpus=4, memory=81_920, cuda="12.8")
     _poll(db_session, found, ALWAYS, machine="old", gpus=2, cuda="11.8", disk_free_gb=20)
 
@@ -574,7 +567,6 @@ def test_offers_and_rates_follow_each_machines_own_gpu(db_session, three) -> Non
         return sorted(o.machine_id for o in client.search_offers(OfferQuery(rental_type="bid", **query)))
 
     big = db_session.scalar(sa.select(PartnerMachine).where(PartnerMachine.machine_key == "big"))
-    price(db_session, NOW - timedelta(hours=1), big.gpu_name, 1_000_000)
     assert names(min_gpu_ram_gb=48) == [f"{ALWAYS}/big"]
     assert names(num_gpus=2) == [f"{ALWAYS}/big", f"{ALWAYS}/old"]
     assert names(num_gpus=2, disk_gb=100) == [f"{ALWAYS}/big"]
@@ -582,16 +574,11 @@ def test_offers_and_rates_follow_each_machines_own_gpu(db_session, three) -> Non
     assert f"{ALWAYS}/old" not in names(min_cuda=12.0)
     assert names(gpu_names=(big.gpu_name,)) == [f"{ALWAYS}/big"]
     offers = {o.machine_id: o.interruptible_price for o in client.search_offers(OfferQuery(num_gpus=2))}
-    assert offers[f"{ALWAYS}/old"] == 2 * client.search_offers(OfferQuery())[0].interruptible_price
-    assert offers[f"{ALWAYS}/big"] > offers[f"{ALWAYS}/old"]
+    assert set(offers.values()) == {client.search_offers(OfferQuery())[0].interruptible_price}
 
 
-def test_a_model_with_no_price_gets_no_work_and_the_others_do(db_session, three, monkeypatch) -> None:
+def test_a_model_without_price_history_gets_work_too(db_session, three) -> None:
     found, client = three
-    warned = []
-    monkeypatch.setattr("krater.partner.client.logger.warning", lambda text, *args: warned.append(text % args))
     _poll(db_session, found, BERLIN, machine="rare", gpu="Rare GPU 9000")
 
-    assert _codes(client) == [TOKYO, ALWAYS, BERLIN]  # their RTX 4090s
-    [warning] = warned
-    assert BERLIN in warning and "no price history for Rare GPU 9000" in warning
+    assert _codes(client).count(BERLIN) == 2

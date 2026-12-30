@@ -54,12 +54,6 @@ def _scan(scanner, tmp_path, layers, config=None):
     return scanner.scan_layers(folder, manifest)
 
 
-def test_a_key_that_a_later_layer_deletes_is_found_and_its_value_is_not_kept(scanner, tmp_path) -> None:
-    found = _scan(scanner, tmp_path, [layer(app__id_key=KEY), layer(**{"app__.wh.id_key": b""})])
-    assert found.secrets == [{"type": PRIVATE_KEY, "title": "Asymmetric Private Key", "path": "/app/id_key"}]
-    assert SECRET not in repr(found)
-
-
 def test_a_key_in_the_images_config_is_found(scanner, tmp_path) -> None:
     config = {"config": {"Env": [f"KEY={KEY.decode()}"]}, "history": [{"created_by": "x\x00y"}]}
     found = _scan(scanner, tmp_path, [layer(a=b"x")], config)

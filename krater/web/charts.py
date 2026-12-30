@@ -115,11 +115,12 @@ def metric_chart_svg(
     unit: str,
     limit: float | None = None,
     part: list[float] | None = None,
+    gap_seconds: float = METRIC_GAP_SECONDS,
 ) -> str:
     """One figure over [start, end]: each minute's mean as a line, with a band up to its peak (the third value, when
-    known), both broken where minutes are missing, and an optional dashed `limit` (a memory limit, say). `part`, one
-    value per point, fills the share of each mean that one source had (the network the runner's own saves used) from
-    zero up. Ticks are 0, half and `y_max`, labelled with `unit`. Empty string with no points."""
+    known), both broken where points are more than `gap_seconds` apart, and an optional dashed `limit` (a memory limit,
+    say). `part`, one value per point, fills the share of each mean that one source had (the network the runner's own
+    saves used) from zero up. Ticks are 0, half and `y_max`, labelled with `unit`. Empty string with no points."""
     if not points or y_max <= 0:
         return ""
     t0, t1 = start.timestamp(), max(end.timestamp(), start.timestamp() + 1)
@@ -158,7 +159,7 @@ def metric_chart_svg(
     previous = None
     for i, (at, mean, peak) in enumerate(points):
         t = at.timestamp()
-        if previous is None or t - previous > METRIC_GAP_SECONDS:
+        if previous is None or t - previous > gap_seconds:
             segments.append([])
         share = min(part[i], mean) if part is not None and i < len(part) else 0.0
         segments[-1].append((x(t), y(mean), y(max(peak, mean)) if peak is not None else y(mean), y(share)))

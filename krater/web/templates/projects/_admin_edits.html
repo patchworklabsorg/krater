@@ -1,5 +1,6 @@
 {# The Admin card's change to the compute a team asked for (krater.services.compute_requests). It needs a reason,
    and the change log on the page shows it. The answers are edited on their own page (application_edits). #}
+{% import "_macros.html" as macros %}
 {# `team` is the team's own value, shown as the placeholder; without one, `otherwise` is. #}
 {% macro compute_field(prefix, key, label, team, inputs, posted, errors, active, mode, otherwise="") %}
   {% set name = prefix ~ "_" ~ key %}
@@ -66,11 +67,7 @@
     {% if edited_revision.full_budget_estimate %}
       {{ compute_fields("full", "Finished product", edited_revision.full_budget_estimate, compute_inputs, posted, errors, active, compute_gpu_choices, cpu_only_name) }}
     {% endif %}
-    <div class="field">
-      <label for="admin-compute-reason">Reason (required)</label>
-      <textarea id="admin-compute-reason" name="reason" rows="2">{{ posted.reason if active else "" }}</textarea>
-      {% if active and errors.reason %}<p class="field-error">{{ errors.reason }}</p>{% endif %}
-    </div>
+    {{ macros.reason_field("admin-compute-reason", active, posted, errors) }}
     <button type="submit" class="button">Save compute</button>
   </form>
   </div>

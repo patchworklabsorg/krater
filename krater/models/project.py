@@ -18,12 +18,20 @@ if TYPE_CHECKING:
     from krater.models.budget_entry import BudgetEntry
     from krater.models.project_member import ProjectMember
     from krater.models.project_revision import ProjectRevision
-    from krater.models.spend_snapshot import SpendSnapshot
     from krater.models.user import User
 
 
 class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "projects"
+    __table_args__ = (
+        # One test project per admin, so two clicks at once can't make (and fund) two.
+        sa.Index(
+            "uq_projects_admin_test_submitter_id",
+            "submitter_id",
+            unique=True,
+            postgresql_where=sa.text("admin_test"),
+        ),
+    )
 
     title: Mapped[str] = mapped_column(sa.String(255), nullable=False)
     submitter_id: Mapped[uuid.UUID] = mapped_column(
@@ -83,8 +91,11 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # stay in Krater; the ones for OSPool can go in the funder packet (`krater.services.funder_packet`).
     reviewer_notes: Mapped[str] = mapped_column(sa.Text, nullable=False, default="", server_default="")
     ospool_notes: Mapped[str] = mapped_column(sa.Text, nullable=False, default="", server_default="")
+    # An admin's own project for test runs (`krater.services.admin_tests`): approved with no proposal, a small fixed
+    # budget, and left out of the lists of members' projects.
+    admin_test: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
 
-    submitter: Mapped[User] = relationship(foreign_keys=[submitter_id], back_populates="projects")
+    submitter: Mapped[User] = relationship(foreign_keys=[submitter_id])
     current_revision: Mapped[ProjectRevision | None] = relationship(
         foreign_keys=[current_revision_id], post_update=True
     )
@@ -95,7 +106,6 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         foreign_keys="ProjectRevision.project_id", back_populates="project"
     )
     budget_entries: Mapped[list[BudgetEntry]] = relationship(back_populates="project")
-    spend_snapshots: Mapped[list[SpendSnapshot]] = relationship(back_populates="project")
     # The team besides the lead (`submitter`), including pending invitations; see `krater.services.teams`.
     members: Mapped[list[ProjectMember]] = relationship(
         back_populates="project", order_by="ProjectMember.created_at", cascade="all, delete-orphan"

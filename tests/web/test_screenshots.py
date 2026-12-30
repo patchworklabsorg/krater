@@ -187,8 +187,7 @@ def test_non_submitter_cannot_presign(client: TestClient, login_as, approved_pro
     login_as(MEMBER_SUB)
     project = _completion_draft(db_session, approved_project, member, reviewer_user)
 
-    other = login_as(OTHER_MEMBER_SUB)
-    del other
+    login_as(OTHER_MEMBER_SUB)
     csrf = get_csrf_token(client.get(f"/projects/{project.id}").text)
 
     response = client.post(

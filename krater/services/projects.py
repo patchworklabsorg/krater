@@ -28,10 +28,11 @@ from urllib.parse import urlparse
 
 import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from krater.models import (
     ApprovalStage,
+    AuditEvent,
     BudgetEntry,
     BudgetEntryKind,
     DraftReminder,
@@ -62,6 +63,7 @@ from krater.services import (
     teams,
 )
 from krater.services.actor import Actor
+from krater.services.budget import format_cents
 from krater.services.errors import DraftChanged, InvalidState, NotAllowed, NotFound, ValidationFailed
 from krater.weave import WeaveClient
 
@@ -130,11 +132,18 @@ def _lock_project(session: Session, project: Project) -> Project:
     attribute -- columns and relationships alike -- stale; the `with_for_update` refresh that follows
     reloads the columns under the lock, while relationships (like `current_revision`) stay expired until
     next accessed, so they lazy-load fresh data keyed off the just-reloaded foreign keys rather than
-    serving a relationship object cached from before the lock.
+    serving a relationship object cached from before the lock. A revision that this session already holds is found in
+    memory then, not read again, so the project's revisions are reloaded too: whether an amendment was submitted
+    meanwhile shows only on the revision, as its project stays `approved`.
     """
     session.flush()
     session.expire(project)
     session.refresh(project, with_for_update=True)
+    session.scalars(
+        sa.select(ProjectRevision)
+        .where(ProjectRevision.project_id == project.id)
+        .execution_options(populate_existing=True)
+    ).all()
     return project
 
 
@@ -550,7 +559,7 @@ def submit(session: Session, actor: Actor, *, project: Project, criteria_read: b
         raise ValidationFailed(errors)
 
     draft.submitted_at = datetime.now(UTC)
-    _supersede_other_pending_revisions(session, project, keep=draft)
+    _supersede_pending_revisions(session, project, exclude=draft.id)
 
     if draft.kind is RevisionKind.PROPOSAL:
         project.status = ProjectStatus.PENDING_REVIEW
@@ -604,18 +613,11 @@ def application_errors(project: Project, draft: ProjectRevision) -> dict[str, st
     return errors
 
 
-def _supersede_other_pending_revisions(session: Session, project: Project, *, keep: ProjectRevision) -> None:
-    """Mark every revision of `project` other than `keep` that's still `pending` as `superseded`.
-
-    In the normal flow this is a no-op (older revisions are already `rejected`/`approved` by the time a
-    new one is submitted), but it's the safety net `docs/SPEC.md` calls for: "a new revision marks
-    earlier pending ones as superseded", so only the current revision's reviews are ever counted.
-    """
-    _supersede_pending_revisions(session, project, exclude=keep.id)
-
-
 def _supersede_pending_revisions(session: Session, project: Project, *, exclude: uuid.UUID | None = None) -> None:
-    """Mark every `pending` revision of `project` (other than `exclude`, if given) as `superseded`."""
+    """Mark every `pending` revision of `project` (other than `exclude`, if given) as `superseded`.
+
+    On a submit there is normally none left to mark, but only the current revision's reviews may ever count
+    (docs/SPEC.md: "a new revision marks earlier pending ones as superseded")."""
     stmt = sa.select(ProjectRevision).where(
         ProjectRevision.project_id == project.id,
         ProjectRevision.outcome == RevisionOutcome.PENDING,
@@ -771,14 +773,11 @@ def submit_completion(session: Session, actor: Actor, *, project: Project) -> Pr
     if project.status not in (ProjectStatus.APPROVED, ProjectStatus.COMPLETION_CHANGES_REQUESTED):
         raise InvalidState(f"Cannot submit completion from status {project.status.value!r}.")
 
-    errors: dict[str, str] = {}
     if not draft.write_up.strip():
-        errors["write_up"] = "Write-up is required."
-    if errors:
-        raise ValidationFailed(errors)
+        raise ValidationFailed({"write_up": "Write-up is required."})
 
     draft.submitted_at = datetime.now(UTC)
-    _supersede_other_pending_revisions(session, project, keep=draft)
+    _supersede_pending_revisions(session, project, exclude=draft.id)
     project.status = ProjectStatus.PENDING_COMPLETION_REVIEW
 
     session.flush()
@@ -960,7 +959,7 @@ def _check_budget(
         if revision.budget_requested_cents <= ceiling:
             raise ValidationFailed({"budget_cents": "This amendment doesn't add budget, so it's approved as asked."})
         if amount <= ceiling:
-            now = _dollars(ceiling)
+            now = format_cents(ceiling)
             raise ValidationFailed(
                 {"budget_cents": f"Enter a new total above the {now} approved now, or reject the amendment."}
             )
@@ -1004,6 +1003,7 @@ def _requested_hold(session: Session, revision: ProjectRevision) -> FundingHold 
 def _apply_reject(session: Session, revision: ProjectRevision) -> None:
     """Apply the effect of a revision being rejected (by a reviewer or an admin override)."""
     revision.outcome = RevisionOutcome.REJECTED
+    revision.decided_at = datetime.now(UTC)
     project = revision.project
     stage = approval_policy.stage_for(revision)
 
@@ -1043,6 +1043,7 @@ def _apply_approve(
     stage = approval_policy.stage_for(revision)
 
     revision.outcome = RevisionOutcome.APPROVED
+    revision.decided_at = datetime.now(UTC)
     if stage is not ApprovalStage.COMPLETION:
         hold = funding_hold or _requested_hold(session, revision)
         if hold is not None:
@@ -1169,6 +1170,20 @@ _OWN_PROJECT_MESSAGE = (
 def _is_own_project(actor: Actor, project: Project) -> bool:
     """Whether `actor` leads `project`, is on its team, or is invited to it (`teams.has_conflict`)."""
     return teams.has_conflict(project, actor.user.id)
+
+
+def admin_decisions(session: Session, project: Project) -> dict[uuid.UUID, list[AuditEvent]]:
+    """The admin overrides that decided `project`'s revisions, by revision. An override is no `Review`, so the page
+    has to ask for these too, or the team would never read there why an admin sent its application back."""
+    events = session.scalars(
+        sa.select(AuditEvent)
+        .where(AuditEvent.project_id == project.id, AuditEvent.action.in_(("admin_approve", "admin_reject")))
+        .order_by(AuditEvent.created_at)
+    )
+    decided: dict[uuid.UUID, list[AuditEvent]] = {}
+    for event in events:
+        decided.setdefault(uuid.UUID(event.payload["revision_id"]), []).append(event)
+    return decided
 
 
 def admin_decide(
@@ -1321,19 +1336,15 @@ def _require_spend_floor(session: Session, project: Project, *, cut_cents: int) 
         return
     unspent = max(0, ceiling - spent)
     if unspent == 0:
-        message = f"Nothing is unspent: the project has spent {_dollars(spent)} of its {_dollars(ceiling)} budget."
+        message = (
+            f"Nothing is unspent: the project has spent {format_cents(spent)} of its {format_cents(ceiling)} budget."
+        )
     else:
         message = (
-            f"At most {_dollars(unspent)} is unspent: the project has spent {_dollars(spent)} of its "
-            f"{_dollars(ceiling)} budget, and spent money can't be taken back."
+            f"At most {format_cents(unspent)} is unspent: the project has spent {format_cents(spent)} of its "
+            f"{format_cents(ceiling)} budget, and spent money can't be taken back."
         )
     raise ValidationFailed({"amount_cents": message})
-
-
-def _dollars(cents: int) -> str:
-    sign = "-" if cents < 0 else ""
-    whole, remainder = divmod(abs(cents), 100)
-    return f"{sign}${whole:,}.{remainder:02d}"
 
 
 def reclaim_budget(
@@ -1438,6 +1449,8 @@ def withdraw(session: Session, actor: Actor, *, project: Project, reason: str | 
     is_self = actor.user.id == project.submitter_id
     if not is_self and not actor.is_admin:
         raise NotAllowed("Only the project's lead or an admin may withdraw this project.")
+    if project.admin_test:
+        raise InvalidState("This is an admin's project for test runs: it can't be withdrawn.")
 
     _lock_project(session, project)
     if project.status in _TERMINAL_STATUSES:
@@ -1498,15 +1511,18 @@ def get_project(session: Session, *, project_id: uuid.UUID) -> Project:
     return project
 
 
-def list_projects_for_user(session: Session, *, user_id: uuid.UUID) -> list[Project]:
+def list_projects_for_user(session: Session, *, user_id: uuid.UUID, admin_tests: bool = False) -> list[Project]:
     """Every project `user_id` leads or has joined the team of, newest first. Pending invitations are listed
-    separately (`teams.pending_invitations`)."""
+    separately (`teams.pending_invitations`). An admin's test project (`krater.services.admin_tests`) is left out
+    unless `admin_tests`: the CLI finds a test box's project in this list."""
     joined = sa.exists().where(
         ProjectMember.project_id == Project.id,
         ProjectMember.user_id == user_id,
         ProjectMember.accepted_at.is_not(None),
     )
     stmt = sa.select(Project).where(sa.or_(Project.submitter_id == user_id, joined)).order_by(Project.created_at.desc())
+    if not admin_tests:
+        stmt = stmt.where(Project.admin_test.is_(False))
     return list(session.scalars(stmt).all())
 
 
@@ -1553,12 +1569,41 @@ class ProjectSummary:
     project: Project
     status: ProjectStatus
     current_revision: ProjectRevision | None
-    approved_revision: ProjectRevision | None
     ceiling_cents: int
     spend_cents: int
     remaining_cents: int
     #: `None` unless the current revision is submitted and still awaiting a review decision.
     policy_explanation: str | None
+
+
+def project_summaries(session: Session, projects: list[Project]) -> list[ProjectSummary]:
+    """`project_summary` for a list of projects, without `policy_explanation`: the same few queries for any number."""
+    ids = [project.id for project in projects]
+    if not ids:
+        return []
+    # Fills in what each project's title, status and lead would otherwise load one by one.
+    session.scalars(
+        sa.select(Project)
+        .where(Project.id.in_(ids))
+        .options(
+            selectinload(Project.submitter),
+            selectinload(Project.current_revision),
+            selectinload(Project.approved_revision),
+        )
+    ).all()
+    money = budget.ceilings_and_spends(session, ids)
+    return [
+        ProjectSummary(
+            project=project,
+            status=project.status,
+            current_revision=project.current_revision,
+            ceiling_cents=money[project.id][0],
+            spend_cents=money[project.id][1],
+            remaining_cents=money[project.id][0] - money[project.id][1],
+            policy_explanation=None,
+        )
+        for project in projects
+    ]
 
 
 def project_summary(session: Session, *, project: Project) -> ProjectSummary:
@@ -1575,7 +1620,6 @@ def project_summary(session: Session, *, project: Project) -> ProjectSummary:
         project=project,
         status=project.status,
         current_revision=current,
-        approved_revision=project.approved_revision,
         ceiling_cents=ceiling,
         spend_cents=spend,
         remaining_cents=ceiling - spend,

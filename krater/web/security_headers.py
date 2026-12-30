@@ -7,10 +7,12 @@ alike -- whatever comes back from `call_next` gets the same headers stamped on b
 The CSP is the interesting one: `default-src 'self'` with no `'unsafe-inline'` anywhere, which is why
 every template's JS lives in `krater/web/static/js/*.js` (loaded via `<script src>`) instead of an inline
 `<script>` or an `on*=` attribute -- either would be silently blocked. The one deliberate exception is the
-S3-compatible object store's public origin (`KRATER_S3_PUBLIC_ENDPOINT_URL`), added to `img-src` (gallery
-thumbnails, presigned `GET` URLs), `connect-src` (the screenshot widget's `fetch` straight to storage) and
-`form-action` (belt-and-suspenders, in case that upload is ever a plain `<form>` post instead of `fetch`). While a team
-can upload a SIF (`krater.compute.sif_upload`), `connect-src` also has the store for job images.
+public origin of the S3-compatible object stores (`krater.storage.places`): the gallery's in `img-src` (thumbnails,
+presigned `GET` URLs), `connect-src` (the screenshot widget's `fetch` straight to storage) and `form-action`
+(belt-and-suspenders, in case that upload is ever a plain `<form>` post instead of `fetch`), and the compute store's in
+`connect-src` (inputs go up and files come down by `fetch`) and `form-action` (Chrome holds a form's redirect to it too,
+and an archived file's download is one). While a team can upload a SIF
+(`krater.compute.sif_upload`), `connect-src` also has the store for job images.
 """
 
 from __future__ import annotations
@@ -21,8 +23,10 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.responses import Response
 
-from krater.compute.sif_upload import scans_on
+from krater.compute.sif_upload import possible as sif_uploads_possible
 from krater.config import Settings
+from krater.storage import places
+from krater.web import command_bar
 
 #: Locked down to nothing: this app embeds nothing and needs none of these.
 _PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()"
@@ -40,23 +44,28 @@ def _origin(url: str) -> str | None:
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
+def _with_self(settings: Settings, *stores: str) -> str:
+    """`'self'` and the origins that the files of `stores` come from and go to, each once."""
+    origins = (_origin(url) for url in places.public_urls(settings, *stores))
+    return " ".join(["'self'", *dict.fromkeys(origin for origin in origins if origin)])
+
+
 def build_csp(settings: Settings) -> str:
     """The `Content-Security-Policy` header value for `settings`."""
-    s3_origin = _origin(settings.s3_public_endpoint_url)
-    img_src = "'self'" + (f" {s3_origin}" if s3_origin else "")
-    connect_src = "'self'" + (f" {s3_origin}" if s3_origin else "")
-    if scans_on(settings):
-        images = settings.compute_image_s3_public_endpoint_url or settings.compute_image_s3_endpoint_url
-        images_origin = _origin(images or "")
-        if images_origin and images_origin != s3_origin:
-            connect_src += f" {images_origin}"
-    form_action = "'self'" + (f" {s3_origin}" if s3_origin else "")
+    gallery = _with_self(settings, places.GALLERY)
+    fetched = (places.GALLERY, places.COMPUTE, *((places.IMAGES,) if sif_uploads_possible(settings) else ()))
+    connect_src = _with_self(settings, *fetched)
+    # The ⌘K command bar asks each peer Patchwork app for its own rows, from the browser, with the person's
+    # cookie for that app. Only the origins in the vendored registry for this environment, so staging never
+    # reaches production (see krater.web.command_bar.environment).
+    for peer in command_bar.peer_origins(settings):
+        connect_src += f" {peer}"
 
     directives = [
         "default-src 'self'",
-        f"img-src {img_src}",
+        f"img-src {gallery}",
         f"connect-src {connect_src}",
-        f"form-action {form_action}",
+        f"form-action {_with_self(settings, places.GALLERY, places.COMPUTE)}",
         "frame-ancestors 'none'",
         "base-uri 'self'",
         "object-src 'none'",
@@ -84,6 +93,26 @@ def apply_security_headers(response: Response, settings: Settings) -> None:
         response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
 
 
+def apply_no_store(request: Request, response: Response) -> None:
+    """`Cache-Control: no-store` on a page rendered for a signed-in person.
+
+    A page of one person's is still that person's page when it loads again later, out of the browser's
+    back/forward cache or a proxy. Two people share a machine, the second signs in, presses Back far
+    enough to reach the first person's page, and that page carries the first person's `person` value: the
+    command bar then takes the recent-pick key back for them, and the second person's picks are gone (see
+    patchworklabsorg/needle, docs/PROTOCOL.md, "Do not let a signed-in page be cached"). The rows
+    themselves name projects and people.
+
+    Only `text/html`, so `/static` keeps its `no-cache` revalidation and the two image routes keep the
+    `private, max-age=600` they set on a presigned redirect, which is no page and holds no name.
+    """
+    if not request.session.get("user_id"):
+        return
+    if not response.headers.get("content-type", "").startswith("text/html"):
+        return
+    response.headers["Cache-Control"] = "no-store"
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Stamps CSP and friends onto every response. See the module docstring."""
 
@@ -94,7 +123,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         response = await call_next(request)
         apply_security_headers(response, self._settings)
+        apply_no_store(request, response)
         return response
 
 
-__all__ = ["SecurityHeadersMiddleware", "apply_security_headers", "build_csp"]
+__all__ = ["SecurityHeadersMiddleware", "apply_no_store", "apply_security_headers", "build_csp"]

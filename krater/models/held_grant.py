@@ -21,7 +21,6 @@ from krater.models.enums import BudgetEntryKind, pg_enum
 from krater.models.mixins import CreatedAtMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
-    from krater.models.budget_entry import BudgetEntry
     from krater.models.project import Project
     from krater.models.project_revision import ProjectRevision
     from krater.models.user import User
@@ -62,7 +61,6 @@ class HeldGrant(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
     project: Mapped[Project] = relationship()
     actor: Mapped[User] = relationship()
     revision: Mapped[ProjectRevision | None] = relationship()
-    budget_entry: Mapped[BudgetEntry | None] = relationship()
 
     @property
     def pending(self) -> bool:

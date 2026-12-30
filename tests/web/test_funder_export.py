@@ -114,6 +114,7 @@ def test_an_answer_longer_than_a_page_runs_onto_the_next_pages() -> None:
 
 def test_windows_line_breaks_print_as_line_breaks_not_question_marks() -> None:
     # A browser sends a textarea's line breaks as CRLF, and the PDF font has no glyph for CR.
+    funder_export._register_fonts()
     assert funder_export._printable("First\r\nSecond\rThird") == "First<br/>Second<br/>Third"
 
 
@@ -194,6 +195,18 @@ def test_footnotes_and_list_items_keep_their_text() -> None:
     )
 
     assert markup == ["quoted item", "plain", "See the note.[1]", "[1] The note."]
+
+
+def test_a_list_item_that_starts_with_code_or_is_empty_keeps_its_marker() -> None:
+    funder_export._register_fonts()
+
+    def markup(text: str) -> list[str]:
+        return _markup(funder_export._markdown_flowables(text, funder_export._Styles()))
+
+    assert markup("1. ```\n   pip install x\n   ```\n2. Run it") == ["1.", "Run it"]
+    assert markup("-\n- plain") == ["•", "plain"]
+    row = _row(write_up="1. ```\n   pip install x\n   ```\n2. Run it")
+    assert funder_export.to_pdf(_packet(row)).startswith(b"%PDF-")
 
 
 def test_the_reviewers_notes_for_ospool_print_only_when_a_project_has_them() -> None:

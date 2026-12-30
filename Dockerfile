@@ -5,10 +5,22 @@
 # pins an architecture.
 # Krater Compute's runner: a static linux/amd64 binary the portal serves to rented machines (krater/compute/launch.py).
 # Always amd64, whatever this image is built for: it runs on Vast's x86-64 hosts, not here.
-FROM --platform=$BUILDPLATFORM golang:1.25 AS runner
+FROM --platform=$BUILDPLATFORM golang:1.26 AS runner
 WORKDIR /src
 COPY runner/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o /out/krater-runner-linux-amd64 .
+# What the partner machines' updates ask for (GET /runner/v1/agent): the agent's version, and the setup script it goes with.
+RUN version=$(sed -n 's/^const agentVersion = "\([0-9.]*\)"$/\1/p' agent.go) && test -n "$version" \
+    && printf '{"version": "%s", "setup_sha256": "%s"}\n' "$version" "$(sha256sum <setup-machine.sh | cut -d' ' -f1)" \
+        >/out/agent.json
+
+# The gateway for shells in running jobs (docs/compute/shell.md). It is in the app's image, so a deploy has one image, and
+# runs as a service of its own: `/app/gateway/dist/krater-gateway`.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS gateway
+ARG TARGETARCH
+WORKDIR /src
+COPY gateway/ ./
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w" -o /out/krater-gateway .
 
 # Apptainer, for the `import-worker` target only: the upstream package for Debian, at a version and checksum.
 FROM scratch AS apptainer-amd64
@@ -59,7 +71,9 @@ RUN --mount=type=cache,target=/home/krater/.cache/uv,uid=999,gid=999 \
 COPY --chown=krater:krater . .
 RUN --mount=type=cache,target=/home/krater/.cache/uv,uid=999,gid=999 \
     uv sync --frozen --no-dev
-COPY --chown=krater:krater --from=runner /out/krater-runner-linux-amd64 /app/runner/dist/krater-runner-linux-amd64
+# Root's, so the app can't change what it serves.
+COPY --from=runner /out/krater-runner-linux-amd64 /out/agent.json /app/runner/dist/
+COPY --from=gateway /out/krater-gateway /app/gateway/dist/
 
 # The commit this image was built from, for /healthz (CI passes it; a local build leaves it empty).
 ARG KRATER_REVISION=""

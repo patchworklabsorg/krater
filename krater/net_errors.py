@@ -40,16 +40,12 @@ def chain(exc: BaseException) -> list[BaseException]:
     return seen
 
 
-def _eai(name: str) -> int | None:
-    return getattr(socket, name, None)
-
-
 def hint(exc: BaseException) -> str | None:
     """A plain-English cause of a network failure anywhere in `exc`'s chain, or `None` when it wasn't one."""
     links = chain(exc)
     for link in reversed(links):  # the root first: it is the most specific
         if isinstance(link, socket.gaierror):
-            if link.errno is not None and link.errno == _eai("EAI_NONAME"):
+            if link.errno == socket.EAI_NONAME:
                 return "DNS says the host name doesn't exist (or this server's DNS servers can't find it)."
             return DNS_FAILED
         if isinstance(link, ConnectionRefusedError):

@@ -2,7 +2,8 @@
 
 Krater Compute from a terminal: submit jobs and boxes, watch them, SSH into a box, manage a project's secrets. It's a
 small separate package in `cli/` (Python 3.10+, httpx only) that talks to Krater's API (`/api/v1/`,
-`krater.web.routers.api`) and signs in with Weave.
+`krater.web.routers.api`) and signs in with Weave. The website does the same without a terminal, and what a new command or
+option needs there is in [web-and-cli.md](web-and-cli.md).
 
 ## For members
 
@@ -21,7 +22,7 @@ krater prices --gpu 4090               # what an hour costs now (--all adds mode
 krater init my-job --project <project>  # a starter job to copy: train.py and job.toml
 krater submit <project> --name train --image ghcr.io/me/train:v3 --command "python train.py" --gpu "RTX 4090" --limit 0.35 --max-runtime 240
 krater submit <project> --name train --code . --command "python train.py" --gpu "RTX 4090" --limit 0.35   # no image to build
-krater jobs <project>
+krater jobs <project> [--active] [-n N]
 krater show <job>
 krater logs <job>                      # what the command printed (the end of it)
 krater logs <job> -f                   # keep printing until the job is finished (--interval 5)
@@ -30,9 +31,11 @@ krater cancel <job>
 krater submit <project> --name prep --image python:3.12 --command "python prep.py" --cpu-only --cores 8 --memory 32 --limit 0.05
 krater submit <project> --name notebook --image ubuntu:24.04 --box --gpu "RTX 3060" --limit 0.08
 krater ssh <job> -- -L 8888:localhost:8888
+krater ssh <job>                       # a terminal in your own running job; --machine 2 for another one of several
 krater download <job> results/         # outputs, checkpoints and logs, under results/<kind>/ (--skip-existing)
 krater open <job|project>              # the web page, in your browser
 krater secrets set <project> HF_TOKEN
+krater models fetch <project> Qwen/Qwen3-8B   # before a job needs it; `models list` shows how far it is
 ```
 
 `krater login` prints a Weave link (and opens it). Sign in there, and Weave shows a code: paste it into the terminal.
@@ -81,7 +84,11 @@ price a job:
 
 `--on-demand` rents a machine nobody can take, with either form: `--limit` is then the most it pays per hour.
 
-Leave the price out and `krater submit` shows the cheapest and median price now for the GPU models you named (every
+Where the price is fixed (partner compute), leave it out: `krater submit` asks
+`GET /api/v1/projects/{id}/providers`, and when the job's provider (`--provider`, or the only one the project may use)
+has a fixed price, it queues the job without one. `krater rerun` sends no price there either, so the job pays today's. An older Krater has no such answer (404) and wants a price.
+
+Elsewhere, leave the price out and `krater submit` shows the cheapest and median price now for the GPU models you named (every
 model with offers if you named none; on demand with `--on-demand`, otherwise interruptible), explains the options,
 and exits with 2 without queueing anything. `krater prices` is the whole list, cheapest first, with only the models that have offers now unless
 you pass `--all`, and `--gpu 4090` narrows it to names containing that.
@@ -107,14 +114,18 @@ submit.
   Krater sees separate jobs; there is no sweep object. If Krater refuses one part-way, the CLI says which were queued.
 - `krater inputs upload <project> PATH...` asks `POST /api/v1/projects/{id}/inputs/upload` for presigned URLs (one
   PUT up to 64 MB, else 64 MB parts finished with `/inputs/complete`), the same quota check a machine's uploads get,
-  and skips files already stored at the same size. `list` and `rm` (a folder ends in /) complete it; `submit --input`
+  and skips files already stored at the same size, unless `--replace`. `list` and `rm` (a folder ends in /) complete it; `submit --input`
   names them.
+- `submit --input job:ID/outputs/` names another job's files, and `--checkpoints-from ID` starts from its checkpoints.
+  Krater looks the ids up. An older Krater refuses the first, and ignores the second, so the CLI then cancels the job.
+  `krater run` finds the first in `jobs/ID/outputs/` of `--input-dir`.
 - `--code FOLDER` (`krater_cli.code`) uploads the folder as the input `code/<hash>/` (the first 16 hex of a SHA-256
   over each file's path and bytes, so a same-size edit is a new folder) through the same upload calls, skipping it
   when every file is already stored, and then submits an ordinary job: `inputs` gets the folder, `command` becomes
-  `cd "$KRATER_INPUT_DIR/code/<hash>" && [pip install -r requirements.txt && ]<command>`, and `image` defaults to
+  `cd "$KRATER_INPUT_DIR/code/<hash>" [&& pip install -r requirements.txt] || exit; <command>`, and `image` defaults to
   `code.DEFAULT_IMAGE` (keep it equal to `compute_jobs.DEFAULT_IMAGE`). Krater needs no change for it. It skips VCS,
-  cache, virtualenv and Krater folders and refuses more than 100 MB or 5,000 files. In a job file the folder is
+  cache, virtualenv and Krater folders and refuses more than 100 MB or 5,000 files. It leaves out `.env` and `.envrc` files,
+  which hold secrets, and says so. In a job file the folder is
   relative to the file. `krater run --code` mounts it read-only at the same path instead of uploading.
 - Before `--code` or `krater inputs upload` sends anything, `krater_cli.private_keys` reads each file of up to 1 MB and
   refuses the upload if one holds a private key (`--allow-private-keys` sends it anyway). Files go straight to storage,
@@ -126,6 +137,14 @@ submit.
 - `--provider NAME` (or `provider` in a job file) says where the job runs, when the project may use more than one
   provider. Left out, Krater picks the only one the project may use, or refuses and lists them. A Krater from before
   providers per job ignores it: the CLI sees the job come back on another provider and cancels it before it starts.
+- `--machines N` and `--command-for NUMBER COMMAND` (`machines` and a table `[command-for]` in a job file) queue one job
+  on several machines ([clusters.md](clusters.md)). A sweep's variables go in front of every machine's command. A Krater
+  from before cluster jobs ignores both: the CLI sees no `machines` in the answer and cancels the job before it starts.
+  `krater logs` and `krater download` take `--machine N` (`krater logs --machine all` shows the end of each); `krater show` lists the machines. The API reports such a job as
+  finished only once every machine has stored its files, so `wait` and `--follow` download whole results.
+- A job whose last files weren't saved keeps its state, and `krater jobs`, `show`, `wait` and `download` warn beside it
+  (`unsaved` in the API: `message`, `certain`, `areas`; [runner.md](runner.md#when-files-werent-saved)). The exit codes stay
+  the same: they tell what the command did. Released versions show the sentence too, at the end of the job's reason.
 - `krater rerun <job>` posts the job's `spec` from `GET /api/v1/jobs/{id}` (the submit body it was queued with) to
   the submit endpoint, so the budget, verification and transfer checks run again. `--no-smoke` drops a smoke test
   (the full run), `--smoke` makes it one.
@@ -137,7 +156,8 @@ submit.
   `--entrypoint sh` and `sh -c <command>` in the image's working directory, `--platform linux/amd64`, the same
   `KRATER_*` variables plus `KRATER_LOCAL=1`, and `krater-local/<name>/outputs` and `checkpoints` mounted at
   `/krater/outputs` and `/krater/checkpoints` (`--dir` moves them). Project inputs can't be downloaded, so
-  `--input-dir FOLDER` gives a local folder as `$KRATER_INPUT_DIR` (read-only). Secret values can't be read back, so
+  `--input-dir FOLDER` gives a local folder as `$KRATER_INPUT_DIR` (read-only). With `--code` too, `krater run` makes
+  the empty folder `code/<hash>` in FOLDER if it isn't there: Docker mounts the code on it. Secret values can't be read back, so
   given a project it passes each secret that is set in this shell under the same name (`-e NAME`, never the value in
   argv) and says how many aren't set (a count: code scanning treats the names as secret). A sweep runs one job (`--index N`, default 0); `--resumed` sets
   `KRATER_RESUMED=1`; `--local-gpu` adds `--gpus all`; `--docker podman` uses Podman. It needs no sign-in unless
@@ -210,7 +230,26 @@ oldest first. `--json` prints them as read. Exit code 1 when none had metrics.
 
 `krater limits <job> --max-runtime 8h --max-spend DOLLARS` posts to `POST /api/v1/jobs/{id}/limits` (either
 or both; `--max-spend none` removes the cap) and prints what changed. The server refuses a cap at or below what the
-job has cost, a runtime outside 1 to 10,080 minutes, and a smoke test's runtime (`compute_jobs.change_limits`).
+job has cost, a runtime above the longest its provider allows, and a smoke test's runtime (`compute_jobs.change_limits`).
+
+An admin who isn't on the project's team gives `--reason` with `limits`, `cancel`, `end`, `stop`, `resume` and `move`, and the
+API's body takes it as `reason`: without it the answer is a 422 (`compute_jobs.override_reason`). A `krater` older than 0.10.0 can't
+send one, so an admin has to update it. A team's own actions need none.
+
+`krater move <job>` moves a running job to another machine once its checkpoints are saved
+([scheduler.md](scheduler.md#moving-a-job-by-hand)); for a stopped box it does what it always did. It posts to
+`POST /api/v1/jobs/{id}/move` with `wait` (`--wait`: once a machine is free), `machine` (`--machine`, admins only) and
+`confirm_loss`. When work could be lost, the API answers 409 with `confirm` set to `confirm_loss`; the CLI shows why and asks,
+and `--yes` says yes. The answer means that the move was asked for: `krater show` has its events. `krater move <job> --stop`
+posts to `/stay`, which stops the move while the job hasn't left its machine. A `krater` older than 0.12.0 can ask for a
+move without these options, but can't confirm a loss.
+
+`krater copy <job> --reason "..."` is for admins: it posts to `POST /api/v1/jobs/{id}/copy`, which queues a copy of a
+team's queued, failed or cancelled job with other `--machines`, `--disk`, `--max-runtime` or commands, and cancels the old
+job if it still waits (`krater.services.job_copies`). `--command-for NUMBER COMMAND` replaces all of the old job's own
+commands of single machines. The API answers 409 with `confirm` set to `confirm_restart` when the old job ran before and
+the copy would start over, or to `confirm_transfer_cost` as for a submit; the CLI asks, and `--yes` says yes to both.
+Reviewers and members get a 403.
 
 `submit` and `--estimate` print the image warnings Krater returns (`warnings`, `docs/compute/images.md`).
 `--code` adds its own when the folder builds CUDA code (`code.builds_cuda`: `load_inline`, `cpp_extension`, `.cu`
@@ -237,6 +276,14 @@ any teammate who can launch on the project); `krater logs --raw` prints it as it
 `krater ssh` connects only to a box whose state is `running`; a box that's still starting (its machine can have an
 address already) or stopped gets a message pointing at `krater show`. On Windows it runs `ssh` as a child process
 and exits with its exit code (replacing the process would detach it from the console).
+
+On a job, `krater ssh` opens a shell in it ([shell.md](shell.md)), where its machine can have one. If not, it says why,
+for example that the machine's agent is too old. Only the member who queued the job can open one, or an admin with
+`--reason`, which the team sees. `--machine 2` opens it on another machine of a job on several; without it, it is
+machine 1. The CLI asks Krater for a session, then runs your own `ssh` with a ProxyCommand that carries its bytes over a
+WebSocket. `ssh` checks the job's host key, which Krater names, and uses the key that you added to your account. `krater
+ssh <job> -- nvidia-smi` runs one command. Port forwarding, `scp` and agent forwarding don't work there. The CLI says
+when the session ends and, after it, why.
 
 For a box, `krater show` also says when `/workspace` was last saved, and for a stopped one what it costs while
 stopped (only its disk: the API's `machine.usd_per_hour_now`) and when Krater destroys it (`box.destroy_at`). Against
@@ -286,7 +333,7 @@ can't be made (Windows without developer mode) it writes `NAME.symlink` saying w
 Slack and demographics checks as a submission.
 
 The CLI waits up to 60 seconds for an answer: a change checks you with Weave first, up to four calls of 10 s each
-when Weave is slow. If `cancel`, `stop`, `resume` or `move` still times out, the CLI doesn't send it again (it may
+when Weave is slow. If `cancel`, `stop`, `resume` or the `move` of a box still times out, the CLI doesn't send it again (it may
 have been done). It reads the job, says the action went through if the job shows it (the state it leads to, or its
 event as the newest), and otherwise says to try again.
 

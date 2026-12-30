@@ -235,8 +235,7 @@ def test_the_warning_follows_the_projects_cap(db_session, member, admin, project
     assert job.data_in_gb == 1_000
 
 
-@pytest.mark.parametrize("field", ["data_in_gb", "data_out_gb"])
-@pytest.mark.parametrize("value", [-1, compute_jobs.MAX_DATA_GB + 1])
+@pytest.mark.parametrize(("field", "value"), [("data_in_gb", -1), ("data_out_gb", compute_jobs.MAX_DATA_GB + 1)])
 def test_an_estimate_must_be_0_to_100_tb(db_session, member, project, field, value) -> None:  # noqa: F811
     with pytest.raises(ValidationFailed) as raised:
         _queue(db_session, member, project, **{field: value})

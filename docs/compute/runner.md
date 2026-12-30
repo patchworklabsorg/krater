@@ -1,6 +1,6 @@
 # Krater Compute runner
 
-The runner (`runner/`, Go, standard library only) is the only Krater code on a rented machine. The Dockerfile's
+The runner (`runner/`, Go; besides the standard library only two modules, for a job's [shell](shell.md)) is the only Krater code on a rented machine. The Dockerfile's
 `runner` stage builds it as a static linux/amd64 binary, and the portal serves it at `/runner/v1/krater-runner`.
 
 ## How a job starts
@@ -25,14 +25,25 @@ three).
 
 The runner then:
 
-1. calls `POST /runner/v1/start` with its token and gets the command and whether this is a resume;
-2. restores the job's checkpoints into `$KRATER_CHECKPOINT_DIR` (default `/krater/checkpoints`), and when `start`
-   says `inputs`, copies the project inputs the job asked for into `$KRATER_INPUT_DIR` (default `/krater/inputs`)
-   from `files/inputs/list`. A storage error is tried again (checkpoints for up to 30 minutes, inputs for 10). If the
-   inputs still can't be copied, or a **resumed** job's checkpoints can't, it reports exit code 125 with the reason
-   (`setup_error`) and runs nothing: a job without its data would bill for nothing, and one that started from zero
-   would write over its good checkpoints. A first run has no checkpoints to lose, so it goes on. Krater answers that list with only the job's own inputs, refuses it (422) when one was deleted
-   since the job was queued, and refuses a machine's upload to `inputs` (403);
+1. calls `POST /runner/v1/start` with its token and gets the command and whether this is a resume. It sends how long it
+   needed before this (`setup_seconds`), and when earlier tries got no answer, for how long, how many, and in one or two
+   words how the last one failed (`waited_seconds`, `tries`, `failed`; never an address). Krater keeps them in the
+   "runner started" event, whose text names a slow start's reason. A try takes 15 seconds at most, with at most 5 between
+   two. Every connection of the runner's, also those to storage, is tried anew each 5 seconds until one gets through
+   (`runner/dial.go`): a network can lose new connections for minutes (see
+   [When storage can't be reached](#when-storage-cant-be-reached));
+2. restores the job's checkpoints into `$KRATER_CHECKPOINT_DIR` (default `/krater/checkpoints`), and when `start` says
+   `inputs`, copies the project inputs the job asked for into `$KRATER_INPUT_DIR` (default `/krater/inputs`) from
+   `files/inputs/list` (on a [cluster](clusters.md#rounds)'s machine the step folders come later). A storage error is
+   tried again (checkpoints for up to 30 minutes, inputs for 10). If the inputs still can't be copied, or a **resumed**
+   job's checkpoints can't, it reports exit code 125 with the reason (`setup_error`) and runs nothing: a job without its
+   data would bill for nothing, and one that started from zero would write over its good checkpoints. A first run has no
+   checkpoints to lose, so it goes on. Krater answers that list with only the job's own inputs, refuses it (422) when
+   one was deleted since the job was queued, and refuses a machine's upload to `inputs` (403). Files of another job
+   (`job:<id>/outputs/`, `krater.compute.job_refs`) are in that list too, as `jobs/<id>/outputs/...`. A job that starts
+   from another one's checkpoints (`checkpoint_sources`) is told `resumed` on its first attempt, and its checkpoints'
+   list always has the other jobs' files under its own: the runner uploads only what changed since the restore, so
+   the job's own files alone are not a whole checkpoint;
 3. runs the command with `sh -c`. The job ends when that shell ends, with its exit code. A process it left running in
    the background (`nohup python train.py &` as the last line) doesn't keep the job going: the runner writes a line
    about it to the job's log, saves the files as they are then, and reports the exit, after which Krater destroys the
@@ -41,11 +52,19 @@ The runner then:
    command (SIGTERM, then SIGKILL after 30 s) when Krater answers `stop`. For a smoke test `start` says
    `smoke_seconds` (`krater/services/smoke.py`): the command gets `KRATER_SMOKE=1` and is stopped the same way once it
    has run that long, and step 7 reports the exit with `"smoke_stopped": true`, which Krater counts as a pass (only for
-   a smoke job: an ordinary job's runner saying so changes nothing);
+   a smoke job: an ordinary job's runner saying so changes nothing). For any other batch job each answer says how long
+   it has until its max runtime or spend cap (`limit`: `in` seconds, `why`, and `most`, the most that it may be stopped
+   ahead; `krater/compute/limits.py`). The runner estimates how long its files need, from what isn't uploaded yet and how
+   fast this machine uploaded so far, asks Krater once more, and stops the command that much sooner
+   (`runner/limit.go`). Step 7 then says `"limit_stopped": true`, and `saved`: whether everything is stored. Each
+   heartbeat of such a runner carries `save_seconds`, its estimate (0 while the limit is far away). Without it the
+   scheduler destroys the machine at the limit, as before; with it the job may go on saving for 10 minutes past it;
 5. uploads changed checkpoints once as the command starts and then every 10 minutes (`checkpoint_sync_seconds` from
    `start`: the job's own interval when it set one, `compute_jobs.checkpoint_upload_minutes`), and checkpoints and
    outputs (`$KRATER_OUTPUT_DIR`, default `/krater/outputs`) when the command exits, retrying a storage error for up to
-   5 minutes (see [Restarts on the same machine](#restarts-on-the-same-machine) for why the first upload is at once);
+   5 minutes, or an hour while nothing answers at all (see [Restarts on the same machine](#restarts-on-the-same-machine) for why the first upload is at once).
+   The heartbeats go on during the last uploads (`"phase": "saving"`): large results can take longer than Krater waits
+   for a silent runner (`heartbeat_timeout_minutes`);
 6. saves the command's stdout and stderr, with its own lines, to the job's log (`logs/attempt-<n>.log`, up to
    16 MB; the rest still reaches Vast's container log) and uploads it every minute and at exit. After a restart on
    the same machine (same attempt) it appends to the log already on disk, after a line marking the restart, and what
@@ -53,8 +72,8 @@ The runner then:
 7. reports the exit code. The scheduler destroys the machine on its next pass. If the final upload still failed
    after its retries, the exit is reported anyway (the machine mustn't bill forever) and the runner logs which of
    checkpoints and outputs were not saved, before the final log upload so the line reaches the job's log. `/exit`
-   carries only the code (with `smoke_stopped`, or `setup_error` when the command never ran, which the job's page then
-   shows), so the job still shows as finished.
+   carries the code (with `smoke_stopped`, `limit_stopped`, or `setup_error` when the command never ran, which the job's
+   page then shows) and `unsaved`, what storage doesn't have ([When files weren't saved](#when-files-werent-saved)).
 
 ## Files a job can tamper with
 
@@ -96,7 +115,7 @@ The job folder is the interface between the agent and the runner (`JobSpec` in `
 | 72 | the project's shared folder is full, or its files can't be counted. Nothing ran. The agent empties the folder |
 | 73 | the SIF file is missing, or it is not the one that Krater named. Nothing ran. The agent gets the file again |
 | 74 | the agent is for another version of the runner. Nothing ran |
-| 125 | the runner couldn't prepare the job, for example because the disk was full. Nothing ran |
+| 125 | the runner couldn't prepare the job, for example because the disk was full, and nothing ran. Or a [cluster's](clusters.md#rounds) machine has no address in a network with the others any more |
 | 1 | the runner itself failed |
 
 For 75, 70, 69, 72, 73 and 74 it sends no exit report, because Krater would then end the job rather than move it. When only
@@ -215,12 +234,26 @@ Things to know:
   job left open, and answers. Without an answer the job does not start.
 - A job may send 40,000 packets a second. The relay has the limits for bandwidth and connections.
 
+### Several GPUs
+
+The GPUs of one machine work together as usual (`torchrun --nproc-per-node 2`, NCCL). A job doesn't see the machine's
+`/sys`, so CUDA can't place memory on a NUMA node, which is what NCCL does by default since version 2.24. The runner
+therefore sets `NCCL_CUMEM_HOST_ENABLE=0`, unless the image or the job sets it: NCCL then shares memory through
+`/dev/shm`, as older versions do. Without it, NCCL ends with `Cuda failure 801 'operation not supported'`.
+
 ### Shared files
 
 Where a machine keeps files between jobs, `$KRATER_SHARED_DIR` (`/krater-shared`) is a folder for the job's project, and
-`$KRATER_SHARED_SCOPE` is `machine`: jobs of the project on the same machine see it. Otherwise neither variable is set.
+`$KRATER_SHARED_SCOPE` is `machine`: jobs of the project on the same machine see it. `$KRATER_SHARED_GB` is how much fits
+in it, for all jobs of the project there together. Otherwise none of the three is set.
 **It is a cache**: Krater may empty it at any time when no job of the project uses it. Results belong in
 `$KRATER_OUTPUT_DIR` and checkpoints in `$KRATER_CHECKPOINT_DIR`.
+
+While a job runs, the runner counts the folder about every 20 seconds. Over the limit, or when it can't be counted, the
+runner stops the job, saves its checkpoints, and asks Krater (`POST /runner/v1/shared-full`). The job goes on elsewhere,
+because another job may have filled the folder. When that ended three attempts of the job in a row, Krater answers why
+the job ends, and it fails with that reason. An attempt that ended in another way starts the count again. Without an
+answer the job goes on elsewhere.
 
 The folder is on a disk of the machine's own. A folder on a network (a scope `site`) isn't supported: the kernel shows
 every program the server's name, and nothing would count or limit what jobs write there.
@@ -236,6 +269,24 @@ if [ ! -e "$model" ]; then
 fi
 ```
 
+### A cluster's copies
+
+For a job of a [cluster](clusters.md) the agent also names the cluster's folder for checkpoint copies in `job.json`
+(`copies`, and its limit `limits.copies_bytes`). The runner writes it and no sandbox has it. In it, `<number>/step-<n>/`
+holds the files that the machine with that number saved, `step-<n>.r<round>` their list once all are there, and
+`step-<n>.new` the list of a copy that isn't complete (`runner/copies.go`).
+
+- **Limits.** The folder holds at most `copies_bytes`, which is at most the job's own disk, and no copy is added that
+  would leave less free disk than twice the disk reserve. Without at least 1 GB the job gets no folder. A copy must be
+  of a finished step, with `DONE`, and every file has a name below the step's folder and the size that was said.
+- **A round** ([clusters.md](clusters.md#rounds)). The join answer's `fetch` says for each machine which step it gets
+  and from where: 0 is storage, its own number is its own copy, which is moved back, and another number is that machine.
+  The answer `restore` comes when another machine has a runner from before copies: the runner downloads its steps from
+  storage, and joins again.
+- **Tests.** `copies_test.go`, `agentcopies_test.go`, `cluster_test.go`, and in the sandbox
+  `TestSandboxAStepIsCopiedAndComesBack`: two real sandboxes save a step, copy it to each other, one loses it, and gets
+  it back from the other. Neither job sees the folder.
+
 ### Testing the sandbox
 
 On a disposable Ubuntu 24.04 machine (a virtual machine), with no GPU, partner machine or secret:
@@ -248,7 +299,7 @@ go test -c -o runner.test . && (cd ../relay && go build -o krater-relay .)
 KRATER_DISPOSABLE=1 bash test-sandbox.sh runner.test krater-relay
 ```
 
-It takes about 10 minutes and ends with `PASS`. CI runs the same. The first line of the output has the kernel's version: a fault
+It takes about 10 minutes and ends with `PASS`. CI runs the same, split over five machines (`runner/shard.sh`). The first line of the output has the kernel's version: a fault
 can be in some kernels only, so for a partner's machine, use a virtual machine with the same kernel.
 
 - It gives the machine two more networks and a route in a table of its own, with a web server on each, and proves that
@@ -286,6 +337,7 @@ if something of the job is left, or came to the host.
   internet did not answer the job. 77: the test could not be prepared. 69, 76 and 77 say nothing against the sandbox.
 - `--echo` must answer over IPv4. The host asks it too, without a proxy, to know the address that a job must not have.
 - One test runs at a time for a folder. It removes what a test that was killed left there.
+- `--shell` gives the sandbox terminals too, and also tries to get out of a job's [shell](shell.md).
 - `--offline` leaves the internet out. Its result does not prove the machine, and says so.
 - It writes small marker files beside the job folder, in the temporary folder and in the user's home folder if the runner
   can see it, and removes them. It changes nothing else on the machine.
@@ -297,7 +349,8 @@ if something of the job is left, or came to the host.
 - **Fast writes.** A job can pass its disk limit before the next count, down to the free space that is kept.
 - **A file in a message.** A deleted file can be on its way between two programs, in a message of a Unix socket. It takes
   space, and no list of the kernel's shows it to a normal user. The free space still ends the job in time.
-- **The shared folder.** A job that fills it is given back, and can do so again. No other project loses anything.
+- **The shared folder.** A job that fills it is given back, and can do so on two more machines. No other project loses
+  anything.
 
 A project quota for each folder would close the second and the third. It needs root on the machine, and a file system
 with quotas.
@@ -315,6 +368,61 @@ with quotas.
 A runner that gets no `lifecycle` (an older Krater) or an `on_exit` it doesn't know waits, as before. A runner from
 before this field ignores it, and only ever runs under a waiting bootstrap. Until `/start` answers, the runner doesn't
 know which: one whose `/start` never gets through waits.
+
+## When storage can't be reached
+
+On 2026-12-27 the network of a partner site lost new connections for 4 to 25 minutes at a time, while open ones went on.
+Heartbeats use one connection that never rests, so Krater saw healthy machines. Uploads didn't: Go closes a connection
+after 90 idle seconds, the log goes up only if it changed and checkpoints every 10 minutes, so after one quiet minute the
+next upload needed a new connection. What the runner does about it, for a job's transfers (`jobStorageClient`):
+
+- **The connection stays open** for 12 idle minutes, with an HTTP/2 ping every 30 seconds, so that most uploads need no
+  new one. The pings are needed: Cloudflare, in front of storage, closes a silent connection after 6 to 7 minutes.
+- **While nobody answers, one attempt at a time** asks for all files that wait, each from another port, with a random
+  pause of up to 2 seconds. The log says once that there is no connection, for how long and after how many attempts,
+  again every 10 minutes, and once that storage can be reached again. It names storage, never an address.
+- **A push that failed for a reason that passes** (no connection, no answer, a 429 or 5xx) is tried again after a
+  minute, not after the whole interval.
+- **After the command** the last uploads are tried for an hour in that case, not 5 minutes. If they still fail, the job says
+  so ([below](#when-files-werent-saved)). An answer that won't change (a refusal, a full quota) still gets 5, so that
+  a rented machine doesn't bill for it. A machine that must be clear at a set time still stops uploading in time, and
+  Krater still ends a job 10 minutes past its limit, and a cluster's machine 15 minutes after its cluster ended.
+
+The agent's own transfers (images and models ahead of a job) use the older client.
+
+## When files weren't saved
+
+Krater's API can answer while storage doesn't, so the exit report says what the last uploads left behind:
+
+```json
+{"exit_code": 0, "unsaved": [{"area": "outputs", "files": 2, "bytes": 1500005}, {"area": "logs"}]}
+```
+
+- `area` is `checkpoints`, `outputs` or `logs`. It is there when the last upload of that kind failed for good. `files` and
+  `bytes` count what storage doesn't have as it is on the machine; they are left out when the runner can't tell. No names.
+- `[]` says that everything is stored. **Without the field the runner is older than it**, which isn't the same.
+- A job without outputs has nothing to upload there, so nothing fails and nothing is reported.
+
+`krater/services/saved_files.py` keeps it as `compute_jobs.saved_files` and writes every sentence about it, for the
+job's page, the lists, the API, the command and Slack. The job's state stays the command's own result. A report that
+makes no sense never keeps a job from ending.
+
+What Krater says when no such report came:
+
+| What happened | `saved_files` |
+| --- | --- |
+| The runner went silent and the job isn't run again, or Krater ended it at a limit without an answer | `unknown`, `silent` |
+| A machine of a cluster never said that its files are stored | `unknown`, `silent` |
+| An older runner's log in storage has the line that something was not saved | `lost`, only the kinds |
+| An older runner left no log in storage. Its log goes up last, so earlier uploads may have failed too | `unknown`, `no_log` |
+| An older runner's log in storage ends before the command did | `unknown`, `log_cut` |
+| Cancelled, or the command never ran | nothing: no warning |
+| A job that moved to another machine | what its last machine said |
+
+Krater reads the older runner's log once, during `/exit`, for at most 5 seconds. **What it can't tell for an older runner:**
+that outputs were lost when the log has no line about it because it was cut at 16 MB, or when storage doesn't answer
+Krater either at that moment. Then it says nothing. It also says nothing about jobs that ended before this existed. And
+if the runner can't reach Krater itself, no report comes: the job counts as silent.
 
 ## Restarts on the same machine
 
@@ -375,8 +483,8 @@ the peak** of every figure (a GPU's power limit, the memory limit and disk size 
 | CPU: cores busy, of the cores the container may use, and seconds held back by the CPU limit | the cgroup's `cpu.stat` `usage_usec` and `throttled_usec` (v1: `cpuacct.usage`, `cpu.stat` `throttled_time`), limit from `cpu.max` (v1: `cfs_quota_us`) or the cpuset |
 | Memory: working set (use less inactive file cache, as `docker stats` counts it) and limit | `memory.current`, `memory.stat`, `memory.max` (v1: `memory.usage_in_bytes` ...); with no limit, `MemTotal` |
 | Out-of-memory kills in the container (a running total) | `memory.events` `oom_kill` (v1: `memory.oom_control`) |
-| Disk: used and total of `/` | `statfs` |
-| Network: bytes in and out, and the rate | `netcount.go`, as the heartbeat reports them |
+| Disk: used and total of `/` | `statfs`; in a sandbox the last count of the disk watch, of the job's disk limit |
+| Network: bytes in and out, and the rate | `netcount.go`, as the heartbeat reports them; in a sandbox the bytes of the job's links (the relay's, and in a cluster the other machines') and of the runner's own transfers |
 | The runner's own restores and saves: bytes in and out, and the rate, by area (`inputs`, `checkpoints`, `outputs`, `workspace`, `logs`) | `transfers.go`: every storage download and upload body, counted as it is read |
 | Each GPU: name, use, memory used and total, temperature, power and power limit | below |
 
@@ -660,6 +768,7 @@ page instead.
 | `KRATER_INPUT_DIR` | The project inputs the job asked for, copied in before the command |
 | `KRATER_JOB_ID`, `KRATER_ATTEMPT` | For logs |
 | `KRATER_SMOKE` | `1` in a smoke test (`krater submit --smoke`): the command is stopped after its minutes, so take few steps |
+| `KRATER_MACHINE`, `KRATER_NODE_COUNT`, `KRATER_MASTER_ADDR` and others | Only on several machines: [clusters.md](clusters.md#what-a-member-sees) |
 | the project's secrets | Such as `HF_TOKEN`, set on the project's Compute page |
 
 The runner also sets `PYTHONUNBUFFERED=1` unless the image's environment or a project secret sets it, so a
@@ -701,13 +810,14 @@ project's files for up to 10 minutes (`krater/compute/stored_usage.py`): uploads
 reservations, so a project can't go over, and files deleted elsewhere stay counted until the next listing. Checked against SeaweedFS 4.47 on
 2026-10-11: a body of the signed size gets 200, a bigger or smaller one 403, for single PUTs and parts alike.
 Unfinished multipart uploads are aborted hourly once their job has ended (SeaweedFS lists no start time, so age
-alone can't decide). A machine can delete stored files only from its own box's workspace, while the box isn't finished, never
-checkpoints, outputs, logs or the project's inputs. The organization's Vast key never reaches a machine.
+alone can't decide). A machine can delete stored files only from its own box's workspace, while the box isn't finished, and a
+cluster's machine its own `step-<number>/` checkpoints ([clusters.md](clusters.md)); never other checkpoints, outputs,
+logs or the project's inputs. The organization's Vast key never reaches a machine.
 
 ## Tests
 
 ```bash
-docker run --rm -v "$PWD/runner:/src" -w /src golang:1.25 go test -race ./...
+docker run --rm -v "$PWD/runner:/src" -w /src golang:1.26 go test -race ./...
 ```
 
 The sandbox's own tests need a machine set up for them: see "Testing the sandbox".

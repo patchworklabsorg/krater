@@ -8,6 +8,9 @@
   (Vast) stays at 1.00x: its bids, bid raises and outbid checks are in its own dollars.
 - **Its own transfer price cap**, in place of the global one, for a provider whose data transfer prices are far from
   Vast's hosts'. Blank uses the global cap.
+- **The fixed price** of an hour of one machine, for a provider that has one (`ProviderInfo.machine_hour_microusd`:
+  partner compute). A queued job starts at the price of the day; a running one keeps the price it started at.
+- **The longest max runtime** its jobs may ask for.
 
 A provider without a row has the defaults. Every change needs an admin and a reason, and writes an `AuditEvent`.
 
@@ -17,6 +20,7 @@ project passes, narrowed by the project's own list when an admin set one (`Proje
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -24,10 +28,12 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy.orm import Session
 
 from krater import providers
+from krater.compute import relays
 from krater.config import Settings, get_settings
 from krater.models import ComputeProviderSettings, Project, ProjectComputeSettings
 from krater.models.compute_settings import MULTIPLIER_MAX_BP, MULTIPLIER_MIN_BP, MULTIPLIER_ONE_BP
-from krater.services import audit
+from krater.providers.pricing import multiply_microusd
+from krater.services import audit, quilt_events
 from krater.services.actor import Actor
 from krater.services.compute_halt import STOP_EMERGENCY, STOP_MODES, STOP_REGULAR
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
@@ -35,7 +41,7 @@ from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 AUDIT_UPDATE = "compute_provider_settings_changed"
 AUDIT_PAUSE = "compute_provider_paused"
 AUDIT_RESUME = "compute_provider_resumed"
-AUDIT_ALLOWED = "compute_project_providers_changed"
+AUDIT_ALLOWED = quilt_events.AUDIT_PROVIDERS_CHANGED
 
 #: The most a provider's own transfer cap may be, micro-dollars per GB ($1,000/TB).
 TRANSFER_CAP_MAX = 1_000_000
@@ -43,8 +49,25 @@ TRANSFER_CAP_MAX = 1_000_000
 #: The highest limit on one project's jobs at once on a provider.
 MAX_CONCURRENT = 1000
 
-#: `update`'s `max_concurrent_per_project` when the request leaves it as it is.
+#: The most machines of one cluster job anywhere (`clusterMost` in runner/cluster.go).
+CLUSTER_MOST = 64
+
+#: The highest fixed price of a machine, micro-dollars per hour ($100), and the longest max runtime (a year).
+MACHINE_HOUR_MAX = 100_000_000
+RUNTIME_MAX_MINUTES = 365 * 24 * 60
+
+#: The limits of shells in jobs (`krater.compute.job_shell`), what each is, and the most of it.
+SHELL_LIMITS = {
+    "shell_minutes": ("minutes", 8 * 60),
+    "shell_idle_minutes": ("minutes", 60),
+    "shell_max_mb": ("MB", 100 * 1024),
+}
+
+#: What `update` gets for a setting that the request leaves as it is.
 UNCHANGED = object()
+
+LEND_MOST = 256
+RELAY_SHARES_HINT = f"Enter 2 to {relays.MOST} whole numbers from 0 to 100, such as 70, 30, and not all 0."
 
 
 @dataclass(frozen=True)
@@ -55,6 +78,22 @@ class ProviderSettings:
     price_multiplier_bp: int = MULTIPLIER_ONE_BP
     transfer_cap_microusd_per_gb: int | None = None
     max_concurrent_per_project: int | None = None
+    machine_hour_microusd: int | None = None
+    max_runtime_minutes: int | None = None
+    max_cluster_machines: int | None = None
+    cluster_holds_machines: bool = True
+    cluster_stops_to_replace: bool = True
+    cluster_stops_to_start: bool = False
+    cluster_wait_is_free: bool = False
+    relay_shares: list[int] | None = None
+    share_port: int | None = None
+    share_copies: int | None = None
+    lend_most: int | None = None
+    lend_keep: int | None = None
+    shells: bool = False
+    shell_minutes: int | None = None
+    shell_idle_minutes: int | None = None
+    shell_max_mb: int | None = None
     paused_at: datetime | None = None
     paused_mode: str | None = None
     paused_reason: str | None = None
@@ -81,6 +120,20 @@ def get(session: Session, provider: str) -> ProviderSettings:
         price_multiplier_bp=row.price_multiplier_bp,
         transfer_cap_microusd_per_gb=row.transfer_cap_microusd_per_gb,
         max_concurrent_per_project=row.max_concurrent_per_project,
+        machine_hour_microusd=row.machine_hour_microusd,
+        max_runtime_minutes=row.max_runtime_minutes,
+        max_cluster_machines=row.max_cluster_machines,
+        cluster_holds_machines=row.cluster_holds_machines,
+        cluster_stops_to_replace=row.cluster_stops_to_replace,
+        cluster_stops_to_start=row.cluster_stops_to_start,
+        cluster_wait_is_free=row.cluster_wait_is_free,
+        relay_shares=row.relay_shares,
+        share_port=row.share_port,
+        share_copies=row.share_copies,
+        lend_most=row.lend_most,
+        lend_keep=row.lend_keep,
+        shells=row.shells,
+        **{name: getattr(row, name) for name in SHELL_LIMITS},
         paused_at=row.paused_at,
         paused_mode=row.paused_mode,
         paused_reason=row.paused_reason,
@@ -91,6 +144,46 @@ def transfer_cap(session: Session, provider: str, global_cap: int | None) -> int
     """The transfer price cap for `provider`: its own when set, else `global_cap` (the project's policy)."""
     own = get(session, provider).transfer_cap_microusd_per_gb
     return own if own is not None else global_cap
+
+
+def machine_price(session: Session, provider: str) -> int | None:
+    """The provider's own fixed price of an hour of one machine, or `None` when its machines have their own prices."""
+    info = providers.info(provider)
+    if info is None or info.machine_hour_microusd is None:
+        return None
+    own = get(session, provider).machine_hour_microusd
+    return own if own is not None else info.machine_hour_microusd
+
+
+def machine_rate(session: Session, provider: str) -> int | None:
+    """`machine_price` as a budget counts it: times the provider's multiplier, as every offer's price is."""
+    price = machine_price(session, provider)
+    return None if price is None else multiply_microusd(price, get(session, provider).price_multiplier_bp)
+
+
+def max_runtime(session: Session | None, provider: str) -> int:
+    """The longest max runtime, in minutes, a job on `provider` may ask for."""
+    own = get(session, provider).max_runtime_minutes if session is not None else None
+    if own is not None:
+        return own
+    info = providers.info(provider)
+    return info.max_runtime_minutes if info is not None else providers.DEFAULT_MAX_RUNTIME_MINUTES
+
+
+def max_cluster_machines(session: Session | None, provider: str) -> int | None:
+    """The most machines one job on `provider` may have at once, or `None` when it runs no cluster jobs."""
+    info = providers.info(provider)
+    if info is None or not info.clusters or session is None:
+        return None
+    return get(session, provider).max_cluster_machines
+
+
+def runtime_text(minutes: int) -> str:
+    """A longest runtime for people: "30 days", "36 hours", "90 minutes"."""
+    for size, unit in ((24 * 60, "day"), (60, "hour"), (1, "minute")):
+        if minutes % size == 0 and (minutes >= 2 * size or size == 1):
+            return f"{minutes // size} {unit}" + ("" if minutes == size else "s")
+    raise AssertionError("every whole number of minutes is a number of minutes")
 
 
 def multiplier_text(settings: ProviderSettings, title: str) -> str | None:
@@ -147,10 +240,29 @@ def update(
     transfer_cap_microusd_per_gb: int | None,
     reason: str,
     max_concurrent_per_project=UNCHANGED,
+    machine_hour_microusd=UNCHANGED,
+    max_runtime_minutes=UNCHANGED,
+    max_cluster_machines=UNCHANGED,
+    cluster_holds_machines=UNCHANGED,
+    cluster_stops_to_replace=UNCHANGED,
+    cluster_stops_to_start=UNCHANGED,
+    cluster_wait_is_free=UNCHANGED,
+    relay_shares=UNCHANGED,
+    share_port=UNCHANGED,
+    share_copies=UNCHANGED,
+    lend_most=UNCHANGED,
+    lend_keep=UNCHANGED,
+    shells=UNCHANGED,
+    shell_limits: Mapping[str, int | None] | None = None,
 ) -> None:
-    """Set `provider`'s multiplier, its own transfer cap (`None`: the global one) and, when given, its limit on one
-    project's jobs at once (`None`: none). New rentals use them; machines already rented keep the multiplier they were
-    rented at."""
+    """Set `provider`'s multiplier and its own transfer cap (`None`: the global one). When given, also its limit on one
+    project's jobs at once (`None`: none), its fixed price, its longest max runtime (`None`: the defaults), the most
+    machines of one job (`None`: no cluster jobs), what Krater may do for a cluster (docs/compute/clusters.md "The
+    queue"), each relay server's share of the jobs (`None`: all use the first), the port on which its machines pass
+    models on to each other (`None`: they don't), how many of them keep a model that no job uses (`None`: one), how many
+    machines Krater lends to staging by itself (`None`: none) and keeps free here (`krater.partner.loans`), whether its
+    jobs may have a shell, and `SHELL_LIMITS` (`None`: the default). New rentals use them; machines already rented keep
+    the price and the multiplier they were rented at."""
     info, reason = _require(actor, provider, reason)
     errors: dict[str, str] = {}
     if not (MULTIPLIER_MIN_BP <= price_multiplier_bp <= MULTIPLIER_MAX_BP):
@@ -164,20 +276,80 @@ def update(
     concurrent_set = max_concurrent_per_project is not UNCHANGED and max_concurrent_per_project is not None
     if concurrent_set and not (1 <= max_concurrent_per_project <= MAX_CONCURRENT):
         errors["max_concurrent"] = f"Enter a whole number from 1 to {MAX_CONCURRENT}, or leave it blank for none."
+    if machine_hour_microusd is not UNCHANGED and machine_hour_microusd is not None:
+        if info.machine_hour_microusd is None:
+            errors["machine_hour"] = f"{info.title}'s machines have their own prices."
+        elif not 1 <= machine_hour_microusd <= MACHINE_HOUR_MAX:
+            errors["machine_hour"] = "Enter a price above $0 and up to $100 an hour, or leave it blank."
+    runtime_set = max_runtime_minutes is not UNCHANGED and max_runtime_minutes is not None
+    if runtime_set and not 1 <= max_runtime_minutes <= RUNTIME_MAX_MINUTES:
+        errors["max_runtime"] = "Enter a longest runtime of up to 365 days, or leave it blank."
+    clusters_set = max_cluster_machines is not UNCHANGED and max_cluster_machines is not None
+    if clusters_set and not info.clusters:
+        errors["max_cluster_machines"] = f"{info.title} runs each job on one machine."
+    elif clusters_set and not 2 <= max_cluster_machines <= CLUSTER_MOST:
+        errors["max_cluster_machines"] = f"Enter a whole number from 2 to {CLUSTER_MOST}, or leave it blank for none."
+    if relay_shares is not UNCHANGED and relay_shares is not None:
+        if not info.relay:
+            errors["relay_shares"] = f"{info.title}'s jobs use no relay."
+        elif not relays.fine(relay_shares):
+            errors["relay_shares"] = RELAY_SHARES_HINT
+    if share_port is not UNCHANGED and share_port is not None:
+        if not info.relay:
+            errors["share_port"] = f"{info.title}'s machines can't pass models on to each other."
+        elif not 1024 <= share_port <= 65535:
+            errors["share_port"] = "Enter a port from 1024 to 65535, or leave it blank to turn this off."
+    if share_copies is not UNCHANGED and share_copies is not None:
+        if not info.relay:
+            errors["share_copies"] = f"{info.title}'s machines can't pass models on to each other."
+        elif not 1 <= share_copies <= 64:
+            errors["share_copies"] = "Enter a whole number from 1 to 64, or leave it blank for 1."
+    for name, value in {"lend_most": lend_most, "lend_keep": lend_keep}.items():
+        if value is UNCHANGED or value is None:
+            continue
+        if not info.clusters:
+            errors[name] = f"{info.title}'s machines can't be lent."
+        elif not 0 <= value <= LEND_MOST:
+            errors[name] = f"Enter a whole number from 0 to {LEND_MOST}, or leave it blank."
+    if shells is not UNCHANGED and shells and not info.shells:
+        errors["shells"] = f"{info.title}'s jobs can't have a shell."
+    shell_limits = dict(shell_limits or {})
+    for name, value in shell_limits.items():
+        what, most = SHELL_LIMITS[name]
+        if value is not None and not 1 <= value <= most:
+            errors[name] = f"Enter 1 to {most:,} {what}, or leave it blank."
     if errors:
         raise ValidationFailed(errors)
     row = _row(session, provider)
     before = {"price_multiplier_bp": row.price_multiplier_bp, "transfer_cap": row.transfer_cap_microusd_per_gb}
     after = {"price_multiplier_bp": price_multiplier_bp, "transfer_cap": transfer_cap_microusd_per_gb}
-    if max_concurrent_per_project is not UNCHANGED:
-        before["max_concurrent_per_project"] = row.max_concurrent_per_project
-        after["max_concurrent_per_project"] = max_concurrent_per_project
+    own = {
+        "max_concurrent_per_project": max_concurrent_per_project,
+        "machine_hour_microusd": machine_hour_microusd,
+        "max_runtime_minutes": max_runtime_minutes,
+        "max_cluster_machines": max_cluster_machines,
+        "cluster_holds_machines": cluster_holds_machines,
+        "cluster_stops_to_replace": cluster_stops_to_replace,
+        "cluster_stops_to_start": cluster_stops_to_start,
+        "cluster_wait_is_free": cluster_wait_is_free,
+        "relay_shares": relay_shares,
+        "share_port": share_port,
+        "share_copies": share_copies,
+        "lend_most": lend_most,
+        "lend_keep": lend_keep,
+        "shells": shells,
+        **shell_limits,
+    }
+    for name, value in own.items():
+        if value is not UNCHANGED:
+            before[name], after[name] = getattr(row, name), value
     if before == after:
         return
     row.price_multiplier_bp = price_multiplier_bp
     row.transfer_cap_microusd_per_gb = transfer_cap_microusd_per_gb
-    if max_concurrent_per_project is not UNCHANGED:
-        row.max_concurrent_per_project = max_concurrent_per_project
+    for name, value in own.items():
+        if value is not UNCHANGED:
+            setattr(row, name, value)
     row.updated_by_id = actor.user.id
     audit.record(
         session, actor, AUDIT_UPDATE, payload={"provider": provider, "before": before, "after": after}, reason=reason
@@ -250,10 +422,12 @@ def set_allowed(session: Session, actor: Actor, project: Project, names: list[st
         if unknown:
             raise ValidationFailed({"allowed_providers": f"No provider is called {', '.join(map(repr, unknown))}."})
         names = sorted(set(names))
+    # The lock that `quilt_events.sync_project` takes, before any write here: the spend loop could deadlock with it.
+    session.refresh(project, with_for_update=True)
+    row = session.get(ProjectComputeSettings, project.id, populate_existing=True)
     before = allowed_for(session, project)
     if before == names:
         return
-    row = session.get(ProjectComputeSettings, project.id)
     if row is None:
         row = ProjectComputeSettings(project_id=project.id)
         session.add(row)
@@ -267,7 +441,28 @@ def set_allowed(session: Session, actor: Actor, project: Project, names: list[st
         payload={"before": before, "after": names},
         reason=reason.strip(),
     )
-    session.flush()
+    # Quilt sets cash aside only for a project that may use a cash provider.
+    quilt_events.sync_project(session, project)
+
+
+def allows(session: Session, project: Project, info: providers.ProviderInfo) -> bool:
+    """Whether `project`'s list lets it use `info`. An `opt_in` provider needs the list to name it."""
+    allowed = allowed_for(session, project)
+    return project.admin_test or (not info.opt_in if allowed is None else info.name in allowed)
+
+
+def lets_cluster(session: Session, project: Project, info: providers.ProviderInfo, machines: int) -> str | None:
+    """Why a cluster of `project` may not start on `info` now, for its page, or None. An admin may have changed the
+    settings since it was queued."""
+    most = max_cluster_machines(session, info.name)
+    if most is None:
+        return "Waiting: an admin turned off jobs on several machines. It can start once they are on again."
+    if machines > most:
+        return f"Waiting: an admin now allows a job {most} machines at most, and this one needs {machines}."
+    if not allows(session, project, info):
+        title = info.title_for(session, project)
+        return f"Waiting: the project may not use {title} any more. It can start once an admin allows it again."
+    return None
 
 
 @dataclass(frozen=True)
@@ -283,13 +478,20 @@ class Choice:
         return self.info.name
 
 
+#: Members never read about a provider that their project may not use, so this names none.
+NOWHERE = "This project has nowhere to run jobs yet. Ask a Krater admin to turn on compute for it."
+
+
 def choices(
     session: Session, weave_client: object, project: Project, *, settings: Settings | None = None
 ) -> list[Choice]:
     """Every enabled provider, in the order configured, with what stops `project` using it: the project's allowed
     list (an `opt_in` provider needs the project's own list to name it), then the provider's own gates
     (`ProviderInfo.gates`)."""
-    allowed = allowed_for(session, project)
+    # An admin's test project may use every provider: trying each one is what it's for (`krater.services.admin_tests`).
+    allowed = [info.name for info in providers.enabled(settings or get_settings())] if project.admin_test else None
+    if allowed is None:
+        allowed = allowed_for(session, project)
     found = []
     for info in providers.enabled(settings or get_settings()):
         title = info.title_for(session, project)
@@ -302,6 +504,13 @@ def choices(
             refused = info.gates(session, weave_client, project)
         found.append(Choice(info=info, title=title, refused=refused))
     return found
+
+
+def usable(
+    session: Session, weave_client: object, project: Project, *, settings: Settings | None = None
+) -> list[Choice]:
+    """The `choices` that `project` may use: the only ones the job form shows."""
+    return [each for each in choices(session, weave_client, project, settings=settings) if each.refused is None]
 
 
 def resolve(
@@ -321,7 +530,7 @@ def resolve(
     if requested:
         match = next((c for c in found if c.name == requested), None)
         if match is None:
-            names = ", ".join(c.name for c in found)
+            names = ", ".join(c.name for c in found if c.refused is None) or "another provider"
             raise ValidationFailed({"provider": f"Krater Compute doesn't run on {requested!r} here. Choose {names}."})
         if match.refused is not None:
             raise ValidationFailed({"provider": match.refused})
@@ -330,8 +539,7 @@ def resolve(
     if len(usable) == 1:
         return usable[0].info
     if not usable:
-        reasons = " ".join(dict.fromkeys(c.refused for c in found if c.refused))
-        raise ValidationFailed({"provider": reasons or "This project may use no provider."})
+        raise ValidationFailed({"provider": NOWHERE})
     names = ", ".join(c.name for c in usable)
     raise ValidationFailed({"provider": f"Choose where the job runs: {names}."})
 
@@ -355,4 +563,11 @@ __all__ = [
     "set_allowed",
     "transfer_cap",
     "update",
+    "machine_price",
+    "machine_rate",
+    "lets_cluster",
+    "max_cluster_machines",
+    "max_runtime",
+    "runtime_text",
+    "usable",
 ]

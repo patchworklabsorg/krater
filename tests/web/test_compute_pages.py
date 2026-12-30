@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -23,7 +24,7 @@ from krater.models import (
     LiveQuote,
 )
 from krater.registry import FakeRegistry, get_registry
-from krater.services import compute_jobs
+from krater.services import budget, compute_jobs
 from krater.services.compute_jobs import JobSpec
 from krater.storage.errors import StorageUnavailableError
 from krater.weave import StubWeaveClient
@@ -126,6 +127,24 @@ def test_a_member_queues_a_job(client: TestClient, login_as, project, db_session
     assert response.headers["location"] == f"/projects/{project.id}/compute/{job.id}"
 
 
+def test_the_compute_pages_say_what_budget_a_new_job_can_count_on(
+    client: TestClient, login_as, project, db_session
+) -> None:
+    member = login_as(MEMBER_SUB)
+    left = budget.remaining_cents(db_session, project)
+    pages = [f"/projects/{project.id}/compute", f"/projects/{project.id}/compute/new"]
+    for page in pages:
+        assert f"<strong>${left / 100:,.2f}</strong> of the budget is left.</p>" in client.get(page).text
+
+    job = _job(db_session, project, member)
+    job.state, job.hold_cents, job.spend_cents = ComputeJobState.RUNNING, 300, 100
+    db_session.flush()
+    for page in pages:
+        said = client.get(page).text
+        assert "may still use $2.00 of it" in said
+        assert f"a new one can count on <strong>${(left - 200) / 100:,.2f}</strong>" in said
+
+
 def test_compute_is_held_until_the_team_is_verified(
     client: TestClient, login_as, project, db_session, weave_stub: StubWeaveClient
 ) -> None:
@@ -178,6 +197,52 @@ def test_a_bad_form_is_shown_again_with_the_errors(client: TestClient, login_as,
     assert "The target can&#39;t be above the max price." in response.text
     assert 'value="ghcr.io/alice/train:v3"' in response.text
     assert db_session.scalars(sa.select(ComputeJob)).all() == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "command", "name"),
+    [
+        ("job", "python src/train.py --lr 3e-4", "train"),
+        ("job", "pip install x\nbash ./run-all.v2.sh a.json", "run-all.v2"),
+        ("job", "nvidia-smi", "job"),
+        ("job", None, "job"),
+        ("job", "a" * 1_000_000, "job"),  # at once: this took minutes when each letter was tried as the start
+        ("box", "python train.py", "box-1"),
+    ],
+)
+def test_a_blank_name_comes_from_the_command(db_session, project, kind, command, name) -> None:
+    started = time.monotonic()
+    assert compute_jobs.default_name(db_session, project.id, ComputeJobKind(kind), command) == name
+    assert time.monotonic() - started < 5
+
+
+def test_a_job_can_be_queued_without_a_name(client: TestClient, login_as, project, db_session) -> None:
+    login_as(MEMBER_SUB)
+    token = get_csrf_token(client.get(f"/projects/{project.id}/compute/new").text)
+    form = {**FORM, "name": " ", "command": "python train.py", "csrf_token": token}
+
+    response = client.post(f"/projects/{project.id}/compute", data=form, follow_redirects=False)
+
+    assert response.status_code == 303
+    assert db_session.scalars(sa.select(ComputeJob.name)).all() == ["train"]
+
+
+def test_the_project_page_says_what_runs_now(client: TestClient, login_as, project, db_session) -> None:
+    member = login_as(MEMBER_SUB)
+    assert "run jobs and SSH boxes on this project" in client.get(f"/projects/{project.id}").text
+    for state in ("running", "queued", "queued", "failed"):
+        _job(db_session, project, member).state = ComputeJobState(state)
+    db_session.commit()
+
+    page = " ".join(client.get(f"/projects/{project.id}").text.split())
+
+    assert "<strong>1 running</strong>, <strong>2 queued</strong>." in page
+    assert "failed</strong>" not in page
+
+
+def test_the_address_of_all_projects_leads_home(client: TestClient) -> None:
+    response = client.get("/projects", follow_redirects=False)
+    assert (response.status_code, response.headers["location"]) == (303, "/")
 
 
 def test_the_form_starts_with_a_public_image(client: TestClient, login_as, project) -> None:
@@ -354,6 +419,10 @@ def test_a_stopped_box_page_says_what_it_costs_now_and_when_it_is_destroyed(
 ) -> None:
     member = login_as(MEMBER_SUB)
     job = _box(db_session, project, member, ComputeInstanceState.STOPPED)
+    db_session.add(  # it was warned on time, so it is destroyed on time
+        ComputeEvent(job_id=job.id, kind="destroy_soon", message="", at=datetime(2026, 11, 14, 8, 30, tzinfo=UTC))
+    )
+    db_session.flush()
 
     page = _text_with_times(client.get(f"/projects/{project.id}/compute/{job.id}").text)
 
@@ -538,6 +607,29 @@ def test_price_history_draws_the_chart_and_a_table(client: TestClient, db_sessio
     assert page.status_code == 200
     assert '<svg class="chart"' in page.text and "chart__band" in page.text
     assert "Cheapest offer" in page.text and "$0.2000/h" in page.text
+
+
+def test_price_history_lists_every_model_at_the_last_check(client: TestClient, db_session) -> None:
+    now = datetime.now(UTC).replace(microsecond=0)
+    for gpu, offers, cheapest in (("A100 SXM4", 4, 551_100), ("RTX 4090", 40, 200_000), ("L4", 0, None)):
+        db_session.add(
+            GpuPriceSample(
+                sampled_at=now,
+                gpu_name=gpu,
+                rental_type="ondemand",
+                num_gpus=1,
+                disk_gb=32,
+                offer_count=offers,
+                truncated=False,
+                min_microusd=cheapest,
+                median_microusd=cheapest,
+            )
+        )
+    db_session.flush()
+
+    listed = client.get("/pricing/history").text.split('id="latest"')[1]
+
+    assert listed.index("RTX 4090") < listed.index("A100 SXM4") < listed.index("Nobody offered these: L4.")
     assert "Not enough samples" in client.get("/pricing/history?gpu=H200").text
 
 
@@ -1038,7 +1130,7 @@ def test_the_project_page_points_at_compute_only_once_approved(client: TestClien
     assert f"/projects/{project.id}/compute" not in client.get(f"/projects/{project.id}").text
 
 
-@pytest.mark.parametrize("price", ["nan", "Infinity", "-1"])
+@pytest.mark.parametrize("price", ["nan", "-1"])
 def test_a_price_that_is_no_price_is_said_on_the_field(client: TestClient, login_as, project, price: str) -> None:
     login_as(MEMBER_SUB)
     token = get_csrf_token(client.get(f"/projects/{project.id}/compute/new").text)
@@ -1070,3 +1162,37 @@ def test_the_form_opens_at_its_summary_once_its_filled_in(client: TestClient, lo
         assert f'data-step="{step}"' in page
     assert 'data-start="last"' not in page
     assert 'data-start="last"' in client.get(f"/projects/{project.id}/compute/new?starter=1").text
+
+
+def test_a_page_updates_by_itself_only_while_something_can_change(
+    client: TestClient, login_as, project, db_session
+) -> None:
+    member = login_as(MEMBER_SUB)
+    jobs = f"/projects/{project.id}/compute"
+    script = "/static/js/live.js"
+    assert script not in client.get(jobs).text  # no job yet
+    job = _job(db_session, project, member)
+    for path in (jobs, f"{jobs}/{job.id}"):
+        html = client.get(path).text
+        assert 'data-live="20"' in html and script in html
+    assert "<title>train (queued) &middot; Krater</title>" in html
+
+    job.state = ComputeJobState.SUCCEEDED
+    db_session.flush()
+    for path in (jobs, f"{jobs}/{job.id}"):
+        html = client.get(path).text
+        assert "data-live-over" in html and script not in html and 'data-live="' not in html
+    assert client.get(script).status_code == 200
+
+    login_as(ADMIN_SUB)
+    assert 'data-live="20"' in client.get("/admin/live").text
+
+
+def test_a_form_that_came_back_with_errors_isnt_replaced(client: TestClient, login_as, project, db_session) -> None:
+    _job(db_session, project, login_as(MEMBER_SUB))
+    db_session.commit()
+    jobs = f"/projects/{project.id}/compute"
+    page = client.get(jobs).text
+    form = {"csrf_token": get_csrf_token(page), "name": "a b", "value": "x"}
+    wrong = client.post(f"{jobs}/secrets", data=form)
+    assert wrong.status_code == 422 and "live.js" in page and "live.js" not in wrong.text

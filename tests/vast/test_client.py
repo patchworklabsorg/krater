@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from krater.config import Settings
+from krater.providers import Phase
 from krater.vast import (
     CreateInstance,
     FakeVast,
@@ -124,12 +125,12 @@ def test_search_never_asks_for_more_than_vasts_cap(client: VastClient, fake: Fak
 
 
 def test_create_returns_only_the_id_and_drops_the_instance_key(client: VastClient, fake: FakeVast) -> None:
-    instance_id = _create(client, bid_price=Decimal("0.055"), env={"HF_TOKEN": "hf_secret value"}, ports=(22,))
+    instance_id = _create(client, bid_price=Decimal("0.055"), env={"HF_TOKEN": "hf_secret value"})
 
     assert isinstance(instance_id, str) and instance_id.isdigit()
     assert fake.instances[instance_id]["label"] == "krater-test"
     # Env values are shell-quoted Docker flags.
-    assert fake.instances[instance_id]["env"] == "-e 'HF_TOKEN=hf_secret value' -p 22:22"
+    assert fake.instances[instance_id]["env"] == "-e 'HF_TOKEN=hf_secret value'"
     assert fake.instances[instance_id]["is_bid"] is True
 
 
@@ -166,7 +167,7 @@ def test_show_list_and_unknown_ids(client: VastClient, fake: FakeVast) -> None:
     fake.set_status(instance_id, "running", gpu_util=99.9)
 
     shown = client.show_instance(instance_id)
-    assert shown is not None and shown.is_running and shown.gpu_util == pytest.approx(99.9)
+    assert shown is not None and shown.phase is Phase.RUNNING and shown.gpu_util == pytest.approx(99.9)
     assert shown.machine_id == "501"
     assert client.show_instance(1) is None
     assert [i.id for i in client.list_instances()] == [instance_id]
@@ -232,13 +233,6 @@ def test_a_redirect_is_an_error_and_is_never_followed(fake: FakeVast) -> None:
         redirecting.destroy_instance(instance_id)
 
 
-def test_the_v0_instance_list_is_gone(fake: FakeVast) -> None:
-    client = fake.client()
-    with pytest.raises(VastRequestFailedError) as excinfo:
-        client._request("GET", "/api/v0/instances/")
-    assert excinfo.value.status_code == 410
-
-
 def test_a_wrong_key_is_refused(fake: FakeVast) -> None:
     wrong = VastClient("not-the-key", http_client=httpx.Client(transport=fake.transport()))
 
@@ -283,24 +277,18 @@ NO_INSTANCES = httpx.Response(200, json={"instances": []})
 
 
 @pytest.mark.parametrize(
-    "failure",
+    ("call", "failure"),
     [
-        httpx.ReadTimeout("slow"),
-        httpx.RemoteProtocolError("closed"),
-        httpx.ConnectError("no route"),
-        httpx.Response(502, text="bad gateway"),
-        httpx.Response(408, text="timeout"),
-        httpx.Response(200, text="<html>Down for maintenance</html>"),
-    ],
-)
-@pytest.mark.parametrize(
-    "call",
-    [
-        lambda c: c.list_instances(),
-        lambda c: c.stop_instance("5"),
-        lambda c: c.start_instance("5"),
-        lambda c: c.destroy_instance("5"),
-        lambda c: c.change_bid("5", Decimal("0.05")),
+        (lambda c: c.list_instances(), httpx.ReadTimeout("slow")),
+        (lambda c: c.stop_instance("5"), httpx.ReadTimeout("slow")),
+        (lambda c: c.start_instance("5"), httpx.ReadTimeout("slow")),
+        (lambda c: c.destroy_instance("5"), httpx.ReadTimeout("slow")),
+        (lambda c: c.change_bid("5", Decimal("0.05")), httpx.ReadTimeout("slow")),
+        (lambda c: c.list_instances(), httpx.RemoteProtocolError("closed")),
+        (lambda c: c.list_instances(), httpx.ConnectError("no route")),
+        (lambda c: c.list_instances(), httpx.Response(502, text="bad gateway")),
+        (lambda c: c.list_instances(), httpx.Response(408, text="timeout")),
+        (lambda c: c.list_instances(), httpx.Response(200, text="<html>Down for maintenance</html>")),
     ],
 )
 def test_a_call_that_is_safe_to_repeat_is_repeated(call, failure) -> None:
@@ -454,15 +442,6 @@ def test_an_offer_without_its_prices_is_left_out_not_free() -> None:
     client, _ = _answering(httpx.Response(200, json={"offers": [bad]}))
     with pytest.raises(VastUnavailableError, match="none of the 1 offers"):
         client.search_offers(query)
-
-
-def test_a_network_error_is_unavailable() -> None:
-    def boom(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("no route")
-
-    client = VastClient("k", http_client=httpx.Client(transport=httpx.MockTransport(boom)))
-    with pytest.raises(VastUnavailableError):
-        client.list_instances()
 
 
 # -- Logs and charges --------------------------------------------------------------------------------

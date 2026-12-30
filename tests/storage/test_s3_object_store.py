@@ -7,10 +7,13 @@ from __future__ import annotations
 import base64
 import io
 import json
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import boto3
 import pytest
 from botocore import UNSIGNED
+from botocore.awsrequest import AWSResponse
 from botocore.client import Config as BotoConfig
 from botocore.exceptions import EndpointConnectionError
 from botocore.response import StreamingBody
@@ -309,6 +312,19 @@ def test_list_prefix_and_multipart_round_trip(clients) -> None:
     assert upload_id == "u9"
 
 
+def test_when_the_newest_part_of_an_upload_arrived(clients) -> None:
+    settings, internal, public = clients
+    store = S3ObjectStore(settings, bucket="krater-compute", internal_client=internal, public_client=public)
+    asked = {"Bucket": "krater-compute", "Key": "k", "UploadId": "u"}
+    first, second = datetime(2026, 12, 1, tzinfo=UTC), datetime(2026, 12, 2, tzinfo=UTC)
+    with Stubber(internal) as stub:
+        parts = [{"PartNumber": 1, "LastModified": second}, {"PartNumber": 2, "LastModified": first}]
+        stub.add_response("list_parts", {"Parts": parts, "IsTruncated": False}, asked)
+        stub.add_response("list_parts", {"IsTruncated": False}, asked)
+        stub.add_client_error("list_parts", "NoSuchUpload")
+        assert [store.last_part_at("k", upload_id="u") for _ in range(3)] == [second, None, None]
+
+
 def test_presigned_puts_and_parts_sign_their_content_length(clients) -> None:
     settings, internal, public = clients
     store = S3ObjectStore(settings, bucket="krater-compute", internal_client=internal, public_client=public)
@@ -460,13 +476,17 @@ def test_the_privacy_check_asks_both_addresses_without_a_login() -> None:
     assert [client.meta.endpoint_url for client in S3ObjectStore(local)._anonymous] == ["http://internal-storage:8333"]
 
 
-def test_behind_the_egress_proxy_only_the_public_address_goes_through_it() -> None:
+@pytest.mark.parametrize("hosted", [False, True])
+def test_behind_the_egress_proxy_https_goes_through_it(hosted) -> None:
+    """The import worker has no other way to a hosted service, which has one address for everyone."""
     settings = _settings().model_copy(update={"compute_image_egress_proxy": "http://egress-proxy:3128"})
-    proxies = {client.meta.endpoint_url: client.meta.config.proxies for client in S3ObjectStore(settings)._anonymous}
-    assert proxies == {
-        settings.s3_endpoint_url: None,
-        settings.s3_public_endpoint_url: {"https": "http://egress-proxy:3128"},
-    }
+    if hosted:
+        settings = settings.model_copy(update={"s3_endpoint_url": settings.s3_public_endpoint_url})
+    store = S3ObjectStore(settings)
+    # botocore uses it for addresses of that scheme only.
+    clients = [*store._anonymous, store._internal, store._public]
+    assert len(clients) == (3 if hosted else 4)
+    assert all(client.meta.config.proxies == {"https": "http://egress-proxy:3128"} for client in clients)
 
 
 @pytest.mark.parametrize("read", ["read_prefix", "read_tail"])
@@ -503,12 +523,49 @@ def test_iter_bytes_reads_in_pieces_and_names_a_missing_object(clients) -> None:
             list(store.iter_bytes("k"))
 
 
-def test_aborting_an_upload_that_is_gone_is_no_error(clients) -> None:
+def test_uploads_carry_no_checksum_of_boto3s_own() -> None:
+    """R2 refuses some of those headers."""
+    sent = []
+    store = S3ObjectStore(_settings())
+
+    def keep(request, **_) -> AWSResponse:
+        sent.append(request.headers)
+        return AWSResponse(request.url, 200, {}, SimpleNamespace(stream=lambda: iter([b""])))
+
+    store._internal.meta.events.register("before-send.s3", keep)
+    store._public.meta.events.register("before-send.s3", keep)
+    store.put_bytes("k", b"x")
+    assert sent and not [name for name in sent[0] if "checksum" in name.lower()]
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_a_bad_request_is_a_refusal_only_if_a_login_reads_the_object(clients, there) -> None:
+    """R2 answers 400 to a request without a login."""
+    settings, internal, public = clients
+    anonymous = _client(settings.s3_endpoint_url)
+    store = S3ObjectStore(settings, internal_client=internal, public_client=public, anonymous_clients=[anonymous])
+
+    with Stubber(internal) as stubber, Stubber(anonymous) as stranger:
+        stubber.add_response("put_object", {})
+        stranger.add_client_error("get_object", service_error_code="InvalidArgument", http_status_code=400)
+        if there:
+            stubber.add_response("head_object", {"ContentLength": 0})
+            assert store.refuses_anonymous_reads("k")
+        else:
+            stubber.add_client_error("head_object", service_error_code="404", http_status_code=404)
+            with pytest.raises(StorageUnavailableError):
+                store.refuses_anonymous_reads("k")
+
+
+def test_the_access_check_asks_nothing_of_the_bucket_itself(clients) -> None:
+    """A login for a hosted bucket may read and write files, and can't ask for the bucket or change it."""
     settings, internal, public = clients
     store = S3ObjectStore(settings, internal_client=internal, public_client=public)
-    with Stubber(internal) as stub:
-        stub.add_client_error("abort_multipart_upload", "NoSuchUpload", http_status_code=404)
-        store.abort_multipart_upload("k", upload_id="gone")
-        stub.add_client_error("abort_multipart_upload", "SlowDown", http_status_code=503)
-        with pytest.raises(StorageUnavailableError):
-            store.abort_multipart_upload("k", upload_id="u")
+    here = {"Bucket": settings.s3_bucket, "Key": "setup-check"}
+    with Stubber(internal) as stubber:
+        stubber.add_response("put_object", {})
+        stubber.add_response("delete_object", {}, here)
+        store.check_access()
+        stubber.add_client_error("put_object", service_error_code="NoSuchBucket", http_status_code=404)
+        with pytest.raises(StorageUnavailableError, match="NoSuchBucket"):
+            store.check_access()

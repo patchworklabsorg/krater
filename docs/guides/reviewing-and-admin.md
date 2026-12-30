@@ -28,7 +28,7 @@ Members' side of all this: [Using Krater](using-krater.md) and [Running jobs and
     review, and then the decision.
   - `ganymede-rev-<project>-…`, reviewers only, never anyone on the team: talk among yourselves here. The review
     message is posted here: the stage, the amount asked for, the one-sentence summary, and **Approve** and **Reject**
-    buttons. Reject asks for a reason in a dialog. If you join or are invited to the team, you're taken out of it.
+    buttons. Reject asks for a reason in a dialog. Krater posts the decision in both channels, however it was made. If you join or are invited to the team, you're taken out of it.
 
   Accounts an admin lists in `KRATER_SLACK_EXTRA_MEMBER_IDS` (a bot, a shared account) are in both, with no say in
   reviews.
@@ -242,6 +242,26 @@ project's Slack channel so reviewers see it.
 Every change to the compute shows in the project page's **Compute changes** card, with its reason, to the team,
 reviewers and admins. To change the team's answers, use **Edit application** (see "Editing an application").
 
+**A team's stuck job.** On the page of a queued, failed or cancelled job, **Start a changed copy** queues it again with
+another number of machines, disk, max runtime or command. Use it when a job waits for more than there is, such as 12 machines
+where 10 fit. You don't join the team, so you can still review the project.
+
+- If the old job is still queued, it's cancelled at the same time and the copy takes its place in the queue. If Krater
+  refuses the copy, the old job stays. A job that is to be cancelled after its max wait starts at the end of the queue instead, so
+  that its wait starts anew.
+- The copy runs on the project's budget and gets its secrets. Everything that stops the team's own jobs stops it too: budget,
+  spending caps, funding holds, verification, file approval and the providers the project may use.
+- The copy starts from the beginning, and the page says so if the old job ran before. Only a job on one machine that has ended can go on
+  from its checkpoints.
+- Your reason is in both jobs' history and in the project's Slack channel. Don't name machines or partners in it.
+- It's for jobs, not boxes, and not for a project whose team you're on or invited to: run the job as a member then.
+- In a terminal: `krater copy <job> --machines 10 --reason "Only 10 machines fit"`.
+
+**Other changes to a team's job.** On its page you can also cancel it, change its limits, and stop, resume, move or end a
+box. Its place in the queue is on **Queue and priorities**. Each of these needs a reason, which the team reads in the job's
+history and in Slack. In a terminal, add `--reason "..."`; that needs `krater` 0.10.0 or newer. If you're on the team, you act
+as a member and need no reason.
+
 **Your own project** (you lead it, are on its team or are invited): you can't decide it, add to its budget, raise its
 hourly cap or clear its funding hold. Another admin, or the normal review, has to. You can still cut, reclaim or
 withdraw it.
@@ -270,7 +290,21 @@ project's Admin card, **Compute settings for this project**). Each change needs 
 | Self-stop without Krater | 3 hours | A machine that can't reach Krater stops itself |
 | Storage quota | 50 GB | Checkpoints and outputs per project |
 | Machines at once | 4 | The most machines one project may have running, starting or outbid; a stopped box doesn't count |
-| Idle GPU warning | 30 minutes | A batch job whose GPU stays under 5% this long gets one warning in its channel (0 = off) |
+| Idle GPU warning | 30 minutes | A batch job whose GPU stays under 5% this long while its command runs gets one warning in its channel, however many machines it has (0 = off) |
+
+Under **Providers**, each provider also has its **longest max runtime** (30 days on partner compute, 7 days elsewhere),
+and partner compute its **price of a machine** ($0.15 an hour). A new price counts for queued jobs; running ones keep
+theirs.
+
+Partner compute can also run one job on several machines. **Most machines of one job** turns that on (2 to 64; blank is
+off), and three ticks say what Krater may do for such a job: keep machines free for it when it is next in line, stop
+smaller jobs to replace a machine it lost, and stop smaller jobs so that it can start (off by default). Krater never stops
+a job with a higher priority. **Queue and priorities** shows what is kept free and for which job. A machine that such jobs lost twice
+in 6 hours gets no more of them: `/admin/compute/partner` shows it, with the button **Use this machine again**. "Machines at once" doesn't count
+their machines. How it works: `docs/compute/clusters.md` in the repository.
+
+**Share of jobs per relay server** is for a relay that runs on more than one server; leave it blank otherwise. How it
+works: `docs/compute/partner.md`, "More than one server for the relay".
 
 Below the defaults are the **organization limits**, one value for all of Krater:
 
@@ -308,7 +342,14 @@ The page also shows Vast's daily search quota and any hourly spend check that di
 
 ## Build a definition file
 
-For an approved [definition file](compute-jobs.md#definition-files) of an approved project with a verified team:
+Where Krater builds them itself, approving a [definition file](compute-jobs.md#definition-files) as an admin also builds
+it, on a machine that Krater rents and deletes. After another reviewer's approval, press **Start a build** on the version's
+page. An admin on the project's team can't. The page shows the step it is at, or why it waits: Krater starts it by itself
+once that is over. If the build fails, the page says at which step, but not what Apptainer printed: the team has to build
+the file on its own computer to see that.
+
+If the page shows a command and a ticket when you press **Start a build**, you make the machine. For an approved file of an
+approved project with a verified team:
 
 1. Create a new amd64 Ubuntu 24.04 VM with 4 cores, 8 GB of memory and at least 80 GB of disk. It costs money, so get
    the spend approved first. It must have no cloud role, no private network and no other use.
@@ -330,14 +371,16 @@ runs. The reasons are in [definition-files.md](../compute/definition-files.md).
 ## Allow uploaded SIFs
 
 A team can ask to run a [SIF file that it built itself](compute-jobs.md#uploaded-sifs). Nobody reviews that file, unlike a
-definition file. Krater checks its format and scans it for private keys and known vulnerabilities, and the job runs in
-the same sandbox as every other job. It is off for every project until an admin allows it.
+definition file. Krater checks its format and, with image scans on, scans it for private keys and known
+vulnerabilities. The job runs in the same sandbox as every other job. It is off for every project until an admin allows
+it.
 
 **Don't allow it for any project until the proxy in front of the storage for images is set up for it.** The steps and a
 check are in [storage.md](../dev/storage.md#the-store-for-job-images).
 
 1. Open **Compute settings for this project** on the project's Admin card, and go to **Uploaded SIFs**. If it says that
-   image scans are off, no uploaded SIF can run, whatever you choose.
+   no uploaded SIF can run, that holds whatever you choose. It can also say that Krater runs these files without a scan.
+   Then nobody looks in them for a key or a known vulnerability, so allow it only for a team you trust.
 2. Ask yourself if you trust this team to run software that nobody read, and if a definition file would do.
 3. Give a reason and press **Allow uploaded SIFs**. It is audited. An admin on the project's team can't allow it.
 
@@ -346,8 +389,35 @@ fail, except those that wait for a funding hold or for the team's verification: 
 Running jobs go on: cancel them on their pages if they must end. The files stay until the team deletes them, or go with
 the finished project's other files. The rules are in [sif-uploads.md](../compute/sif-uploads.md).
 
+## Shells in running jobs
+
+A member can open a terminal in [their own running job](compute-jobs.md#a-shell-in-a-running-job) on partner compute, to
+debug it. It has the job's own rights and stays in its sandbox: no root, no `sudo`, no network that the job doesn't have.
+
+Every project may use it, once it is turned on for the provider on `/admin/compute` and the machines are ready for it. To
+stop it for one project:
+
+1. Open **Compute settings for this project** on the project's Admin card, and go to **Shells in running jobs**.
+2. Give a reason and press **Stop shells**. It is audited. Open ones end within a minute, and the jobs go on.
+
+**Allow shells** turns it on again, for jobs that start from then on. An admin on the project's team can stop shells but
+not allow them.
+
+**You can open one in any team's job**, with a reason: `krater ssh --reason "It hangs after loading" <job>`. The team reads
+the reason on the job's page and in their channel, so don't name machines or partners. You can read the project's secrets
+there, as the job can.
+
 ## Watching compute
 
+- **Test runs** (`/admin/compute/tests`) rents a real machine of any kind Krater can and runs a short job or a box on it,
+  one kind or all at once, and shows how the last test of each went. Use it after a deploy or when a provider was down.
+  Tests spend your own small test budget, which only another admin can add to.
+- **Queue and priorities** (`/admin/compute/queue`) lists the queued jobs in the order they'll start. Give a job a
+  priority there, or give all of a project's jobs one on the project's compute settings page. The highest starts first,
+  then the one that has waited longest. A priority never stops a running job.
+- **Partner machines** (`/admin/compute/partner`): after a job fails to start on a machine, Krater keeps new jobs off it
+  for 6 hours. The page says so. If the machine is fine again, press **Use this machine again** there and give a reason. That also
+  lets jobs on several machines use one that they lost too often. A machine with too little free disk still gets no job.
 - **Live compute** (`/admin/live`) lists every queued job and every machine Krater holds, on every project.
 - **Spend and storage** (`/admin/compute/overview`) shows, for the last 7 or 30 days, this month or all time, what
   each project spent, its budget left, its machines and queue, its storage against its quota, and its last check

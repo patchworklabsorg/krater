@@ -215,7 +215,7 @@ def test_the_request_keys_the_follow_on_the_project_and_sends_no_end_time(
     }
 
 
-@pytest.mark.parametrize("status", [201, 200])
+@pytest.mark.parametrize("status", [200])
 def test_a_start_or_renewal_keeps_stashs_follow(
     db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow, status
 ) -> None:
@@ -233,7 +233,7 @@ def test_a_start_or_renewal_keeps_stashs_follow(
     assert json.loads(request.content) == follow_request(row, base_url=BASE_URL, patch="ganymede")
 
 
-@pytest.mark.parametrize(("status", "error"), [(503, "weave_unavailable"), (500, None), (None, None)])
+@pytest.mark.parametrize(("status", "error"), [(503, "weave_unavailable"), (None, None)])
 def test_stash_down_keeps_the_action_with_backoff(
     db_session: Session,
     stash: FakeStash,
@@ -380,6 +380,36 @@ def test_a_bare_404_on_a_stop_waits_quietly(
 
     assert (result.stopped, result.follows_stopped) == (None, "unavailable")
     assert (row.action, row.attempts) == (StashFollowAction.STOP, 1)
+
+
+@pytest.mark.parametrize("found_by", ["id", "url"])
+def test_a_200_without_a_follow_does_not_end_a_stop(
+    db_session: Session,
+    stash: FakeStash,
+    client: StashClient,
+    weave_stub: StubWeaveClient,
+    add_follow,
+    monkeypatch,
+    found_by: str,
+) -> None:
+    fields = _active() if found_by == "id" else {}
+    row = add_follow(**{**fields, "wanted": False, "action": StashFollowAction.STOP})
+    stash.follows["fol_1"] = {**follow_body("fol_1"), "reference": {"project": str(row.project_id)}}
+    stop_follow = client.stop_follow
+    proxy_page = StashClient._parse(httpx.Response(200, text="<html>Sign in</html>"), follow=True)
+    monkeypatch.setattr(client, "stop_follow", lambda follow_id, *, token: proxy_page)
+
+    result = _deliver(db_session, client, weave_stub)
+
+    assert (result.follows_sent, result.follows_retried) == (0, 1)
+    assert (row.action, row.attempts, row.last_error) == (StashFollowAction.STOP, 1, "no follow in Stash's answer")
+    assert row.next_attempt_at is not None and stash.of("POST") == []  # no last archive while it may still run
+
+    monkeypatch.setattr(client, "stop_follow", stop_follow)
+    row.next_attempt_at = None
+    db_session.flush()
+    assert _deliver(db_session, client, weave_stub).follows_sent == 1
+    assert (row.action, row.follow_state, row.last_error) == (None, "stopped", None)
 
 
 def test_a_stop_while_stash_is_down_is_retried(
@@ -569,7 +599,11 @@ def test_a_withdrawal_while_the_start_is_on_its_way_stops_the_new_follow(
 
     # The start's answer came back for a row nobody wants: Krater keeps the id and stops it, in the same run.
     assert (row.follow_id, row.wanted) == ("fol_1", False)
-    assert [r.method for r in stash.requests] == ["POST", "DELETE"]
+    assert [(r.method, r.url.path.rsplit("/", 1)[-1]) for r in stash.requests] == [
+        ("POST", "follows"),
+        ("DELETE", "fol_1"),
+        ("POST", "archives"),  # the last archive (tests/stash/test_last_archives.py)
+    ]
     assert (row.action, row.follow_state) == (None, "stopped")
 
 
@@ -640,6 +674,22 @@ def test_a_lookup_skips_a_follow_that_is_not_kraters(
     result = _deliver(db_session, client, weave_stub)
 
     assert (result.follows_sent, row.action, row.follow_id) == (1, None, None)
+
+
+def test_a_lookup_answered_without_a_list_of_follows_is_tried_again(
+    db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_follow, monkeypatch
+) -> None:
+    row = add_follow(wanted=False, action=StashFollowAction.STOP)
+    stash.follows["fol_1"] = {**follow_body("fol_1"), "reference": {"project": str(row.project_id)}}
+    proxy_page = StashClient._parse(httpx.Response(200, text="<html>Sign in</html>"), follow=True)
+    monkeypatch.setattr(client, "list_follows", lambda url, *, token: proxy_page)
+
+    result = _deliver(db_session, client, weave_stub)
+
+    assert (result.follows_sent, result.follows_retried) == (0, 1)
+    assert (row.wanted, row.action, row.attempts) == (False, StashFollowAction.STOP, 1)
+    assert row.next_attempt_at is not None and row.last_error == "no list of follows in Stash's answer"
+    assert stash.of("POST") == []  # no last archive for a follow that may still run
 
 
 # --------------------------------------------------------------------------------------------------

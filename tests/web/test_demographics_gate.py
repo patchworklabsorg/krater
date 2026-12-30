@@ -16,7 +16,7 @@ from krater.models import Project, ProjectStatus
 from krater.services import projects as project_service
 from krater.weave import StubWeaveClient, WeaveUnavailableError
 from tests.conftest import MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.web.conftest import actor_for
+from tests.web.conftest import _post_submit, actor_for
 from tests.web.test_application_form import ANSWERS
 
 WEAVE_ISSUER = "https://weave.example.test"
@@ -26,26 +26,6 @@ WEAVE_ISSUER = "https://weave.example.test"
 def weave_issuer(monkeypatch) -> None:
     """Stub mode has no issuer; set one so the page has a Weave link to show."""
     monkeypatch.setattr(get_settings(), "weave_issuer", WEAVE_ISSUER)
-
-
-def _post_submit(client: TestClient, project_id, route: str = "submit"):
-    csrf = get_csrf_token(client.get(f"/projects/{project_id}").text)
-    return client.post(
-        f"/projects/{project_id}/{route}", data={"csrf_token": csrf, "criteria_read": "yes"}, follow_redirects=False
-    )
-
-
-def test_a_member_who_answered_can_submit(
-    client: TestClient, login_as, create_project, db_session: Session, weave_stub: StubWeaveClient
-) -> None:
-    weave_stub.set_demographics_answered(MEMBER_SUB, True)
-    project = create_project(login_as(MEMBER_SUB), title="T", write_up="W", budget_requested_cents=100)
-
-    response = _post_submit(client, project.id)
-
-    assert response.status_code == 303
-    db_session.refresh(project)
-    assert project.status is ProjectStatus.PENDING_REVIEW
 
 
 def test_a_member_who_has_not_answered_is_refused_with_a_link_back(

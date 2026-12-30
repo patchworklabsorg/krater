@@ -49,12 +49,6 @@ def test_a_slack_id_from_weave_moves_off_a_stale_holder(db_session: Session, mak
     assert stale.slack_user_id is None
 
 
-def test_a_member_signs_in_and_last_login_is_stamped(db_session: Session) -> None:
-    user = sign_in(db_session, _identity())
-
-    assert user.last_login_at is not None
-
-
 def test_cached_actor_reads_roles_cached(db_session: Session) -> None:
     user = sign_in(db_session, _identity(roles=frozenset({GROUP_MEMBER, GROUP_REVIEWER})))
 

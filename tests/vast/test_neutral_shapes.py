@@ -121,7 +121,6 @@ def test_an_instance_fills_every_neutral_field() -> None:
     assert instance.id == "31000111"
     assert instance.label == "krater-job-1"
     assert instance.phase is Phase.RUNNING
-    assert instance.is_running
     assert instance.stopping is False
     assert instance.status == "running"
     assert instance.status_msg == "success, running ghcr.io/alice/train:v3"
@@ -133,22 +132,6 @@ def test_an_instance_fills_every_neutral_field() -> None:
     assert instance.current_hourly is None
     assert instance.going_price == Decimal("0.2133")
     assert instance.start_date == datetime(2026, 10, 12, tzinfo=UTC)
-
-
-@pytest.mark.parametrize(
-    ("actual", "intended", "cur", "phase", "stopping"),
-    [
-        ("running", "running", "running", Phase.RUNNING, False),
-        ("running", "stopped", "stopped", Phase.RUNNING, True),
-        ("exited", "stopped", "stopped", Phase.STOPPED, True),
-        (None, "running", "running", Phase.PROVISIONING, False),
-        ("loading", "running", "running", Phase.PROVISIONING, False),
-        ("exited", "running", "running", Phase.INTERRUPTED, False),
-    ],
-)
-def test_instance_phases(actual, intended, cur, phase, stopping) -> None:
-    instance = Instance.from_json(_instance(actual_status=actual, intended_status=intended, cur_state=cur))
-    assert (instance.phase, instance.stopping, instance.status) == (phase, stopping, actual)
 
 
 def test_an_instances_status_detail_is_vasts_four_fields() -> None:
@@ -231,6 +214,9 @@ _CHANGES = {
     "min_memory_gb": 32,
     "image_key": "a" * 64,
     "must_verify": True,
+    "project_id": "a-project",
+    "sif_sha256": "ab" * 32,
+    "sif_bytes": 2_000_000_000,
 }
 
 

@@ -104,6 +104,10 @@ def _convert(raw_key: str, key: str, action: argparse.Action, value: Any) -> Any
         if not isinstance(value, bool):
             raise JobFileError(f"{raw_key} must be true or false.")
         return value
+    if key == "command_for":  # a table: 1 = "bash main.sh"
+        if not isinstance(value, dict) or not all(isinstance(text, str) for text in value.values()):
+            raise JobFileError(f'[{raw_key}] must give commands by machine number, like 1 = "bash main.sh".')
+        return [[number, text] for number, text in value.items()]
     if key in _LISTS:
         values = value if isinstance(value, list) else [value]
         if not all(isinstance(v, str) for v in values):
@@ -163,14 +167,15 @@ def expand(body: dict[str, Any], values: dict[str, list[str]], count: int) -> li
     total = len(combos) * count
     if total > MAX_SWEEP_JOBS:
         raise JobFileError(f"That sweep is {total} jobs; one submit queues at most {MAX_SWEEP_JOBS}.")
+    for number, command in (body.get("machine_commands") or {}).items():
+        if not str(command).strip():  # here, before the values go in front of it
+            raise JobFileError(f"Machine {number} has an empty command.")
     runs = []
     for index, (combo, _) in enumerate(itertools.product(combos, range(count))):
         variables = {INDEX_VAR: str(index), **dict(zip(values, combo))}
         exports = " ".join(f"{name}={shlex.quote(value)}" for name, value in variables.items())
-        runs.append(
-            (
-                {**body, "name": f"{body['name']}-{index}", "command": f"export {exports}; {body['command']}"},
-                variables,
-            )
-        )
+        run = {**body, "name": f"{body['name']}-{index}", "command": f"export {exports}; {body['command']}"}
+        if own := body.get("machine_commands"):
+            run["machine_commands"] = {number: f"export {exports}; {command}" for number, command in own.items()}
+        runs.append((run, variables))
     return runs

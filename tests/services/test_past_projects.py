@@ -114,6 +114,7 @@ def test_submit_send_back_submit_publish(db_session, admin, member) -> None:
     _save(db_session, member, past, submit=True)
     assert past.review_note is None
     past_projects.take_back(db_session, member, past=past)
+    assert _actions(db_session).count("past_project_take_back") == 1
     _save(db_session, member, past, submit=True)
     _save(db_session, admin, past, publish=True)
 

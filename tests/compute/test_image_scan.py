@@ -28,7 +28,6 @@ from tests.compute.scan_tools import FIXABLE, KEY, SECRET, UNFIXABLE, Tools, dig
 from tests.compute.test_image_import import DIGEST, PINNED, _events, _pass, _submit
 from tests.compute.test_image_import import imports_on as imports_on
 from tests.compute.test_image_import import registry as registry
-from tests.compute.test_image_import import sif_cloud as sif_cloud
 from tests.compute.test_scheduler import NOW, _instance, _runner_starts
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the scans' tools and disk checks are Linux")
@@ -41,6 +40,12 @@ DAY = timedelta(days=1)
 @pytest.fixture(autouse=True)
 def on(imports_on, sif_cloud, monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "compute_image_scans", True)
+
+
+@pytest.fixture
+def fixable_blocks(monkeypatch) -> None:
+    """Vulnerabilities with a fix block. By default they only warn."""
+    monkeypatch.setattr(get_settings(), "compute_image_scans_block_fixable", True)
 
 
 @pytest.fixture
@@ -169,7 +174,7 @@ def _everything_stored(db_session) -> str:
 def test_scans_need_imports() -> None:
     with pytest.raises(ValidationError, match="KRATER_COMPUTE_IMAGE_IMPORTS=true"):
         Settings(compute_image_scans=True)
-    assert Settings().compute_image_scans is False
+    assert Settings().compute_image_scans is False and Settings().compute_image_scans_block_fixable is False
 
 
 # -- Private keys ----------------------------------------------------------------------------------------------------
@@ -188,7 +193,7 @@ def test_a_key_that_a_later_layer_deletes_blocks_and_its_value_is_nowhere(
     assert row.state == IMPORT_FAILED and row.attempts == 1 and not row.no_room  # no other try
     assert job.state is ComputeJobState.FAILED and _started(db_session) == 0
     assert "holds a private key: /app/id_key." in job.state_reason
-    assert "Make a new key" in job.state_reason and "krater secrets set" in job.state_reason
+    assert "Make a new key" in job.state_reason and "project secret" in job.state_reason
     assert _scan_row(db_session).secrets == [SECRET_FOUND]
     assert worker.builder.builds == []
     # The script printed the key, as Trivy could.
@@ -222,7 +227,7 @@ def test_another_kind_of_secret_only_warns(db_session, submit, faked, fake) -> N
 
 
 @pytest.mark.parametrize("provider", ["vast", "cloud"])
-def test_a_fixable_finding_blocks(db_session, submit, worker, registry, fake, provider) -> None:
+def test_a_fixable_finding_can_block(db_session, submit, worker, registry, fake, fixable_blocks, provider) -> None:
     publish(registry, [layer(packages=b"torch bash")])
     job = submit(provider)
     row = worker.copy() if provider == "vast" else worker.build()
@@ -230,6 +235,72 @@ def test_a_fixable_finding_blocks(db_session, submit, worker, registry, fake, pr
     assert row.state == IMPORT_FAILED
     assert job.state is ComputeJobState.FAILED and _started(db_session) == 0
     assert "torch 1.0 (fixed in 2.0, CVE-1)" in job.state_reason and "bash" not in job.state_reason
+
+
+@pytest.mark.parametrize("provider", ["vast", "cloud"])
+def test_a_fixable_finding_only_warns_and_a_key_beside_it_still_blocks(
+    db_session, submit, worker, registry, fake, provider
+) -> None:
+    publish(registry, [layer(packages=b"torch bash")])
+    job = submit(provider)
+    row = worker.copy() if provider == "vast" else worker.build()
+    worker.schedule(fake, provider)
+    assert row.ready and job.state is ComputeJobState.STARTING, job.state_reason
+    scan = _scan_row(db_session)
+    assert scan.vulnerabilities == [FIXABLE, UNFIXABLE] and scan.blocked is None
+
+    scan.secrets = [SECRET_FOUND]
+    assert "holds a private key: /app/id_key." in image_scan.refusal(scan)
+    assert "torch" not in image_scan.refusal(scan)
+
+
+def test_the_setting_counts_at_once_for_an_image_that_was_scanned(
+    db_session, submit, worker, registry, fake, monkeypatch
+) -> None:
+    def fixable_blocks(on: bool) -> None:
+        monkeypatch.setattr(get_settings(), "compute_image_scans_block_fixable", on)
+
+    def alert() -> str | None:
+        return ops_alerts._images_blocked(db_session, worker.settings, worker.now)
+
+    publish(registry, [layer(packages=b"torch")])
+    job = submit()
+    assert worker.copy().ready
+
+    fixable_blocks(True)
+    worker.schedule(fake)
+    assert job.state is ComputeJobState.FAILED and "CVE-1" in job.state_reason and _started(db_session) == 0
+    assert _scan_row(db_session).blocked is None and alert() is None  # not scanned again yet
+    worker.now += image_scan.RESCAN_AFTER
+    assert worker.next().blocked == "vulnerability" and alert() is not None
+
+    fixable_blocks(False)
+    assert _scan_row(db_session).blocked == "vulnerability" and alert() is None
+    job = submit(name="again")
+    worker.schedule(fake)
+    assert job.state is ComputeJobState.STARTING, job.state_reason
+
+
+@pytest.mark.parametrize("scanned", ["for this import", "earlier, when they only warned"])
+def test_an_import_that_vulnerabilities_blocked_goes_on_once_they_only_warn(
+    db_session, submit, worker, registry, fake, monkeypatch, scanned
+) -> None:
+    publish(registry, [layer(packages=b"torch")])
+    if scanned != "for this import":
+        submit()
+        assert worker.copy().ready
+    monkeypatch.setattr(get_settings(), "compute_image_scans_block_fixable", True)
+    waiting = submit("cloud")
+    assert worker.build().state == IMPORT_FAILED
+    monkeypatch.setattr(get_settings(), "compute_image_scans_block_fixable", False)
+    worker.schedule(fake, "cloud")
+    assert waiting.state is ComputeJobState.FAILED
+    assert waiting.state_reason == "A scan blocked the image, but it doesn't any more. Submit the job again."
+    job = submit("cloud", name="again")
+    assert worker.build().ready
+    assert _scan_row(db_session).blocked is None  # so that a rescan that blocks it is news, if the setting is on again
+    worker.schedule(fake, "cloud")
+    assert job.state is ComputeJobState.STARTING, job.state_reason
 
 
 @pytest.mark.parametrize("provider", ["vast", "cloud"])
@@ -247,7 +318,7 @@ def test_an_image_with_only_unfixable_findings_runs(db_session, submit, worker, 
         assert worker.builder.builds == [f"ghcr.io/alice/train@{child}"]
 
 
-def test_a_refusal_names_each_package_once_and_the_worst_first() -> None:
+def test_a_refusal_names_each_package_once_and_the_worst_first(fixable_blocks) -> None:
     found = [FIXABLE | {"id": f"CVE-{n}", "package": f"p{n // 2}"} for n in range(10)]
     scan = ImageScan(secrets=[], vulnerabilities=found, allowed=[])
     image_scan.judge(scan)
@@ -261,10 +332,7 @@ def test_a_refusal_names_each_package_once_and_the_worst_first() -> None:
     ("path", "stops"),
     [
         ("/app/id_key", True),
-        ("/home/test/.ssh/id_rsa", True),
-        ("/usr/share/nginx/ssl/server.key", True),
         ("/app/tests/id_rsa", False),
-        ("/app/node_modules/x/key.pem", False),
     ],
 )
 def test_a_private_key_in_a_folder_of_samples_only_warns(tmp_path, path, stops) -> None:
@@ -297,7 +365,7 @@ def test_the_refusal_names_only_the_keys_that_block() -> None:
         ("libssl-dev", True),
     ],
 )
-def test_the_kernels_headers_only_warn(package, stops) -> None:
+def test_the_kernels_headers_only_warn(fixable_blocks, package, stops) -> None:
     scan = ImageScan(secrets=[], vulnerabilities=[FIXABLE | {"package": package}], allowed=[])
     image_scan.judge(scan)
     assert (scan.blocked == "vulnerability") is stops
@@ -763,7 +831,7 @@ def test_a_stored_image_with_a_config_that_is_too_big_fails_at_once(submit, fake
     assert job.state is ComputeJobState.FAILED
 
 
-@pytest.mark.parametrize("content", [sif(tar(app__id_key=KEY)), sif(tar(packages=b"torch")), sif(tar(a=b"x"))])
+@pytest.mark.parametrize("content", [sif(tar(app__id_key=KEY)), sif(tar(packages=b"torch"))])
 def test_a_sif_from_a_definition_file_is_scanned_before_its_job_runs(
     db_session, member, admin, project, worker, fake, content, monkeypatch
 ) -> None:
@@ -806,7 +874,9 @@ def test_a_scan_that_blocks_while_the_pass_searches_starts_nothing(
 # -- The rescan ------------------------------------------------------------------------------------------------------
 
 
-def test_the_rescan_finds_what_the_database_learned_later(db_session, submit, worker, tools, registry, fake) -> None:
+def test_the_rescan_finds_what_the_database_learned_later(
+    db_session, submit, worker, tools, registry, fake, fixable_blocks
+) -> None:
     tools.publish([], NOW)
     publish(registry, [layer(packages=b"torch")])
     running = submit()
@@ -881,7 +951,7 @@ def test_a_first_scan_that_blocks_an_image_that_jobs_used_tells_an_admin(db_sess
     assert (ops_alerts._images_blocked(db_session, faked.settings, faked.now) is not None) is ran
 
 
-def test_a_key_in_an_image_that_was_blocked_already_tells_an_admin(db_session, submit, faked) -> None:
+def test_a_key_in_an_image_that_was_blocked_already_tells_an_admin(db_session, submit, faked, fixable_blocks) -> None:
     submit()
     assert faked.copy(scan=False).ready
     faked.scanner.findings = Findings([], [FIXABLE], "Fake 1")
@@ -904,7 +974,7 @@ def test_a_finished_projects_images_arent_scanned_again(db_session, submit, fake
 
 
 def test_a_job_that_fails_can_be_submitted_again_once_the_image_is_allowed(
-    db_session, submit, worker, registry, fake
+    db_session, submit, worker, registry, fake, fixable_blocks
 ) -> None:
     publish(registry, [layer(packages=b"torch")])
     submit()

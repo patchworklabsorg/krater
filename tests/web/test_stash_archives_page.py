@@ -224,3 +224,28 @@ def test_a_follow_shows_once_even_without_an_archive_line_of_its_url(
     assert response.text.count("Followed</span>") == 1
     assert "2 copies" in response.text
     assert "Repo, followed" in response.text
+
+
+def test_a_reviewer_sees_the_last_copy_next_to_the_submitted_one(
+    client: TestClient, db_session: Session, login_as, approved_project
+) -> None:
+    member = login_as(MEMBER_SUB)
+    project = approved_project(member, login_as(REVIEWER_SUB), title="Rover", repo_url=REPO)
+    _archived(db_session, project)
+    [follow] = stash_follows.for_project(db_session, project)
+    stash_archives.add_last(db_session, follow)
+    db_session.flush()
+    [last] = stash_archives.last_for_project(db_session, project)
+    last.state, last.archive_status = StashArchiveState.ARCHIVED, "done"
+    last.page_url = "https://stash.test/archives/last"
+    db_session.flush()
+
+    response = client.get(f"/projects/{project.id}")
+
+    assert "Repo, last copy" in response.text
+    assert f'<a href="https://stash.test/archives/last">{REPO}</a>' in response.text
+    [submitted] = [row for row in stash_archives.for_project(db_session, project) if row.url == REPO]
+    assert f'<a href="{submitted.page_url}">{REPO}</a>' in response.text
+
+    login_as(MEMBER_SUB)
+    assert "last copy" not in client.get(f"/projects/{project.id}").text

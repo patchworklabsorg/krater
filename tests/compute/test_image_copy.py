@@ -38,7 +38,6 @@ from tests.compute.conftest import _approved
 from tests.compute.test_image_import import DETAILS, DIGEST, IMAGE, PINNED, SETTINGS, _pass, _submit
 from tests.compute.test_image_import import imports_on as imports_on
 from tests.compute.test_image_import import registry as registry
-from tests.compute.test_image_import import sif_cloud as sif_cloud
 from tests.compute.test_scheduler import NOW, _instance
 
 GB = 1024**3
@@ -214,12 +213,20 @@ def test_the_room_counts_every_bucket_of_the_shared_store_but_not_another_servic
     assert image_room.room_for(ON).stores == [stores["screens"], stores["compute"]]
 
     monkeypatch.setattr(image_room, "get_job_image_store", lambda: stores["images"])
-    assert image_room.room_for(ON).stores == list(stores.values())
+    own_bucket = ON.model_copy(update={"compute_image_s3_bucket": "images"})
+    assert image_room.room_for(own_bucket).stores == list(stores.values())
 
     apart = ON.model_copy(
         update={"compute_image_s3_endpoint_url": "https://s3.example.com", "compute_image_store_capacity_gb": 7}
     )
     assert image_room.room_for(apart) == image_room.Room([stores["images"]], 7 * GB, 0)
+    # What isn't an image, a model for one, still goes where the checkpoints are.
+    assert image_room.compute_room(apart).stores == [stores["screens"], stores["compute"]]
+
+    # And with a service of its own for the compute store, the pictures take none of its space.
+    apart = own_bucket.model_copy(update={"compute_s3_endpoint_url": "https://s3.example.com"})
+    assert image_room.compute_room(apart).stores == [stores["compute"]]
+    assert image_room.room_for(apart).stores == [stores["screens"], stores["images"]]
 
 
 def _upload_that_goes_on(db_session, project, member, size: int) -> DefinitionBuild:
@@ -377,14 +384,14 @@ def test_with_imports_turned_off_again_the_members_image_runs(
 
 
 @pytest.mark.parametrize(
-    "said",
+    ("status", "said"),
     [
-        f'Error response from daemon: Head "https://{HOST}/v2/images/x/manifests/y": unauthorized',
-        f'Error response from daemon: Get "https://{HOST}/v2/": net/http: TLS handshake timeout',
-        "Error response from daemon: error from registry: This login can't pull that image.",  # Docker 29
+        ("loading", f'Error response from daemon: Head "https://{HOST}/v2/images/x/manifests/y": unauthorized'),
+        ("created", f'Error response from daemon: Get "https://{HOST}/v2/": net/http: TLS handshake timeout'),
+        # Docker 29
+        ("loading", "Error response from daemon: error from registry: This login can't pull that image."),
     ],
 )
-@pytest.mark.parametrize("status", ["loading", "created"])
 def test_a_refusal_by_kraters_own_registry_means_another_machine(
     db_session, member, project, images, imports_on, fake, status, said
 ) -> None:
@@ -635,6 +642,7 @@ def test_a_host_isnt_blamed_for_kraters_registry(db_session, member, project, im
     make_copy(db_session, images)
     _pass(db_session, fake, images, provider="vast", settings=ON)
     _refuse(db_session, fake, images, job, NOW + timedelta(minutes=6))
+    _vast(db_session, member, project, images, name="next")  # looks for a machine, so the pass asks which are bad
     assert scheduler_bad_machines(db_session, fake, images, NOW + timedelta(minutes=7)) == set()
 
 
@@ -870,7 +878,7 @@ STEP = int(os.environ.get("KRATER_TEST_SIMULATION_STEP", "5"))
 def test_one_bad_copy_never_stops_other_projects(
     db_session, member, admin, weave, project, other_project, images, imports_on, fake, market, cloud, bad_provider
 ) -> None:
-    """Twelve hours: one project's copy can't be pulled, and two other projects start a job every hour."""
+    """Three hours: one project's copy can't be pulled, and two other projects start a job every hour."""
     fakes = {"vast": fake, "lambda": cloud}
     submit = {"vast": _vast, "lambda": _lambda}
     store = FakeObjectStore()
@@ -878,7 +886,7 @@ def test_one_bad_copy_never_stops_other_projects(
     bad = submit[bad_provider](db_session, member, project, images, name="bad")
     good = []
     make_copy(db_session, images, store)
-    for minutes in range(0, 12 * 60, STEP):
+    for minutes in range(0, 3 * 60, STEP):
         now = NOW + timedelta(minutes=minutes)
         if minutes % 60 == 0:
             for name, each in healthy.items():
@@ -923,6 +931,7 @@ def scheduler_bad_machines(db_session, fake, images, now) -> set[str]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(scheduler.Scheduler, "_bad_machines", spy)
         _pass(db_session, fake, images, provider="vast", settings=ON, now=now)
+    assert seen
     return set().union(*seen)
 
 

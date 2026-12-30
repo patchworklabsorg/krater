@@ -18,6 +18,10 @@ import (
 // neutralRoot holds all that a job can see the path of.
 const neutralRoot = "/var/lib/krater-agent"
 
+// stagingRoot is where the folder of staging's agent really is. Its service shows it at neutralRoot, but the kernel says
+// where a mount comes from (docs/compute/partner.md "Shared with staging"). It names only Krater, too.
+const stagingRoot = neutralRoot + "-staging"
+
 // privateNames are the machine's and its user's.
 func privateNames() []string {
 	var names []string
@@ -74,7 +78,7 @@ var (
 	addressInOptions  = regexp.MustCompile(`addr=|\b\d{1,3}(\.\d{1,3}){3}\b`)
 )
 
-type mountLine struct{ root, at, options, kind, source, super string }
+type mountLine struct{ device, root, at, options, kind, source, super string }
 
 func readMounts(mountinfo string) ([]mountLine, error) {
 	var out []mountLine
@@ -84,7 +88,7 @@ func readMounts(mountinfo string) ([]mountLine, error) {
 		if !ok || len(f) < 6 || len(d) < 3 {
 			return nil, errors.New("the mounts can't be read")
 		}
-		out = append(out, mountLine{root: unescapeMount(f[3]), at: unescapeMount(f[4]), options: f[5], kind: d[0], source: d[1], super: d[2]})
+		out = append(out, mountLine{device: f[2], root: unescapeMount(f[3]), at: unescapeMount(f[4]), options: f[5], kind: d[0], source: d[1], super: d[2]})
 	}
 	return out, nil
 }
@@ -113,7 +117,8 @@ func tellingMounts(mountinfo string, from map[string]string, names []string) []s
 			wrong = append(wrong, why)
 		}
 		path, ours := from[m.at]
-		if ours && !strings.HasSuffix(path, strings.TrimPrefix(m.root, "/@")) { // Btrfs has its root in a folder @
+		root := strings.TrimPrefix(m.root, "/@") // Btrfs has its root in a folder @
+		if ours && !strings.HasSuffix(path, root) && !strings.HasSuffix(strings.Replace(path, neutralRoot+"/", stagingRoot+"/", 1), root) {
 			wrong = append(wrong, m.at+" shows another path on this machine than "+path)
 		}
 		if hasName(m.root+" "+m.source+" "+m.super, names) {

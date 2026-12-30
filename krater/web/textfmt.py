@@ -11,6 +11,7 @@ from mdit_py_plugins.footnote import footnote_plugin
 from mdit_py_plugins.tasklists import tasklists_plugin
 
 from krater.services.screenshots import HOSTED_IMAGE_PATH
+from krater.sizes import format_size as format_size  # the pages' `filesize`
 
 #: Members' links lead off the site, and the gallery is public: no referrer, no ranking credit.
 LINK_REL = "nofollow ugc noopener noreferrer"
@@ -77,17 +78,6 @@ def markdown(value: str | None) -> Markup:
     hosts show inline (others become links).
     """
     return Markup(_markdown.render(value or ""))
-
-
-def format_size(size_bytes: int) -> str:
-    """A file size for people: 812 bytes, 3.4 KB, 70.0 MB, 1.2 GB (powers of 1024)."""
-    if size_bytes < 1024:
-        return f"{size_bytes} bytes"
-    for unit in ("KB", "MB", "GB"):
-        size_bytes /= 1024
-        if size_bytes < 1024 or unit == "GB":
-            return f"{size_bytes:.1f} {unit}"
-    raise AssertionError("unreachable")
 
 
 def _local(at: datetime, style: str, text: str) -> Markup:

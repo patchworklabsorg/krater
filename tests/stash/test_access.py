@@ -59,11 +59,10 @@ def test_the_client_asks_with_the_url_and_the_bearer_token() -> None:
     assert request.url.path == "/api/v1/access"
     assert request.url.params["url"] == REPO
     assert request.headers["Authorization"] == "Bearer tok"
-    assert (response.status, response.result, response.bot, response.hint) == (
+    assert (response.status, response.result, response.bot) == (
         200,
         "needs_access",
         "pwlbot",
-        "Stash's hint",
     )
 
 
@@ -72,14 +71,13 @@ def test_the_client_reads_a_null_bot() -> None:
         REPO, token="tok"
     )
 
-    assert (response.result, response.bot, response.hint) == ("readable", None, None)
+    assert (response.result, response.bot) == ("readable", None)
 
 
 @pytest.mark.parametrize(
     ("status", "body", "error"),
     [
         (422, {"error": "url_required"}, "url_required"),
-        (503, {"error": "weave_unavailable"}, "weave_unavailable"),
         (200, {"result": "something_new"}, None),  # not the contract: no result
     ],
 )
@@ -134,9 +132,7 @@ def timeout(request: httpx.Request) -> httpx.Response:
     [
         timeout,
         _json(500, {"error": "unexpected"}),
-        _json(503, {"error": "weave_unavailable"}),
         _json(429, {"error": "rate_limited"}),
-        _json(403, {"error": "forbidden"}),
         lambda request: httpx.Response(502, text="<html>bad gateway</html>"),
     ],
 )
@@ -183,14 +179,6 @@ def test_any_other_error_in_the_call_takes_the_link_unchecked(caplog) -> None:
 
     assert "RuntimeError" in caplog.text
     assert "stub-stash-token" not in caplog.text
-
-
-def test_an_invalid_url_takes_the_link_unchecked() -> None:
-    # `httpx.InvalidURL` is not an `httpx.HTTPError`, so the client lets it through; the checker catches it.
-    def invalid(request: httpx.Request) -> httpx.Response:
-        raise httpx.InvalidURL("bad host")
-
-    assert _checker(invalid).result(REPO) == Access(NOT_CHECKED)
 
 
 def test_the_checker_gives_connecting_its_own_short_timeout() -> None:

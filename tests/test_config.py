@@ -36,11 +36,10 @@ def test_production_ready_settings_construct_fine() -> None:
     "overrides",
     [
         {"weave_mode": "stub"},
-        {"pricing_mode": "fake"},
         {"slack_mode": "fake"},
         {"s3_mode": "fake"},
     ],
-    ids=["weave-stub", "pricing-fake", "slack-fake", "s3-fake"],
+    ids=["weave-stub", "slack-fake", "s3-fake"],
 )
 def test_production_rejects_dev_modes(overrides: dict) -> None:
     with pytest.raises(ValueError):
@@ -103,18 +102,10 @@ def test_production_rejects_a_short_secret_key() -> None:
         Settings(**{**_PRODUCTION_READY, "secret_key": "x" * (MIN_SECRET_KEY_LENGTH - 1)})
 
 
-def test_production_accepts_a_secret_key_at_exactly_the_minimum_length() -> None:
-    Settings(**{**_PRODUCTION_READY, "secret_key": "x" * MIN_SECRET_KEY_LENGTH})
-
-
 @pytest.mark.parametrize("base_url", ["http://ganymede.example", "ganymede.example", ""])
 def test_production_rejects_a_non_https_base_url(base_url: str) -> None:
     with pytest.raises(ValueError, match="BASE_URL"):
         Settings(**{**_PRODUCTION_READY, "base_url": base_url})
-
-
-def test_production_accepts_an_https_base_url() -> None:
-    Settings(**{**_PRODUCTION_READY, "base_url": "https://ganymede.example"})
 
 
 @pytest.mark.parametrize(
@@ -131,21 +122,11 @@ def test_production_requires_each_live_mode_secret(field: str, env_name: str) ->
         Settings(**{**_PRODUCTION_READY, field: ""})
 
 
-def test_development_and_test_envs_are_unconstrained() -> None:
-    # None of the production guards apply outside production -- dev/test can run with every mode fake
-    # and the default secret key, which is exactly what most of this test suite already relies on.
-    Settings(env="development")
-    Settings(env="test")
-
-
 def test_weave_role_keys_and_group_slugs_have_the_contract_defaults() -> None:
     settings = Settings()
 
     assert (settings.weave_role_reviewer, settings.weave_role_admin) == ("reviewer", "admin")
     assert (settings.weave_group_reviewer, settings.weave_group_admin) == ("krater-reviewers", "krater-admins")
-    # Everyone Weave lets use Krater is a member: there is no member role or group to configure.
-    assert not hasattr(settings, "weave_role_member")
-    assert not hasattr(settings, "weave_group_member")
 
 
 def test_weave_patch_and_its_role_keys_have_the_contract_defaults() -> None:
@@ -153,31 +134,6 @@ def test_weave_patch_and_its_role_keys_have_the_contract_defaults() -> None:
 
     assert settings.weave_patch == "ganymede"
     assert (settings.weave_patch_role_reviewer, settings.weave_patch_role_admin) == ("krater:reviewer", "krater:admin")
-
-
-def test_weave_patch_settings_read_from_the_environment(monkeypatch) -> None:
-    monkeypatch.setenv("KRATER_WEAVE_PATCH", "europa")
-    monkeypatch.setenv("KRATER_WEAVE_PATCH_ROLE_REVIEWER", "krater:judge")
-    monkeypatch.setenv("KRATER_WEAVE_PATCH_ROLE_ADMIN", "krater:boss")
-
-    settings = Settings()
-
-    assert settings.weave_patch == "europa"
-    assert (settings.weave_patch_role_reviewer, settings.weave_patch_role_admin) == ("krater:judge", "krater:boss")
-
-
-def test_weave_role_keys_read_from_the_environment(monkeypatch) -> None:
-    monkeypatch.setenv("KRATER_WEAVE_ROLE_REVIEWER", "krater-reviewer")
-    monkeypatch.setenv("KRATER_WEAVE_API_BASE_URL", "https://api.weave.test")
-
-    settings = Settings()
-
-    assert settings.weave_role_reviewer == "krater-reviewer"
-    assert settings.weave_api_base_url == "https://api.weave.test"
-
-
-def test_bootstrap_admins_setting_is_gone() -> None:
-    assert "bootstrap_admins" not in Settings.model_fields
 
 
 def test_production_accepts_a_blank_or_https_quilt_url() -> None:

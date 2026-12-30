@@ -208,14 +208,16 @@ func (c cgroup) pids() ([]int, error) {
 // kill ends every process in the cgroup and its children at once (no process can escape it by forking), and waits
 // until none is left. A process stuck in the kernel, on a dead network share for example, can outlast `wait`.
 func (c cgroup) kill(wait time.Duration) error {
-	if _, err := os.Stat(string(c)); errors.Is(err, os.ErrNotExist) {
-		return nil // a cgroup with a process in it can't be removed
+	// A cgroup with a process in it can't be removed. Someone else can end and remove this one meanwhile.
+	gone := func() bool { _, err := os.Stat(string(c)); return errors.Is(err, os.ErrNotExist) }
+	if gone() {
+		return nil
 	}
-	if err := c.write("cgroup.kill", "1"); err != nil {
+	if err := c.write("cgroup.kill", "1"); err != nil && !gone() {
 		return fmt.Errorf("can't end the job's processes: %w", err)
 	}
 	for end := time.Now().Add(wait); ; time.Sleep(20 * time.Millisecond) {
-		if strings.Contains(c.read("cgroup.events"), "populated 0") {
+		if strings.Contains(c.read("cgroup.events"), "populated 0") || gone() {
 			return nil
 		}
 		if time.Now().After(end) {

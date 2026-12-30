@@ -11,15 +11,18 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from urllib.parse import urlsplit
 
 from krater.config import get_settings
-from krater.storage import get_job_image_store
+from krater.storage import places
 from krater.storage.errors import StorageUnavailableError
 from krater.storage.live import S3ObjectStore
 
 logger = logging.getLogger(__name__)
 
+STORES = (places.GALLERY, places.COMPUTE, places.IMAGES)
 DEFAULT_ATTEMPTS = 30
 DEFAULT_DELAY_SECONDS = 2.0
 
@@ -31,9 +34,8 @@ def main(*, attempts: int = DEFAULT_ATTEMPTS, delay_seconds: float = DEFAULT_DEL
         logger.info("KRATER_S3_MODE=%s: no bucket to set up", settings.s3_mode)
         return
 
-    buckets = [settings.s3_bucket, settings.compute_s3_bucket]
-    if settings.compute_image_s3_bucket and not settings.compute_image_s3_endpoint_url:
-        buckets.append(settings.compute_image_s3_bucket)
+    mine = [side for store in STORES for side in places.sides(settings, store) if side.space == places.MAIN]
+    buckets = list(dict.fromkeys(side.bucket for side in mine))
     stores = [S3ObjectStore(settings), *(S3ObjectStore(settings, bucket=bucket) for bucket in buckets[1:])]
     for attempt in range(1, attempts + 1):
         try:
@@ -47,18 +49,31 @@ def main(*, attempts: int = DEFAULT_ATTEMPTS, delay_seconds: float = DEFAULT_DEL
         else:
             logger.info("buckets %s are ready", ", ".join(buckets))
             break
-    if settings.compute_image_s3_endpoint_url:
-        # Images have storage of their own. While it's down only their jobs wait, so a deploy doesn't.
-        try:
-            images = get_job_image_store()
-            images.ensure_exists()
-            if settings.compute_image_scans:
+    compute, images = places.home(settings, places.COMPUTE), places.home(settings, places.IMAGES)
+    if compute.space != places.MAIN:
+        # Whoever runs that service makes the bucket and sets its CORS rules (docs/dev/r2.md). Krater changes neither,
+        # and its login may not.
+        with _apart("compute files"):
+            S3ObjectStore(compute.settings(settings), bucket=compute.bucket).check_access()
+            logger.info("bucket %s takes files", compute.bucket)
+    if images.space != places.MAIN:
+        with _apart("images"):
+            store = S3ObjectStore(images.settings(settings), bucket=images.bucket)
+            store.ensure_exists()
+            if settings.compute_image_scans or settings.compute_sif_uploads_unscanned:
                 # Only then can a team upload a SIF from its browser (`krater.compute.sif_upload`).
                 portal = urlsplit(settings.base_url)
-                images.allow_uploads_from(f"{portal.scheme}://{portal.netloc}")
-            logger.info("bucket %s is ready", settings.compute_image_s3_bucket)
-        except StorageUnavailableError as exc:
-            logger.warning("the storage for images isn't ready: %s", exc)
+                store.allow_uploads_from(f"{portal.scheme}://{portal.netloc}")
+            logger.info("bucket %s is ready", images.bucket)
+
+
+@contextmanager
+def _apart(what: str) -> Iterator[None]:
+    """For a store on a service of its own: while that is down only what needs it waits, so a deploy doesn't."""
+    try:
+        yield
+    except StorageUnavailableError as exc:
+        logger.warning("the storage for %s isn't ready: %s", what, exc)
 
 
 if __name__ == "__main__":

@@ -199,3 +199,67 @@ def test_a_parameter_that_cannot_be_read_gets_a_page_too(client: TestClient) -> 
 
     assert response.status_code == 400
     assert "read part of what you sent" in response.text
+
+
+@pytest.fixture
+def closing_client(client: TestClient, db_session) -> TestClient:
+    """`client`, with a session for each request that is closed before an error page is made, as outside the tests."""
+    from sqlalchemy.orm import Session
+
+    from krater.db import get_session
+
+    def _session():
+        with Session(
+            bind=db_session.connection(),
+            join_transaction_mode="create_savepoint",
+            autoflush=False,
+            expire_on_commit=False,
+        ) as session:
+            yield session
+
+    client.app.dependency_overrides[get_session] = _session
+    return client
+
+
+def test_a_hidden_character_in_a_proposal_gets_a_page_that_says_so(closing_client: TestClient, login_as) -> None:
+    from tests.conftest import ADMIN_SUB, get_csrf_token
+
+    login_as(ADMIN_SUB)
+    csrf = get_csrf_token(closing_client.get("/projects/new").text)
+
+    response = closing_client.post(
+        "/projects/new",
+        data={"csrf_token": csrf, "title": "Ro\x00ver", "write_up": "x", "poc_budget": "10"},
+        headers={"accept": "text/html"},
+    )
+
+    assert response.status_code == 400
+    assert "a hidden character in some text" in response.text
+    assert 'href="/admin"' in response.text  # by what the session remembers
+
+
+def test_a_500_after_a_failed_write_shows_the_page_when_the_session_is_closed(
+    closing_client: TestClient, login_as, monkeypatch
+) -> None:
+    from krater.models import User
+    from krater.services import projects as project_service
+    from tests.conftest import MEMBER_SUB, get_csrf_token
+
+    login_as(MEMBER_SUB)
+    csrf = get_csrf_token(closing_client.get("/projects/new").text)
+
+    def _breaks_a_constraint(session, actor, **answers):
+        session.add(User(weave_sub=MEMBER_SUB))
+        session.flush()
+
+    monkeypatch.setattr(project_service, "create_project", _breaks_a_constraint)
+    monkeypatch.setattr(get_settings(), "env", "production")
+    no_raise_client = TestClient(closing_client.app, raise_server_exceptions=False)
+    no_raise_client.cookies = closing_client.cookies
+
+    response = no_raise_client.post(
+        "/projects/new", data={"csrf_token": csrf, "title": "Rover", "write_up": "x", "poc_budget": "10"}
+    )
+
+    assert response.status_code == 500
+    assert "Something went wrong" in response.text

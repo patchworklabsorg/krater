@@ -21,7 +21,10 @@ type API struct {
 	HTTP    *http.Client
 	// Contact records each answer from Krater, for the dead-man switch (selfstop.go). Optional.
 	Contact *Contact
-	exited  atomic.Bool // Krater knows that the job ended
+	exited  atomic.Bool  // Krater knows that the job ended
+	Cluster *clusterTeam // of a cluster job: each heartbeat carries its state. Set before the first one
+	Shell   *shellHost   // of a job that may have a shell. Set before its command runs
+	Limit   *limitClock  // of a job that saves its files in time for its limits (limit.go). Set before its command runs
 }
 
 // StartInfo is Krater's answer to /start.
@@ -49,6 +52,12 @@ type StartInfo struct {
 	SmokeSeconds int `json:"smoke_seconds"`
 	// What to do when the job is done (nil from an older Krater: wait, as before).
 	Lifecycle *Lifecycle `json:"lifecycle"`
+	// One of the machines of a cluster job (cluster.go); nil: the job has one machine.
+	Cluster *ClusterInfo `json:"cluster"`
+	// The model whose files the job gets first (weights.go); nil: it names none.
+	Model *ModelInfo `json:"model"`
+	// The job may have a shell (shell.go); nil: it can't.
+	Shell *ShellInfo `json:"shell"`
 }
 
 // Lifecycle is what the runner does once the job is done.
@@ -70,6 +79,12 @@ type Reply struct {
 	// A box's whole authorized_keys (the owner's keys and any admin's with access now). A pointer, so that a reply
 	// without the field (an older Krater, or a batch job) leaves the file alone, while an empty list empties it.
 	SSHKeys *[]string `json:"ssh_keys"`
+	// The state of a cluster job; nil for any other.
+	Cluster *ClusterReply `json:"cluster"`
+	// How long the job has until its max runtime or spend cap; nil for a box, a smoke test and from an older Krater.
+	Limit *LimitReply `json:"limit"`
+	// The shell session that should be open now, of a job that may have one.
+	Shell *ShellReply `json:"shell"`
 }
 
 // RemoteFile is one stored checkpoint or output.
@@ -77,6 +92,8 @@ type RemoteFile struct {
 	Name string `json:"name"`
 	Size int64  `json:"size"`
 	URL  string `json:"url"`
+	// Of an input: what is stored under the name now. Blank from an older Krater.
+	Version string `json:"version"`
 }
 
 // Upload is Krater's answer to /files/{area}/upload: one URL, or a multipart upload with a URL per part.
@@ -99,6 +116,14 @@ var errUnknownEndpoint = errors.New("krater doesn't know this endpoint")
 // errRejected means Krater answered that the request itself is wrong (a 400 or 422): the same one would be refused
 // again.
 var errRejected = errors.New("krater refused the request")
+
+// answerError is an answer that is neither a success nor one of the refusals above, from Krater or a proxy before it.
+type answerError struct {
+	status int
+	text   string
+}
+
+func (e *answerError) Error() string { return e.text }
 
 func (a *API) post(ctx context.Context, path string, body any, out any) error {
 	var payload io.Reader = http.NoBody
@@ -146,7 +171,7 @@ func (a *API) post(ctx context.Context, path string, body any, out any) error {
 		return fmt.Errorf("%w (%d to %s): %s", errRejected, resp.StatusCode, path, why)
 	}
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("krater answered %d to %s: %s", resp.StatusCode, path, truncate(string(data), 300))
+		return &answerError{resp.StatusCode, fmt.Sprintf("krater answered %d to %s: %s", resp.StatusCode, path, truncate(string(data), 300))}
 	}
 	if out != nil {
 		return json.Unmarshal(data, out)
@@ -154,30 +179,49 @@ func (a *API) post(ctx context.Context, path string, body any, out any) error {
 	return nil
 }
 
+// Preparing is what came before the start that Krater hears of: a slow one is nobody's guess then.
+type Preparing struct {
+	SetupSeconds  int    `json:"setup_seconds"`  // from this program's start to its first try
+	WaitedSeconds int    `json:"waited_seconds"` // from its first try to this one
+	Tries         int    `json:"tries"`          // earlier ones, which got no answer that helped
+	Failed        string `json:"failed"`         // how the last of those failed (failedHow)
+}
+
+// startTry is how long one /start may take: the answer is small and quick, and the job waits for it.
+var startTry = 15 * time.Second
+
+// startWait is the longest pause between tries of /start.
+const startWait = 5 * time.Second
+
 // Start reports that the runner started and returns what to run.
-func (a *API) Start(ctx context.Context) (*StartInfo, error) {
+func (a *API) Start(ctx context.Context, before Preparing) (*StartInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, startTry)
+	defer cancel()
 	var info StartInfo
-	if err := a.post(ctx, "/start", nil, &info); err != nil {
+	if err := a.post(ctx, "/start", before, &info); err != nil {
 		return nil, err
 	}
 	return &info, nil
 }
 
-// Heartbeat reports the machine's state; it returns true when Krater wants the job stopped.
-func (a *API) Heartbeat(ctx context.Context, beat map[string]any) (bool, error) {
-	reply, err := a.HeartbeatReply(ctx, beat)
-	if err != nil {
-		return false, err
-	}
-	return reply.Stop, nil
-}
-
 // HeartbeatReply reports the machine's state and returns all of Krater's answer.
 func (a *API) HeartbeatReply(ctx context.Context, beat map[string]any) (*Reply, error) {
+	if links := a.Cluster.beat(); links != nil {
+		beat["cluster"] = links
+	}
+	if a.Limit != nil {
+		beat["save_seconds"] = a.Limit.saveSeconds()
+	}
+	if a.Shell != nil {
+		beat["shell"] = a.Shell.beat()
+	}
 	var out Reply
 	if err := a.post(ctx, "/heartbeat", beat, &out); err != nil {
 		return nil, err
 	}
+	a.Cluster.heard(&out)
+	a.Limit.heard(&out)
+	a.Shell.heard(&out)
 	return &out, nil
 }
 
@@ -204,9 +248,27 @@ func (a *API) Metrics(ctx context.Context, boot string, records []metricRecord) 
 	return a.post(ctx, "/metrics", map[string]any{"boot": boot, "records": records}, nil)
 }
 
-// Exit reports the command's exit code.
-func (a *API) Exit(ctx context.Context, code int) error {
-	err := a.post(ctx, "/exit", map[string]any{"exit_code": code}, nil)
+// Unsaved is what one area of the job lacks in storage once the runner has given up on its last upload. It goes with the
+// exit report, since the log, which says it too, may be what was lost. Never with names: Krater shows it in lists.
+type Unsaved struct {
+	Area string `json:"area"` // "checkpoints", "outputs" or "logs"
+	// How many files and bytes; 0 when that isn't known, and for the log.
+	Files int   `json:"files,omitempty"`
+	Bytes int64 `json:"bytes,omitempty"`
+}
+
+// exitReport is the body of /exit. `unsaved` is always there, as [] when all is stored: without it Krater takes the runner
+// for one from before it, which doesn't say.
+func exitReport(code int, unsaved []Unsaved) map[string]any {
+	if unsaved == nil {
+		unsaved = []Unsaved{}
+	}
+	return map[string]any{"exit_code": code, "unsaved": unsaved}
+}
+
+// Exit reports the command's exit code, and which of its files aren't stored.
+func (a *API) Exit(ctx context.Context, code int, unsaved []Unsaved) error {
+	err := a.post(ctx, "/exit", exitReport(code, unsaved), nil)
 	if err == nil {
 		a.exited.Store(true)
 	}
@@ -215,9 +277,43 @@ func (a *API) Exit(ctx context.Context, code int) error {
 
 // ExitSmokeStopped reports the exit of a smoke test's command that the runner stopped when its time was up: `code` is
 // its answer to the stop, and Krater counts the test as passed.
-func (a *API) ExitSmokeStopped(ctx context.Context, code int) error {
-	return a.post(ctx, "/exit", map[string]any{"exit_code": code, "smoke_stopped": true}, nil)
+func (a *API) ExitSmokeStopped(ctx context.Context, code int, unsaved []Unsaved) error {
+	body := exitReport(code, unsaved)
+	body["smoke_stopped"] = true
+	return a.post(ctx, "/exit", body, nil)
 }
+
+// ExitLimitStopped reports the exit of a command that the runner stopped for the job's max runtime or spend cap.
+// `saved`, whether its checkpoints and outputs are stored, is for a Krater from before `unsaved`.
+func (a *API) ExitLimitStopped(ctx context.Context, code int, saved bool, unsaved []Unsaved) error {
+	body := exitReport(code, unsaved)
+	body["limit_stopped"], body["saved"] = true, saved
+	return a.post(ctx, "/exit", body, nil)
+}
+
+// SharedFull tells Krater that this attempt ended because the project's shared folder was over its limit. It answers why
+// the job must end now, or blank: then it goes on elsewhere, as it does when Krater can't be asked or doesn't know this.
+func (a *API) SharedFull(ctx context.Context) string {
+	var answer struct {
+		End string `json:"end"`
+	}
+	var err error
+	for range 2 { // the machine may be needed: no longer wait than this
+		try, cancel := context.WithTimeout(ctx, sharedFullTry)
+		err = a.post(try, "/shared-full", nil, &answer)
+		cancel()
+		if err == nil {
+			return answer.End
+		}
+		if errors.Is(err, errUnknownEndpoint) {
+			break
+		}
+	}
+	logf("can't ask Krater about the full shared folder, so the job goes on elsewhere: %v", err)
+	return ""
+}
+
+var sharedFullTry = 10 * time.Second
 
 // ExitSetupFailed reports that the job couldn't start on this machine, with why, for its team to read.
 func (a *API) ExitSetupFailed(ctx context.Context, why string) error {
@@ -254,6 +350,7 @@ type UploadAsk struct {
 type BatchUpload struct {
 	Upload
 	Error string `json:"error"`
+	Full  bool   `json:"full"` // the project's storage is full
 }
 
 // BeginUploads asks where to upload up to 500 files, with one quota check for all of them.
@@ -278,12 +375,22 @@ func (a *API) Delete(ctx context.Context, area string, names []string) error {
 	return a.post(ctx, "/files/"+area+"/delete", map[string]any{"names": names}, nil)
 }
 
-// retryFirstWait is the pause after the first failure; it doubles up to 30 s. A variable so tests needn't wait.
+// retryFirstWait is the pause after the first failure; it doubles up to 32 s. A variable so tests needn't wait.
 var retryFirstWait = 2 * time.Second
 
 // retry calls fn until it succeeds, Krater refuses the token, or the deadline passes.
 func retry(ctx context.Context, deadline time.Duration, fn func() error) error {
+	return retryWithin(ctx, deadline, 32*time.Second, fn)
+}
+
+// retryWithin is retry with pauses of at most `most`.
+func retryWithin(ctx context.Context, deadline, most time.Duration, fn func() error) error {
 	end := time.Now().Add(deadline)
+	return retryUntil(ctx, func(error) time.Time { return end }, most, fn)
+}
+
+// retryUntil is retryWithin with an end for each error.
+func retryUntil(ctx context.Context, end func(err error) time.Time, most time.Duration, fn func() error) error {
 	wait := retryFirstWait
 	for {
 		err := fn()
@@ -291,7 +398,7 @@ func retry(ctx context.Context, deadline time.Duration, fn func() error) error {
 			return nil
 		}
 		var denied *ErrDenied
-		if errors.As(err, &denied) || errors.Is(err, errPartWalked) || time.Now().After(end) {
+		if errors.As(err, &denied) || errors.Is(err, errPartWalked) || time.Now().After(end(err)) {
 			return err
 		}
 		logf("%v; retrying in %s", err, wait)
@@ -300,9 +407,7 @@ func retry(ctx context.Context, deadline time.Duration, fn func() error) error {
 			return ctx.Err()
 		case <-time.After(wait):
 		}
-		if wait < 30*time.Second {
-			wait *= 2
-		}
+		wait = min(wait*2, most)
 	}
 }
 

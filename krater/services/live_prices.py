@@ -78,6 +78,9 @@ class Shape:
     bid_margin_percent: int
     # The image's CUDA major version (`krater.services.image_checks`), so a check sees the machines a job would.
     min_cuda_major: int | None = None
+    # The least CPU cores and memory the job asked for.
+    min_cpu_cores: int | None = None
+    min_memory_gb: int | None = None
 
     @property
     def key(self) -> str:
@@ -101,6 +104,8 @@ def shape_of(spec, policy: ComputePolicy) -> Shape:
         transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb,
         bid_margin_percent=policy.bid_margin_percent,
         min_cuda_major=getattr(spec, "min_cuda_major", None),
+        min_cpu_cores=spec.cpu_cores,
+        min_memory_gb=spec.memory_gb,
     )
 
 
@@ -109,10 +114,11 @@ def request(session: Session, shape: Shape, *, now: datetime) -> tuple[LiveQuote
     fresh, or one was just asked for). Flushes; the caller commits before deferring the check."""
     row = session.scalars(sa.select(LiveQuote).where(LiveQuote.key == shape.key)).one_or_none()
     if row is None:
-        row = LiveQuote(key=shape.key, shape=asdict(shape), requested_at=now)
-        session.add(row)
-        session.flush()
-        return row, True
+        values = {"key": shape.key, "shape": asdict(shape), "requested_at": now}
+        # Somebody else may ask for the same new shape in the same moment.
+        new = insert(LiveQuote).values(values).on_conflict_do_nothing(index_elements=["key"]).returning(LiveQuote.id)
+        made = session.execute(new).first() is not None
+        return session.scalars(sa.select(LiveQuote).where(LiveQuote.key == shape.key)).one(), made
     if row.checked_at is not None and now - row.checked_at < QUOTE_FRESH:
         return row, False
     pending = (row.checked_at is None or row.checked_at < row.requested_at) and now - row.requested_at < QUOTE_PENDING
@@ -192,6 +198,8 @@ def check(session: Session, client: ComputeProvider, key: str, *, now: datetime)
         order_by_price=True,
         min_cuda_major=shape.min_cuda_major,
         multiplier_bp=provider_settings.get(session, PROVIDER).price_multiplier_bp,
+        min_cpu_cores=shape.min_cpu_cores,
+        min_memory_gb=shape.min_memory_gb,
     )
     count_searches(session, PURPOSE_QUOTE, 1, now=now)
     try:
@@ -251,7 +259,9 @@ def request_table(session: Session, gpu_names: list[str], rental_types: tuple[st
         return False
     for (gpu, rental), row in stale:
         if row is None:
-            session.add(LivePrice(gpu_name=gpu, rental_type=rental, requested_at=now))
+            # Somebody else may open the form in the same moment.
+            new = insert(LivePrice).values(gpu_name=gpu, rental_type=rental, requested_at=now)
+            session.execute(new.on_conflict_do_nothing(index_elements=["gpu_name", "rental_type"]))
         else:
             row.requested_at = now
     session.flush()
@@ -266,7 +276,6 @@ def check_table(
     clock: Callable[[], datetime],
     on_row: Callable[[], None] = lambda: None,
     pause_seconds: float = TABLE_PAUSE_SECONDS,
-    sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     """Search Vast for every "Cheapest now" row that's waiting, `pause_seconds` apart, calling `on_row` (the worker
     commits there, so the page fills in as it goes). A quota refusal or a rate limit ends the run, marking the rows
@@ -287,7 +296,7 @@ def check_table(
             on_row()
             return searched
         if searched and pause_seconds:
-            sleep(pause_seconds)
+            time.sleep(pause_seconds)
         query = offers.shape_query(
             rental_type=row.rental_type,
             gpu_names=(row.gpu_name,),

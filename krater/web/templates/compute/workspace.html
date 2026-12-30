@@ -37,10 +37,11 @@
     </h2>
   </div>
   <p class="muted">
-    Click a file to download it (the link works for 15 minutes). To download all of it, with folders, permissions and
-    symlinks as they were: <code>krater workspaces download {{ project.id | string | truncate(8, True, '') }} {{ workspace.id | string | truncate(8, True, '') }} DIR</code>.
+    Click a file to download it (the link works for 15 minutes), or all of it as one ZIP file. <code>unzip</code> on Linux and
+    macOS puts its folders, permissions and symlinks back as they were.
     {% if not has_manifest %}This workspace was saved before Krater kept a list of its folders and symlinks, so only its files show.{% endif %}
   </p>
+  {% if file_count %}{% include "compute/_download_all.html" %}{% endif %}
   {% if rows %}
     <div class="table-scroll">
       <table class="table">
@@ -65,7 +66,7 @@
         </tbody>
       </table>
     </div>
-    {% if more %}<p class="muted">Showing the first {{ rows | length }} of {{ "{:,}".format(more + rows | length) }}; use <code>krater workspaces download</code> for the rest.</p>{% endif %}
+    {% if more %}<p class="muted">Showing the first {{ rows | length }} of {{ "{:,}".format(more + rows | length) }}. The ZIP file has them all.</p>{% endif %}
   {% elif files_error %}
     <p class="notice notice--warn" role="alert">Storage didn't answer; reload in a minute.</p>
   {% else %}
@@ -90,3 +91,5 @@
   </section>
 {% endif %}
 {% endblock %}
+
+{% block scripts %}{% if file_count %}<script src="/static/js/download-all.js" defer></script>{% endif %}{% endblock %}

@@ -10,10 +10,19 @@ import sqlalchemy as sa
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from krater.compute import runner_api
+from krater.compute import runner_api, scheduler
 from krater.config import get_settings
-from krater.models import ComputeEvent, ComputeInstanceState, ComputeJobKind, ComputeJobState
-from krater.services import compute_jobs, ssh_keys
+from krater.models import (
+    ComputeEvent,
+    ComputeInstance,
+    ComputeInstanceState,
+    ComputeJob,
+    ComputeJobKind,
+    ComputeJobState,
+    ProjectStatus,
+)
+from krater.providers import ProviderUnavailableError
+from krater.services import boxes, compute_halt, compute_jobs, compute_settings, provider_settings, ssh_keys
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import NOW, _instance, _pass, _submit, _token
 
@@ -92,7 +101,7 @@ def test_an_idle_box_saves_its_workspace_then_stops(db_session, member, project,
     job, row = _running_box(db_session, member, project, client, fake)
 
     for minute in range(3, 34):
-        reply = _beat(db_session, row, minute)
+        _beat(db_session, row, minute)
         _pass(db_session, client, NOW + timedelta(minutes=minute))
     assert row.stop_requested_at is not None and job.state is ComputeJobState.RUNNING
     assert _beat(db_session, row, 34).sync is True
@@ -103,7 +112,6 @@ def test_an_idle_box_saves_its_workspace_then_stops(db_session, member, project,
     assert row.state is ComputeInstanceState.STOPPED and job.state is ComputeJobState.STOPPED
     assert fake.instances[row.provider_instance_id]["intended_status"] == "stopped"
     assert "saved" in job.state_reason and "not confirmed" not in job.state_reason
-    del reply
 
 
 def test_activity_keeps_a_box_running(db_session, member, project, client, fake) -> None:  # noqa: F811
@@ -216,6 +224,32 @@ def test_moving_a_stopped_box_starts_it_elsewhere_resumed(db_session, member, pr
     assert "KRATER_RESUMED=1" in fake.instances[new.provider_instance_id]["env"]
 
 
+def test_a_box_cancelled_while_it_is_being_stopped_stays_cancelled(
+    db_session, member, project, client, fake, monkeypatch
+) -> None:  # noqa: F811
+    job, row = _running_box(db_session, member, project, client, fake)
+    row.stop_requested_at, row.stop_reason = NOW + timedelta(minutes=3), "idle for 60 minutes"
+    row.last_synced_at = NOW + timedelta(minutes=4)
+    db_session.flush()
+    stop = client.stop_instance
+
+    def cancelled_meanwhile(instance_id):
+        db_session.execute(
+            sa.update(ComputeJob)
+            .where(ComputeJob.id == job.id)
+            .values(state=ComputeJobState.CANCELLED, state_reason="Cancelled by a member.")
+            .execution_options(synchronize_session=False)
+        )
+        return stop(instance_id)
+
+    monkeypatch.setattr(client, "stop_instance", cancelled_meanwhile)
+    _pass(db_session, client, NOW + timedelta(minutes=5))
+
+    db_session.refresh(job)
+    assert job.state is ComputeJobState.CANCELLED and job.state_reason == "Cancelled by a member."
+    assert row.state is ComputeInstanceState.DESTROYED and fake.instances == {}
+
+
 def test_a_box_cancelled_while_moving_stays_cancelled(db_session, member, project, client, fake) -> None:  # noqa: F811
     job, row = _running_box(db_session, member, project, client, fake)
     compute_jobs.stop_box(db_session, member, job=job, now=NOW + timedelta(minutes=3))
@@ -265,6 +299,220 @@ def test_a_stopped_box_is_destroyed_after_the_destroy_time_with_a_warning_first(
     assert job.state is ComputeJobState.CANCELLED and "its saved /workspace stays" in job.state_reason
 
 
+def _stopped_at_minute_3(db_session, member, project, client, fake):
+    job, row = _running_box(db_session, member, project, client, fake)
+    compute_jobs.stop_box(db_session, member, job=job, now=NOW + timedelta(minutes=3))
+    runner_api.synced(db_session, row, now=NOW + timedelta(minutes=3, seconds=10))
+    _pass(db_session, client, NOW + timedelta(minutes=4))
+    assert row.stopped_at == NOW + timedelta(minutes=4)
+    return job, row
+
+
+@pytest.mark.parametrize("late", ["worker down", "shorter destroy time"])
+def test_a_late_warning_still_gives_a_full_hour(db_session, member, admin, project, client, fake, late: str) -> None:
+    job, row = _stopped_at_minute_3(db_session, member, project, client, fake)
+    hours = 24
+    if late == "worker down":
+        warned = NOW + timedelta(hours=30)
+    else:
+        warned = NOW + timedelta(hours=10)
+        _pass(db_session, client, warned - timedelta(minutes=1))
+        hours = 5
+        compute_settings.set_project_overrides(
+            db_session, admin, project=project, overrides={"box_destroy_hours": hours}, reason="storage costs"
+        )
+    # Before the warning, the pages already count the hour that it will give.
+    assert boxes.destroy_at(db_session, row, hours, now=warned) == warned + timedelta(hours=1)
+
+    _pass(db_session, client, warned)
+    (soon,) = _notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON)
+    assert soon.payload["destroy_at"] == (warned + timedelta(hours=1)).isoformat()
+    _pass(db_session, client, warned + timedelta(minutes=59))
+    assert row.state is ComputeInstanceState.STOPPED
+    assert boxes.destroy_at(db_session, row, hours, now=warned + timedelta(minutes=59)) == warned + timedelta(hours=1)
+
+    # Nothing posted the notice to Slack, and that keeps no box.
+    _pass(db_session, client, warned + timedelta(hours=1))
+    assert row.state is ComputeInstanceState.DESTROYED and job.state is ComputeJobState.CANCELLED
+    assert len(_notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON)) == 1
+
+
+@pytest.mark.parametrize("what", ["all compute", "one provider"])
+def test_a_halt_does_not_use_up_the_hour_after_the_warning(
+    db_session, member, admin, project, client, fake, monkeypatch, what: str
+) -> None:
+    job, row = _stopped_at_minute_3(db_session, member, project, client, fake)
+    warned = NOW + timedelta(hours=23, minutes=5)
+    _pass(db_session, client, warned)
+    halt, extra = (compute_halt, {}) if what == "all compute" else (provider_settings, {"provider": "vast"})
+
+    halt.pause(db_session, admin, reason="Off.", now=warned + timedelta(minutes=10), **extra)
+    with monkeypatch.context() as patch:  # an outage is a likely reason to stop compute
+
+        def down(*_, **__):
+            raise ProviderUnavailableError("down")
+
+        patch.setattr(client, "list_instances", down)
+        patch.setattr(client, "show_instance", down)
+        for minutes in (11, 12, 70):
+            at = warned + timedelta(minutes=minutes)
+            _pass(db_session, client, at)
+            assert boxes.destroy_at(db_session, row, 24, now=at) == at + timedelta(hours=1)
+    assert _events(db_session, job).count("destroy_not_soon") == 1
+    halt.resume(db_session, admin, reason="Back on.", now=warned + timedelta(minutes=90), **extra)
+
+    again = warned + timedelta(minutes=91)
+    _pass(db_session, client, again)
+    notices = _notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON)
+    assert {n.payload["destroy_at"] for n in notices} == {
+        (at + timedelta(hours=1)).isoformat() for at in (warned, again)
+    }
+    _pass(db_session, client, again + timedelta(minutes=59))
+    assert row.state is ComputeInstanceState.STOPPED
+    _pass(db_session, client, again + timedelta(hours=1))
+    assert row.state is ComputeInstanceState.DESTROYED
+    # It was stopped for a good deal longer than the 24 hours of the limit.
+    assert job.state_reason.startswith("Destroyed after 25 hours stopped")
+    (destroyed,) = _notices(db_session, compute_jobs.AUDIT_BOX_DESTROYED)
+    assert destroyed.payload["stopped_hours"] == 25
+
+
+def test_a_warning_does_not_come_back_when_a_longer_destroy_time_is_made_shorter(
+    db_session, member, admin, project, client, fake
+) -> None:
+    _, row = _stopped_at_minute_3(db_session, member, project, client, fake)
+
+    def limit(hours: int) -> None:
+        compute_settings.set_project_overrides(
+            db_session, admin, project=project, overrides={"box_destroy_hours": hours}, reason="r"
+        )
+
+    _pass(db_session, client, NOW + timedelta(hours=23, minutes=5))
+    limit(48)
+    _pass(db_session, client, NOW + timedelta(hours=23, minutes=30))
+    limit(24)
+    again = NOW + timedelta(hours=30)
+    _pass(db_session, client, again)
+    assert row.state is ComputeInstanceState.STOPPED
+    assert len(_notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON)) == 2
+    _pass(db_session, client, again + timedelta(hours=1))
+    assert row.state is ComputeInstanceState.DESTROYED
+
+
+@pytest.mark.parametrize("asked", ["start_requested_at", "destroy_requested_at"])
+def test_a_resume_or_move_that_lands_during_the_pass_wins_over_the_destroy(
+    db_session, member, project, client, fake, monkeypatch, asked: str
+) -> None:
+    job, row = _stopped_at_minute_3(db_session, member, project, client, fake)
+    warned = NOW + timedelta(hours=23, minutes=5)
+    _pass(db_session, client, warned)
+    ended_meanwhile = scheduler.Scheduler._ended_meanwhile
+
+    def asked_just_before_the_lock(self, instance, its_job):
+        db_session.execute(
+            sa.update(ComputeInstance)
+            .where(ComputeInstance.id == instance.id)
+            .values({asked: warned + timedelta(hours=1)})
+            .execution_options(synchronize_session=False)
+        )
+        return ended_meanwhile(self, instance, its_job)
+
+    monkeypatch.setattr(scheduler.Scheduler, "_ended_meanwhile", asked_just_before_the_lock)
+    _pass(db_session, client, warned + timedelta(hours=1))
+
+    assert row.state is ComputeInstanceState.STOPPED and job.state is ComputeJobState.STOPPED
+    assert getattr(row, asked) is not None
+
+
+@pytest.mark.parametrize("why", ["cancelled", "project ended"])
+def test_a_box_ended_for_another_reason_waits_for_no_warning(
+    db_session, member, project, client, fake, why: str
+) -> None:
+    job, row = _stopped_at_minute_3(db_session, member, project, client, fake)
+    if why == "cancelled":
+        compute_jobs.cancel_job(db_session, member, job=job, now=NOW + timedelta(minutes=5))
+    else:
+        project.status = ProjectStatus.COMPLETED
+        db_session.flush()
+
+    _pass(db_session, client, NOW + timedelta(minutes=6))
+
+    assert row.state is ComputeInstanceState.DESTROYED
+    assert _notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON) == []
+
+
+def test_a_longer_destroy_time_gets_a_new_warning(db_session, member, admin, project, client, fake) -> None:
+    job, row = _running_box(db_session, member, project, client, fake)
+    compute_jobs.stop_box(db_session, member, job=job, now=NOW + timedelta(minutes=3))
+    runner_api.synced(db_session, row, now=NOW + timedelta(minutes=3, seconds=10))
+    _pass(db_session, client, NOW + timedelta(minutes=4))
+
+    def warnings() -> int:
+        return len(_notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON))
+
+    _pass(db_session, client, NOW + timedelta(minutes=4, hours=23, seconds=30))
+    assert warnings() == 1
+
+    compute_settings.set_project_overrides(
+        db_session, admin, project=project, overrides={"box_destroy_hours": 48}, reason="more time"
+    )
+    _pass(db_session, client, NOW + timedelta(hours=46))
+    assert warnings() == 1 and row.state is ComputeInstanceState.STOPPED  # not within the hour yet
+    for minute in (0, 1):
+        _pass(db_session, client, NOW + timedelta(hours=47, minutes=5 + minute))
+    assert warnings() == 2 and row.state is ComputeInstanceState.STOPPED
+    _pass(db_session, client, NOW + timedelta(hours=48, minutes=5))
+    assert row.state is ComputeInstanceState.DESTROYED
+
+
+def test_a_box_resumed_and_stopped_again_gets_a_new_destroy_warning(db_session, member, project, client, fake) -> None:  # noqa: F811
+    job, row = _running_box(db_session, member, project, client, fake)
+
+    def stop(at) -> None:
+        compute_jobs.stop_box(db_session, member, job=job, now=at)
+        runner_api.synced(db_session, row, now=at + timedelta(seconds=10))
+        _pass(db_session, client, at + timedelta(minutes=1))
+        assert row.state is ComputeInstanceState.STOPPED
+
+    def warnings() -> int:
+        return len(_notices(db_session, compute_jobs.AUDIT_BOX_DESTROY_SOON))
+
+    stop(NOW + timedelta(minutes=3))
+    soon = NOW + timedelta(minutes=4, hours=23, seconds=30)
+    _pass(db_session, client, soon)
+    _pass(db_session, client, soon + timedelta(minutes=1))
+    assert warnings() == 1
+
+    # A resume that fails leaves the same stop, whose warning was sent.
+    fake.gpu_taken[row.provider_instance_id] = True
+    compute_jobs.resume_box(db_session, member, job=job, now=soon + timedelta(minutes=2), weave_client=current_weave[0])
+    for minute in range(3, 15):
+        _pass(db_session, client, soon + timedelta(minutes=minute))
+    assert job.state is ComputeJobState.STOPPED and row.start_requested_at is None
+    assert warnings() == 1
+
+    fake.gpu_taken[row.provider_instance_id] = False
+    resumed = soon + timedelta(minutes=20)
+    compute_jobs.resume_box(db_session, member, job=job, now=resumed, weave_client=current_weave[0])
+    _pass(db_session, client, resumed + timedelta(minutes=1))
+    _pass(db_session, client, resumed + timedelta(minutes=2))
+    assert job.state is ComputeJobState.RUNNING and row.stopped_at is None
+    runner_api.start(db_session, row, now=resumed + timedelta(minutes=2, seconds=20), settings=get_settings())
+
+    stop(resumed + timedelta(minutes=3))
+    again = resumed + timedelta(minutes=4, hours=22, seconds=30)
+    _pass(db_session, client, again)
+    assert warnings() == 1  # not within the hour yet
+    _pass(db_session, client, again + timedelta(hours=1))
+    _pass(db_session, client, again + timedelta(hours=1, minutes=1))
+    assert warnings() == 2 and row.state is ComputeInstanceState.STOPPED
+    assert _notices(db_session, compute_jobs.AUDIT_BOX_DESTROYED) == []
+
+    _pass(db_session, client, again + timedelta(hours=2, minutes=1))
+    assert row.state is ComputeInstanceState.DESTROYED
+    assert len(_notices(db_session, compute_jobs.AUDIT_BOX_DESTROYED)) == 1
+
+
 def test_a_silent_runner_stops_a_box_instead_of_destroying_it(db_session, member, project, client, fake) -> None:  # noqa: F811
     job, row = _running_box(db_session, member, project, client, fake)
     _beat(db_session, row, 3, sessions=1)
@@ -290,8 +538,6 @@ def test_a_box_that_stopped_itself_without_krater_shows_as_stopped(db_session, m
 
 
 def test_only_boxes_stop_and_resume(db_session, member, project) -> None:  # noqa: F811
-    import pytest
-
     from krater.services.errors import InvalidState
 
     job = _submit(db_session, member, project)
@@ -476,8 +722,6 @@ def test_a_stopped_box_holds_only_its_disk_so_the_projects_other_jobs_can_start(
 ) -> None:  # noqa: F811
     # Production, 2026-11-20: a box stopped by the network outage kept its week's hold, all its project had left, and
     # the project's next job and box waited with "$0.00 is free".
-    from krater.services import compute_settings
-
     monkeypatch.setattr("krater.services.budget.remaining_cents", lambda session, project: 1000)
     job, row = _running_box(db_session, member, project, client, fake)
     assert job.hold_cents == 1000  # a week's run costs more than the budget: it holds all of it
@@ -495,6 +739,57 @@ def test_a_stopped_box_holds_only_its_disk_so_the_projects_other_jobs_can_start(
     assert job.hold_cents == job.spend_cents + -(-row.disk_microusd * destroy_hours // 10_000)
     _pass(db_session, client, NOW + timedelta(minutes=6))
     assert waiting.state is not ComputeJobState.QUEUED
+
+
+def test_a_box_that_is_resuming_takes_its_place_among_the_projects_machines(
+    db_session, member, project, client, fake
+) -> None:  # noqa: F811
+    from krater.models import ProjectComputeSettings
+    from krater.services.errors import InvalidState
+
+    boxes = [_stopped(db_session, member, project, client, fake) for _ in range(2)]
+    db_session.add(ProjectComputeSettings(project_id=project.id, max_machines=1))
+    db_session.flush()
+
+    def resume(box):
+        compute_jobs.resume_box(
+            db_session, member, job=box[0], now=NOW + timedelta(minutes=7), weave_client=current_weave[0]
+        )
+
+    resume(boxes[0])
+    with pytest.raises(InvalidState, match="already has 1 machines at once"):
+        resume(boxes[1])
+    resume(boxes[0])  # a second click
+
+    assert boxes[1][1].start_requested_at is None
+    assert _events(db_session, boxes[0][0]).count("resume_requested") == 1
+
+
+@pytest.mark.parametrize("change", ["resume", "limits"])
+def test_a_job_is_locked_before_its_project(db_session, member, project, client, fake, change: str) -> None:  # noqa: F811
+    """As the scheduler and the spend accrual lock them. In the other order each could wait for the other."""
+    now = NOW + timedelta(minutes=7)
+    if change == "resume":
+        job, _ = _stopped(db_session, member, project, client, fake)
+    else:
+        job, _ = _running_box(db_session, member, project, client, fake)
+    locked = []
+
+    def note(conn, cursor, statement, *_):
+        if "FOR UPDATE" in statement or statement.startswith("UPDATE"):
+            locked.append("project" if "projects" in statement else "job")
+
+    connection = db_session.connection()
+    sa.event.listen(connection, "before_cursor_execute", note)
+    try:
+        if change == "resume":
+            compute_jobs.resume_box(db_session, member, job=job, now=now, weave_client=current_weave[0])
+        else:
+            compute_jobs.change_limits(db_session, member, job=job, now=now, max_runtime_minutes=6 * 24 * 60)
+    finally:
+        sa.event.remove(connection, "before_cursor_execute", note)
+
+    assert "project" in locked and locked[0] == "job"
 
 
 def test_resume_takes_a_runs_hold_again_and_waits_while_other_jobs_hold_the_budget(

@@ -105,10 +105,6 @@ def test_a_self_stop_method_the_runner_doesnt_know_is_refused() -> None:
         dataclasses.replace(vast, name="other", self_stop_method="carrier_pigeon")
 
 
-def test_vast_neither_ends_on_exit_nor_changes() -> None:
-    assert providers.registered()["vast"].ends_on_exit is False
-
-
 def test_the_bootstrap_has_no_wait_loop_when_told_not_to_wait() -> None:
     waiting = launch.bootstrap_script("0" * 64)
     exiting = launch.bootstrap_script("0" * 64, wait=False)

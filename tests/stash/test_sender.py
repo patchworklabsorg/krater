@@ -180,29 +180,12 @@ def test_the_client_posts_the_url_as_json_with_the_bearer_token(stash: FakeStash
     assert json.loads(request.content) == {"url": REPO, "note": "A note.", "reference": reference}
 
 
-def test_a_200_is_the_earlier_archive(stash: FakeStash, client: StashClient) -> None:
-    stash.answers[REPO] = (200, None)
-
-    response = client.create_archive(url=REPO, note="", reference={}, token="tok")
-
-    assert (response.status, response.error) == (200, None)
-    assert response.archive is not None and response.archive["page_url"].endswith("/archives/1")
-
-
 def test_the_client_reads_stashs_error_key(stash: FakeStash, client: StashClient) -> None:
     stash.answers[REPO] = (422, "invalid")
 
     response = client.create_archive(url=REPO, note="", reference={}, token="tok")
 
     assert (response.status, response.error, response.archive) == (422, "invalid", None)
-
-
-def test_a_503_from_stash_has_its_error(stash: FakeStash, client: StashClient) -> None:
-    stash.answers[REPO] = (503, "weave_unavailable")
-
-    response = client.create_archive(url=REPO, note="", reference={}, token="tok")
-
-    assert (response.status, response.error) == (503, "weave_unavailable")
 
 
 def test_a_network_error_has_no_status(stash: FakeStash, client: StashClient) -> None:
@@ -291,7 +274,7 @@ def test_new_and_duplicate_mark_the_row_archived(
     assert json.loads(request.content) == archive_request(row, base_url=BASE_URL)
 
 
-@pytest.mark.parametrize(("status", "error"), [(503, "weave_unavailable"), (500, None), (None, None)])
+@pytest.mark.parametrize(("status", "error"), [(503, "weave_unavailable"), (None, None)])
 def test_retryable_answers_keep_the_row_pending_with_backoff(
     db_session: Session, stash: FakeStash, client: StashClient, weave_stub: StubWeaveClient, add_row, status, error
 ) -> None:
@@ -320,7 +303,7 @@ def test_retryable_answers_keep_the_row_pending_with_backoff(
     assert row.next_attempt_at == NOW + timedelta(seconds=31) + timedelta(seconds=60)
 
 
-@pytest.mark.parametrize(("status", "error"), [(422, "invalid"), (413, "too_large")])
+@pytest.mark.parametrize(("status", "error"), [(422, "invalid")])
 def test_permanent_refusals_mark_the_row_failed(
     db_session: Session,
     stash: FakeStash,

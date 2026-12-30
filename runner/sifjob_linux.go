@@ -9,11 +9,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -37,6 +37,12 @@ func hostCommand(name string, args []string) int {
 		return guardMain()
 	case "command":
 		return commandMain()
+	case "shell":
+		return shellMain(args)
+	case "escape-shell":
+		if len(args) == 1 {
+			return escapeInShell(args[0])
+		}
 	case "keeper":
 		return keeperMain()
 	case "sandbox-check":
@@ -72,6 +78,41 @@ func sifJob(folder string) int {
 	}
 	defer files.Close()
 	cfg.Files = files
+	if spec.Copies != "" {
+		// Room for the copies ends well before the reserve, below which the disk watch gives the machine back.
+		spare := func() int64 { return freeBytes(spec.Copies) - 2*spec.Limits.DiskReserve }
+		if cfg.Copies, err = newCopyStore(spec.Copies, spec.Limits.CopiesBytes, spare); err != nil {
+			logf("this machine keeps no copies of checkpoints: %v", oneLine(err))
+		} else {
+			defer cfg.Copies.files.Close()
+		}
+	}
+
+	if spec.Shared != "" {
+		spare := func() int64 { return freeBytes(spec.Shared) - 2*spec.Limits.DiskReserve }
+		if keep, err := newFileKeep(spec.Shared, spec.Limits.SharedBytes/10*8, spare); err != nil {
+			journalf("no files are kept for later jobs: %v", oneLine(err))
+		} else {
+			cfg.Keep = keep
+			defer keep.Close()
+		}
+	}
+
+	view := ""
+	if spec.Models != "" {
+		spare := func() int64 { return freeBytes(spec.Models) - 2*spec.Limits.DiskReserve }
+		view = filepath.Join(folder, "models")
+		if err := os.MkdirAll(view, 0o700); err != nil {
+			logf("%v", err)
+			return SetupFailed
+		}
+		if store, err := openStore(spec.Models, view, spec.Limits.ModelsBytes, spare); err != nil {
+			journalf("the machine's models can't be used: %v", oneLine(err))
+		} else {
+			cfg.Models = store
+			defer store.Close()
+		}
+	}
 
 	exe, err := os.Executable()
 	if err != nil {
@@ -80,11 +121,12 @@ func sifJob(folder string) int {
 	}
 	box := &apptainerBox{
 		Exe: exe, SIF: spec.SIF, Data: filepath.Join(folder, "data"), Work: filepath.Join(folder, "work"),
-		Run: filepath.Join(folder, "run"), Shared: spec.Shared, GPUs: spec.GPUs, Cgroup: cgroup(spec.Cgroup),
+		Run: filepath.Join(folder, "run"), Shared: spec.Shared, Models: view, GPUs: spec.GPUs, Cgroup: cgroup(spec.Cgroup),
 		Limits: spec.Limits, Site: spec.SiteNetworks, Resolvers: spec.Resolvers,
 	}
 	if spec.Shared != "" {
-		box.SharedEnv = []string{"KRATER_SHARED_DIR=" + sharedPath, "KRATER_SHARED_SCOPE=" + spec.SharedScope}
+		box.SharedEnv = []string{"KRATER_SHARED_DIR=" + sharedPath, "KRATER_SHARED_SCOPE=" + spec.SharedScope,
+			"KRATER_SHARED_GB=" + strconv.FormatInt(spec.Limits.SharedBytes>>30, 10)}
 	}
 	box.Check = func() error { return checkImage(spec, box.isAborted) }
 	cfg.Sandbox = box
@@ -144,8 +186,11 @@ func runInBox(folder string, spec *JobSpec, cfg Config, box *apptainerBox) int {
 		return refused(err)
 	}
 	defer box.Relay.Close()
-	disk := &diskWatch{limits: spec.Limits, folder: folder, shared: spec.Shared, box: box.Cgroup.child("box"), stop: stop,
+	disk := &diskWatch{limits: spec.Limits, folder: folder, shared: spec.Shared, models: box.Models != "", box: box.Cgroup.child("box"), stop: stop,
 		kill: func() { box.Kill(nil) }}
+	if keep, ok := cfg.Keep.(*fileKeep); ok {
+		disk.relieve = keep.relieve
+	}
 	for _, check := range []func() error{box.Check, box.preflight, disk.checkShared} {
 		if err := check(); err != nil {
 			return refused(err)
@@ -156,14 +201,17 @@ func runInBox(folder string, spec *JobSpec, cfg Config, box *apptainerBox) int {
 	go disk.run(done)
 
 	gpus := jobGPUs(spec.GPUs)
-	cfg.Metrics = NewMetrics(gpus.nvidia, nil)
-	cfg.Metrics.Cgroup, cfg.Metrics.DiskPath = string(box.Cgroup.child("box")), ""
-	code, err := Run(context.Background(), cfg, &http.Client{Timeout: 60 * time.Second}, storageClient(), gpus.use)
+	cfg.Metrics = NewMetrics(gpus.nvidia, withTransfers(box.netTotals, transfers.Totals))
+	cfg.Metrics.Cgroup, cfg.Metrics.DiskPath, cfg.Metrics.Disk = string(box.Cgroup.child("box")), "", disk.use
+	code, err := Run(context.Background(), cfg, apiClient(), jobStorageClient(), gpus.use)
 	switch {
 	case errors.Is(err, errInterrupted):
 		return ExitInterrupted
 	case errors.Is(err, errUnsafe):
 		return refused(err)
+	case errors.Is(err, errNoNetwork): // Krater gives the job to another machine
+		logf("%v", err)
+		return SetupFailed
 	case errors.Is(err, errTold): // the job's own fault, or Krater's stop before it ran. This program did its work
 		logf("the job ended: %v", err)
 		return 0

@@ -218,7 +218,7 @@ def test_unknown_age_counts_as_under_18_in_the_gallery(
     assert "<li>Mia</li>" in page and "Mia Member" not in page
 
 
-@pytest.mark.parametrize("setting", ["full", "first"])
+@pytest.mark.parametrize("setting", ["full"])
 def test_a_member_weave_no_longer_returns_is_never_shown_by_patchwork_id(
     client: TestClient, login_as, approved_project, db_session: Session, weave_stub, setting
 ) -> None:

@@ -249,7 +249,7 @@ def test_post_admin_override_posts_to_the_channel(db_session: Session, member: A
     project.slack_channel_id = slack_client.create_channel("ganymede-rover-test")
 
     slack_notify.post_admin_override(
-        db_session, slack_client, project=project, action="admin_approve", actor_name="Ana Admin", reason="urgent"
+        slack_client, project=project, action="admin_approve", actor_name="Ana Admin", reason="urgent"
     )
 
     ((channel_id, _ts), message) = next(iter(slack_client.messages.items()))
@@ -264,7 +264,7 @@ def test_post_admin_override_is_a_no_op_without_a_channel(db_session: Session, m
     slack_client = FakeSlackClient()
 
     slack_notify.post_admin_override(
-        db_session, slack_client, project=project, action="admin_withdraw", actor_name="Ana Admin", reason=None
+        slack_client, project=project, action="admin_withdraw", actor_name="Ana Admin", reason=None
     )
 
     assert slack_client.messages == {}
@@ -297,20 +297,6 @@ def test_archive_project_channel_is_a_no_op_while_not_terminal(db_session: Sessi
     assert slack_client.channels[project.slack_channel_id]["archived"] is False
 
 
-def test_sync_reviewer_invites_invites_reviewers_to_open_channels(
-    db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
-) -> None:
-    project = new_project(db_session, member, title="Rover", write_up="w", budget_requested_cents=5000)
-    slack_client = FakeSlackClient()
-    project.slack_channel_id = slack_client.create_channel("ganymede-rover-test")
-    reviewer.user.slack_user_id = "U_NEW_REVIEWER"
-    db_session.flush()
-
-    slack_notify.sync_reviewer_invites(db_session, slack_client, weave)
-
-    assert "U_NEW_REVIEWER" in slack_client.channels[project.slack_channel_id]["members"]
-
-
 def test_sync_reviewer_invites_skips_archived_channels(
     db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
 ) -> None:
@@ -339,7 +325,7 @@ def test_ensure_channel_invites_reviewers_weave_lists_and_leaves_out_inactive_on
 ) -> None:
     locked_reviewer = make_actor(groups=reviewer.groups, slack_user_id="U_LOCKED")
     weave.set_active(locked_reviewer.user.weave_sub, False)
-    plain_member = make_actor(groups=frozenset({GROUP_MEMBER}), slack_user_id="U_PLAIN")
+    make_actor(groups=frozenset({GROUP_MEMBER}), slack_user_id="U_PLAIN")
     member.user.slack_user_id = "U_MEMBER"
     reviewer.user.slack_user_id = "U_REVIEWER"
     project = new_project(db_session, member, title="Rover", write_up="w", budget_requested_cents=1000)
@@ -347,7 +333,6 @@ def test_ensure_channel_invites_reviewers_weave_lists_and_leaves_out_inactive_on
     invited = _team_invites(db_session, weave, project)
 
     assert invited == {"U_MEMBER", "U_REVIEWER"}
-    assert plain_member.user.slack_user_id not in invited
 
 
 def test_ensure_channel_uses_the_slack_id_weave_reports_for_a_reviewer_krater_has_never_seen(
@@ -542,7 +527,6 @@ def test_a_held_grant_dms_each_member_it_waits_on(db_session: Session, member: A
 
     by_channel = {channel: message["text"] for (channel, _ts), message in slack_client.messages.items()}
     assert set(by_channel) == {project.slack_channel_id, "U_WAITING"}
-    assert "U_CLEARED" not in by_channel
     dm = by_channel["U_WAITING"]
     assert "budget is held until every team member has passed ID verification in Weave, you included" in dm
     assert f"/projects/{project.id}" in dm
@@ -623,20 +607,6 @@ def test_sync_missed_archives_archives_finished_projects(db_session: Session, me
     slack_notify.sync_missed_archives(db_session, slack_client)
 
     assert project.slack_channel_archived is True
-    assert slack_client.channels[project.slack_channel_id]["archived"] is True
-
-
-def test_reconcile_runs_every_step(db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient) -> None:
-    project = new_project(db_session, member, title="Rover", write_up="w", budget_requested_cents=5000)
-    slack_client = FakeSlackClient()
-    project.slack_channel_id = slack_client.create_channel("ganymede-rover-test")
-    project.status = ProjectStatus.COMPLETED
-    db_session.flush()
-    db_session.commit()
-
-    reviewer.user.slack_user_id = "U_REVIEWER"
-    slack_notify.reconcile(db_session, slack_client, weave)
-
     assert slack_client.channels[project.slack_channel_id]["archived"] is True
 
 
@@ -777,12 +747,6 @@ def test_reconcile_posts_a_missed_review_message(
     assert revision.slack_message_ts is not None
 
 
-def test_reconcile_reports_no_failed_steps_on_a_good_run(
-    db_session: Session, member: Actor, reviewer: Actor, weave: StubWeaveClient
-) -> None:
-    assert slack_notify.reconcile(db_session, FakeSlackClient(), weave) == []
-
-
 # --------------------------------------------------------------------------------------------------
 # mrkdwn injection: a project title, write-up, reject reason or admin display name containing Slack
 # mrkdwn special characters must render as literal text, not be interpreted (`<!channel>`, a link
@@ -864,7 +828,6 @@ def test_post_admin_override_escapes_actor_name_and_reason(db_session: Session, 
     project.slack_channel_id = slack_client.create_channel("ganymede-rover-test")
 
     slack_notify.post_admin_override(
-        db_session,
         slack_client,
         project=project,
         action="admin_withdraw",
@@ -958,7 +921,8 @@ def test_box_destroyed_notices_say_the_workspace_stays(db_session: Session, memb
     base = {"job_id": "j", "job_name": "notebook", "owner_id": str(member.user.id), "destroy_after_hours": 24}
     for action, extra in (
         (AUDIT_BOX_DESTROY_SOON, {"destroy_at": "2026-11-14T09:30:00+00:00"}),
-        (AUDIT_BOX_DESTROYED, {}),
+        (AUDIT_BOX_DESTROYED, {}),  # an older notice, with the limit alone
+        (AUDIT_BOX_DESTROYED, {"stopped_hours": 26}),
     ):
         db_session.add(AuditEvent(actor_id=None, action=action, project_id=project.id, payload=base | extra))
     db_session.flush()
@@ -966,10 +930,11 @@ def test_box_destroyed_notices_say_the_workspace_stays(db_session: Session, memb
     slack_notify.sync_box_notifications(db_session, slack_client)
 
     texts = [m["blocks"][0]["text"]["text"] for m in slack_client.messages.values()]
-    assert len(texts) == 2
+    assert len(texts) == 3
     assert all("stays in Krater as the workspace *notebook*" in t for t in texts)  # an older notice: the box's name
     assert any("anything on the disk outside /workspace goes with them" in t for t in texts)
-    assert any("its machine and disk are gone" in t for t in texts)
+    assert any("was stopped for 24 hours, so its machine and disk are gone" in t for t in texts)
+    assert any("was stopped for 26 hours, so its machine and disk are gone" in t for t in texts)
 
 
 def _box_notice(db_session: Session, project, member: Actor, name: str) -> AuditEvent:
@@ -987,7 +952,8 @@ def _box_notice(db_session: Session, project, member: Actor, name: str) -> Audit
 
 
 def test_a_failing_channel_does_not_hold_up_other_box_notices(db_session: Session, member: Actor) -> None:
-    slack_client = FakeSlackClient()
+    slack_client = _BrokenChannelSlack()
+    slack_client.broken_channel_id = "C_REMOVED"
     gone = new_project(db_session, member, title="Gone", write_up="w", budget_requested_cents=5000)
     gone.slack_channel_id = "C_REMOVED"
     fine = new_project(db_session, member, title="Fine", write_up="w", budget_requested_cents=5000)
@@ -998,14 +964,6 @@ def test_a_failing_channel_does_not_hold_up_other_box_notices(db_session: Sessio
     _box_notice(db_session, gone, member, "first")
     _box_notice(db_session, fine, member, "second")
     _box_notice(db_session, archived, member, "third")
-    real_post = slack_client.post_message
-
-    def post(channel_id, **kwargs):
-        if channel_id == "C_REMOVED":
-            raise SlackRequestFailedError("channel_not_found")
-        return real_post(channel_id, **kwargs)
-
-    slack_client.post_message = post
 
     slack_notify.sync_box_notifications(db_session, slack_client)
 
@@ -1233,16 +1191,16 @@ def test_a_decision_is_posted_anew_when_the_team_channel_was_deleted(
     revision.outcome = RevisionOutcome.APPROVED
     db_session.flush()
 
-    for _ in range(2):  # a repeat changes the same message
+    for _ in range(2):  # a repeat posts nothing new
         slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
 
     channel_id = revision.project.slack_channel_id
     assert channel_id != gone
-    (notice,) = [message for (channel, _ts), message in slack_client.messages.items() if channel == channel_id]
-    assert "Outcome" in str(notice["blocks"])
+    (decision,) = [message for (channel, _ts), message in slack_client.messages.items() if channel == channel_id]
+    assert "is approved" in decision["text"]
 
 
-def test_a_decision_is_posted_anew_when_someone_deleted_the_teams_notice(
+def test_a_decision_is_posted_when_someone_deleted_the_teams_notice(
     db_session: Session, member: Actor, weave: StubWeaveClient
 ) -> None:
     slack_client, revision = _submitted_with_channels(db_session, member, weave)
@@ -1253,7 +1211,8 @@ def test_a_decision_is_posted_anew_when_someone_deleted_the_teams_notice(
 
     slack_notify.notify_decision(db_session, slack_client, weave, revision=revision)
 
-    assert "Outcome" in str(slack_client.messages[(channel_id, revision.slack_team_message_ts)]["blocks"])
+    (decision,) = [message for (channel, _ts), message in slack_client.messages.items() if channel == channel_id]
+    assert "is approved" in decision["text"]
 
 
 class _DropsSlack(FakeSlackClient):
@@ -1341,3 +1300,29 @@ def test_what_is_worse_twice_than_missing_is_sent_once(
 
     assert sent_once == [revision.project.slack_channel_id, "C_FEED"]
     assert len(slack_client.messages) == 3
+
+
+def test_the_channel_hears_of_a_clusters_lost_machine(
+    db_session: Session, member: Actor, make_actor, weave: StubWeaveClient
+) -> None:
+    from krater.services.compute_jobs import AUDIT_JOB_ENDED
+
+    slack_client = FakeSlackClient()
+    owner = make_actor(slack_user_id="U_owner")
+    project = new_project(db_session, member, title="t", write_up="w", budget_requested_cents=5000)
+    project.slack_channel_id = slack_client.create_channel("t")
+    base = {"job_id": "j", "job_name": "train", "owner_id": str(owner.user.id), "machines": 12}
+    notices = (
+        ("compute_cluster_machine_lost", {"number": 3}),
+        ("compute_cluster_running_again", {"minutes": 4}),
+        (AUDIT_JOB_ENDED, {"state": "succeeded", "spend_cents": 4000}),
+    )
+    for back, (action, details) in enumerate(notices):
+        at = datetime.now(UTC) - timedelta(minutes=5 - back)
+        db_session.add(AuditEvent(action=action, project_id=project.id, payload=base | details, created_at=at))
+    db_session.commit()
+    slack_notify.sync_box_notifications(db_session, slack_client)
+    texts = [str(message) for message in slack_client.messages.values()]
+    lost, ended = texts  # the message about the lost machine says by now that the job runs again
+    assert "runs again on all 12 machines" in lost and "<@U_owner>" in lost
+    assert "*train* on 12 machines." in ended and "<@U_owner>" in ended

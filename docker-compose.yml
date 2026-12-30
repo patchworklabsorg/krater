@@ -57,8 +57,11 @@ services:
       - --queues=${KRATER_WORKER_QUEUES:-default,images}
     # The Vast key, for Krater Compute (KRATER_COMPUTE_MODE=vast): mounted into the worker only, never the portal.
     # Point KRATER_VAST_KEY_FILE at the key on the host and set KRATER_VAST_API_KEY_FILE=/run/secrets/vast_api_key.
+    # Azure's credentials the same way (docs/compute/azure.md): the jobs' and the build machines'.
     volumes:
       - ${KRATER_VAST_KEY_FILE:-/dev/null}:/run/secrets/vast_api_key:ro
+      - ${KRATER_AZURE_CREDENTIALS_HOST_FILE:-/dev/null}:/run/secrets/azure_credentials:ro
+      - ${KRATER_AZURE_BUILD_CREDENTIALS_HOST_FILE:-/dev/null}:/run/secrets/azure_build_credentials:ro
     depends_on:
       migrate:
         condition: service_completed_successfully

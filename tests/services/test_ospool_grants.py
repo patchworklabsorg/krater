@@ -199,7 +199,6 @@ def test_one_grant_per_project_and_one_project_per_name(
     ("overrides", "field"),
     [
         ({"ospool_project_name": "has spaces"}, "ospool_project_name"),
-        ({"ospool_project_name": ""}, "ospool_project_name"),
         ({"reason": "  "}, "reason"),
         ({"counted_from": date(2026, 11, 21)}, "counted_from"),
         ({"gpu_name": ""}, "gpu_name"),

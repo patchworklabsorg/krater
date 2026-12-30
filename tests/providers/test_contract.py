@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from krater import providers
-from krater.lambda_cloud import launch as lambda_launch
+from krater.azure.fake import FakeAzure
 from krater.lambda_cloud.fake import FakeLambda
 from krater.providers.testing import CLOUD_CAPABILITIES, FakeCloud, cloud_offer, cpu_offer
 from krater.vast.client import VastClient
@@ -79,20 +79,6 @@ def _cloud() -> Harness:
     )
 
 
-#: Lambda's capabilities as the plan gives them: on demand only, nothing else until its launch package.
-LAMBDA_CAPABILITIES = providers.Capabilities(
-    on_demand=True,
-    interruptible=False,
-    bids=False,
-    outbid_pauses=False,
-    stop_start=False,
-    ssh=False,
-    self_stop=False,
-    charges=False,
-    search_quota=False,
-)
-
-
 def _lambda() -> Harness:
     fake = FakeLambda()
     state = {"lose_create": False, "time_out": False}
@@ -112,18 +98,8 @@ def _lambda() -> Harness:
         state.update(time_out=True)
         client.forget_catalog()  # else a search answers from the last minute's instance types
 
-    info = providers.ProviderInfo(
-        name="contract-lambda",
-        title="Lambda",
-        capabilities=LAMBDA_CAPABILITIES,
-        self_stop_method=None,
-        client=lambda settings: client,
-        create_request=lambda_launch.create_request,
-        cpu_only=True,
-        machine_is_host=False,
-    )
     return Harness(
-        info=info,
+        info=providers.registered()["lambda"],
         client=client,
         missing_id="ffffffffffffffffffffffffffffffff",
         lose_next_create=lambda: state.update(lose_create=True),
@@ -133,6 +109,35 @@ def _lambda() -> Harness:
     )
 
 
-@pytest.fixture(params=["vast", "lambda", "cloud"])
+def _azure() -> Harness:
+    fake = FakeAzure()
+    state = {"lose_create": False, "time_out": False}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if state["time_out"]:
+            raise httpx.ReadTimeout("timed out", request=request)
+        response = fake.handle(request)
+        if state["lose_create"] and request.method == "PUT" and "/deployments/" in request.url.path:
+            state["lose_create"] = False
+            raise httpx.ReadTimeout("the answer never came", request=request)  # Azure made it anyway
+        return response
+
+    def set_unknown_status(instance_id: str, status: str) -> None:
+        fake.settle()
+        fake.set_power(instance_id, status)
+
+    return Harness(
+        info=providers.registered()["azure"],
+        client=fake.client(transport=httpx.MockTransport(handle)),
+        missing_id="krater-nothing-here",
+        lose_next_create=lambda: state.update(lose_create=True),
+        time_out=lambda: state.update(time_out=True),
+        set_unknown_status=set_unknown_status,
+        # The prices come from another address, which a dead Azure doesn't take along.
+        answers_offline=frozenset({"search_offers", "charges", "account_credit"}),
+    )
+
+
+@pytest.fixture(params=["vast", "lambda", "azure", "cloud"])
 def harness(request) -> Harness:
-    return {"vast": _vast, "lambda": _lambda, "cloud": _cloud}[request.param]()
+    return {"vast": _vast, "lambda": _lambda, "azure": _azure, "cloud": _cloud}[request.param]()

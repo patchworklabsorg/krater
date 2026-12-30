@@ -9,6 +9,8 @@ minute, then 2, 4, 8 and at most 15 minutes apart. A search that rents something
 quarter of the quota is left, searches are at least 15 minutes apart, and with none left, none are made until the
 reset. Escalating a job (a raised bid, or on demand) changes its search, so that search runs at once.
 
+A provider whose offers are in Krater's own database (`ProviderInfo.own_offers`: partner compute) isn't paced.
+
 The memory lives in the worker process (`SEARCH_PACER` in `krater.worker.app`): a restart searches everything once.
 """
 

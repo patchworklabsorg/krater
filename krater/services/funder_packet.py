@@ -240,20 +240,14 @@ def _require_admin(actor: Actor) -> None:
         raise NotAllowed("Only an admin may share proposals with funders.")
 
 
-def _revision(project: Project) -> ProjectRevision | None:
-    # An approved project shows what was approved, not an amendment still in review; any other shows its newest. The
-    # same revision an admin changes the hours of.
-    return compute_requests.revision_for(project)
-
-
 def candidates(session: Session, weave_client: WeaveClient, actor: Actor) -> list[Candidate]:
     """Every project, newest first, for the admin to pick from. Admin only. Uses the directory cache, and gives
     `residency=None` for a project whose team Weave couldn't be asked about."""
     _require_admin(actor)
-    found = session.scalars(sa.select(Project).order_by(Project.created_at.desc()))
+    found = session.scalars(sa.select(Project).where(Project.admin_test.is_(False)).order_by(Project.created_at.desc()))
     rows = []
     for project in found:
-        revision = _revision(project)
+        revision = compute_requests.revision_for(project)
         rows.append(
             Candidate(
                 project_id=project.id,
@@ -286,7 +280,11 @@ def build(
     _require_admin(actor)
     fields = parse_fields(fields)
     chosen = list(
-        session.scalars(sa.select(Project).where(Project.id.in_(list(project_ids))).order_by(Project.created_at.desc()))
+        session.scalars(
+            sa.select(Project)
+            .where(Project.id.in_(list(project_ids)), Project.admin_test.is_(False))
+            .order_by(Project.created_at.desc())
+        )
     )
     rows: list[PacketRow] = []
     try:
@@ -294,7 +292,7 @@ def build(
             team = team_users(session, project)
             names, unnamed, residents = [], 0, False
             if "team" in fields:
-                names, unnamed = people.public_names(weave_client, team, minors=minor_names)
+                names, unnamed = people.public_names(weave_client, team, minors=minor_names, fresh=True)
             if "residency" in fields:
                 residents = bool(team) and not residency.non_residents(session, weave_client, project, fresh=True)
             rows.append(
@@ -310,7 +308,7 @@ def build(
 def _row(
     session: Session, project: Project, *, team_names: list[str], unnamed: int, team_size: int, residents: bool
 ) -> PacketRow:
-    revision = _revision(project)
+    revision = compute_requests.revision_for(project)
     ospool_grant = ospool_grants.for_project(session, project)
     return PacketRow(
         project_id=project.id,

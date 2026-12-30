@@ -15,10 +15,23 @@
   <div class="page-actions">
     <a class="button" href="/admin/compute/overview">Spend and storage</a>
     <a class="button" href="/admin/compute/partner">Partner compute</a>
+    <a class="button" href="/admin/compute/tests">Test runs</a>
+    <a class="button" href="/admin/compute/queue">Queue and priorities</a>
     <a class="button" href="/admin/live">Live compute</a>
     <a class="button" href="/help/compute-runbook">Runbook</a>
   </div>
 </div>
+
+<nav class="page-parts" aria-label="On this page">
+  {% if problems %}<a href="#problems">Problems</a>{% endif %}
+  <a href="#stop-switch">Stop switch</a>
+  <a href="#providers">Providers</a>
+  <a href="#limits">Organization limits</a>
+  <a href="#search-quota">Vast search quota</a>
+  <a href="#defaults">Defaults</a>
+  <a href="#overrides">Projects with their own settings</a>
+  <a href="#mismatches">Spend checks</a>
+</nav>
 
 {% if problems %}
 <section class="card" id="problems" aria-labelledby="problems-title">
@@ -145,11 +158,20 @@
     Each provider's own stop switch, the multiplier its prices count at against project budgets, and its own data
     transfer price cap. At 0.2× a machine the provider charges $1.00/h for costs a budget $0.20/h: for credits Krater
     got free. New rentals use these; a running machine keeps the multiplier it was rented at. The organization's
-    spending caps and the credit reserve count the provider's own prices.
+    spending caps and the credit reserve count the provider's own prices, and nothing for a provider that bills nothing.
   </p>
   {% for row in provider_rows %}
-    <div class="provider-settings" id="provider-{{ row.name }}">
-      <h3>{{ row.title }}{% if not row.enabled %} <span class="badge badge--info">not in use here</span>{% endif %}</h3>
+    <details class="provider-settings" id="provider-{{ row.name }}"{% if row.settings.paused or row.errors %} open{% endif %}>
+      <summary>
+        <h3>{{ row.title }}</h3>
+        {% if row.settings.paused %}<span class="badge badge--bad">Stopped</span>{% endif %}
+        {% if not row.enabled %}<span class="badge badge--info">not in use here</span>{% endif %}
+        <span class="muted">
+          {{ row.multiplier }}× its price,
+          {% if row.default_machine_hour %}${{ row.machine_hour or row.default_machine_hour }} per machine-hour,{% endif %}
+          jobs up to {{ row.max_runtime or row.default_max_runtime }} days
+        </span>
+      </summary>
       {% if row.settings.paused %}
         <p class="budget-banner" role="status">
           <strong>{{ row.title }} is stopped</strong> by an admin since
@@ -185,6 +207,62 @@
             <p class="field-hint">Blank uses the global cap (${{ global_transfer_cap }} per TB). Compared with the multiplied price.</p>
             {% if row.errors.transfer_cap %}<p class="field-error">{{ row.errors.transfer_cap }}</p>{% endif %}
           </div>
+          {% if row.default_machine_hour %}
+            <div class="field">
+              <label for="{{ row.name }}-machine-hour">Price of a machine (USD per hour)</label>
+              <input type="text" inputmode="decimal" id="{{ row.name }}-machine-hour" name="machine_hour" value="{{ row.machine_hour }}" placeholder="{{ row.default_machine_hour }}">
+              <p class="field-hint">One price for any machine, however many of its GPUs a job uses. Queued jobs start at the new price; running ones keep theirs. The multiplier applies to it. Blank: ${{ row.default_machine_hour }}.</p>
+              {% if row.errors.machine_hour %}<p class="field-error">{{ row.errors.machine_hour }}</p>{% endif %}
+            </div>
+          {% endif %}
+          <div class="field">
+            <label for="{{ row.name }}-max-runtime">Longest max runtime (days)</label>
+            <input type="text" inputmode="decimal" id="{{ row.name }}-max-runtime" name="max_runtime" value="{{ row.max_runtime }}" placeholder="{{ row.default_max_runtime }}">
+            <p class="field-hint">The most a job may ask for. Jobs already queued or running keep theirs. Blank: {{ row.default_max_runtime }}.</p>
+            {% if row.errors.max_runtime %}<p class="field-error">{{ row.errors.max_runtime }}</p>{% endif %}
+          </div>
+          {% if row.clusters %}
+            <div class="field">
+              <label for="{{ row.name }}-max-cluster">Most machines of one job</label>
+              <input type="text" inputmode="numeric" id="{{ row.name }}-max-cluster" name="max_cluster_machines" value="{{ row.max_cluster_machines }}">
+              <p class="field-hint">2 to 64. Blank: every job runs on one machine.</p>
+              {% if row.errors.max_cluster_machines %}<p class="field-error">{{ row.errors.max_cluster_machines }}</p>{% endif %}
+            </div>
+          {% endif %}
+          {% if row.relay %}
+            <div class="field">
+              <label for="{{ row.name }}-relay-shares">Share of jobs per relay server</label>
+              <input type="text" id="{{ row.name }}-relay-shares" name="relay_shares" value="{{ row.relay_shares }}" placeholder="Only the first server">
+              <p class="field-hint">For a relay with a second server. 70, 30 sends 70% of new jobs through the first and 30% through the second. With 0, 100 the first is only the backup. Blank: every job uses the first.</p>
+              {% if row.errors.relay_shares %}<p class="field-error">{{ row.errors.relay_shares }}</p>{% endif %}
+            </div>
+            <div class="field">
+              <label for="{{ row.name }}-share-port">Port for passing models between machines</label>
+              <input type="text" inputmode="numeric" id="{{ row.name }}-share-port" name="share_port" value="{{ row.share_port }}" placeholder="Off">
+              <p class="field-hint">Machines of one site then get public models from each other, for any job or project, and Krater sends each about once. The site must allow this TCP port between its machines. Blank: off.</p>
+              {% if row.errors.share_port %}<p class="field-error">{{ row.errors.share_port }}</p>{% endif %}
+            </div>
+            <div class="field">
+              <label for="{{ row.name }}-share-copies">Copies of an unused model per site</label>
+              <input type="text" inputmode="numeric" id="{{ row.name }}-share-copies" name="share_copies" value="{{ row.share_copies }}" placeholder="1">
+              <p class="field-hint">While models are passed on, other machines delete theirs once no job needs it. With 2, the site still has one when a machine is away. Blank: 1.</p>
+              {% if row.errors.share_copies %}<p class="field-error">{{ row.errors.share_copies }}</p>{% endif %}
+            </div>
+          {% endif %}
+          {% if row.lends %}
+            <div class="field">
+              <label for="{{ row.name }}-lend-most">Idle machines to lend to staging</label>
+              <input type="text" inputmode="numeric" id="{{ row.name }}-lend-most" name="lend_most" value="{{ row.lend_most }}" placeholder="Off">
+              <p class="field-hint">The most that are lent at once, with those that an admin released. Krater lends a machine after 30 minutes without a job, and takes it back when a job waits for one. Blank: only admins lend machines.</p>
+              {% if row.errors.lend_most %}<p class="field-error">{{ row.errors.lend_most }}</p>{% endif %}
+            </div>
+            <div class="field">
+              <label for="{{ row.name }}-lend-keep">Free machines to keep here</label>
+              <input type="text" inputmode="numeric" id="{{ row.name }}-lend-keep" name="lend_keep" value="{{ row.lend_keep }}" placeholder="2">
+              <p class="field-hint">When fewer are free, Krater takes back machines that it lent by itself. Blank: 2.</p>
+              {% if row.errors.lend_keep %}<p class="field-error">{{ row.errors.lend_keep }}</p>{% endif %}
+            </div>
+          {% endif %}
           {% if row.free %}
             <div class="field">
               <label for="{{ row.name }}-max-concurrent">Jobs at once per project</label>
@@ -194,6 +272,37 @@
             </div>
           {% endif %}
         </div>
+        {% if row.clusters %}
+          <div class="field">
+            <span class="field-label">For a job on several machines, Krater may</span>
+            <input type="hidden" name="cluster_rules" value="1">
+            <div class="choice-list choice-list--stacked">
+              <label><input type="checkbox" name="cluster_holds_machines" {% if row.cluster_holds_machines %}checked{% endif %}> Keep machines free for it as they finish, when it is next in line. Short jobs still run on them.</label>
+              <label><input type="checkbox" name="cluster_stops_to_replace" {% if row.cluster_stops_to_replace %}checked{% endif %}> Stop smaller jobs to replace a machine that it lost</label>
+              <label><input type="checkbox" name="cluster_stops_to_start" {% if row.cluster_stops_to_start %}checked{% endif %}> Stop smaller jobs so that it can start</label>
+              <label><input type="checkbox" name="cluster_wait_is_free" {% if row.cluster_wait_is_free %}checked{% endif %}> Stop its runtime and its cost while it waits to replace a machine that it lost</label>
+            </div>
+            <p class="field-hint">Krater never stops a job with a higher priority. A stopped job saves its checkpoint first, then is next in line for a machine.</p>
+          </div>
+        {% endif %}
+        {% if row.has_shells %}
+          <div class="field">
+            <span class="field-label">Shells in running jobs</span>
+            <input type="hidden" name="shell_rules" value="1">
+            <label class="choice"><input type="checkbox" name="shells" {% if row.shells %}checked{% endif %}> <span>Members may open a terminal in their own running jobs</span></label>
+            <p class="field-hint">Without root or <code>sudo</code>, always. Turn it on only once the gateway for shells runs (docs/compute/shell.md). It holds for jobs that start from then on, on machines that passed the test for it. If you turn it off, open sessions end within a minute. New limits hold from the next session on. You can stop shells for one project in its compute settings.</p>
+            {% if row.errors.shells %}<p class="field-error">{{ row.errors.shells }}</p>{% endif %}
+          </div>
+          <div class="form-grid">
+            {% for limit in row.shell_limits %}
+              <div class="field">
+                <label for="{{ row.name }}-{{ limit.name }}">{{ limit.label }}</label>
+                <input type="text" inputmode="numeric" id="{{ row.name }}-{{ limit.name }}" name="{{ limit.name }}" value="{{ limit.value }}" placeholder="{{ limit.default }}">
+                {% if row.errors[limit.name] %}<p class="field-error">{{ row.errors[limit.name] }}</p>{% endif %}
+              </div>
+            {% endfor %}
+          </div>
+        {% endif %}
         <div class="field">
           <label for="{{ row.name }}-reason">Reason (required)</label>
           <textarea id="{{ row.name }}-reason" name="reason" rows="2">{{ row.reason }}</textarea>
@@ -208,7 +317,7 @@
           {% endif %}
         </div>
       </form>
-    </div>
+    </details>
   {% endfor %}
 </section>
 
@@ -270,8 +379,8 @@
   </p>
 </section>
 
-<section class="card form-card">
-  <h2>Defaults</h2>
+<section class="card form-card" id="defaults" aria-labelledby="defaults-title">
+  <h2 id="defaults-title">Defaults</h2>
   <form method="post" action="/admin/compute" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="form-grid">

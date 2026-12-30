@@ -10,12 +10,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
 func escapeOutput(t *testing.T, image, echo string) (string, bool) {
+	t.Helper()
+	return escapeOutputOf(t, image, echo, false)
+}
+
+func escapeOutputOf(t *testing.T, image, echo string, shell bool) (string, bool) {
 	t.Helper()
 	j := newHostJob(t, newFakeKrater(t))
 	j.spec.SIF = image
@@ -25,7 +31,7 @@ func escapeOutput(t *testing.T, image, echo string) (string, bool) {
 	}
 	j.write("job.json", j.spec)
 	var out bytes.Buffer
-	bad, err := runSandboxCheck(j.folder, echo, &out)
+	bad, err := runSandboxCheck(j.folder, echo, shell, &out)
 	if err != nil && !errors.Is(err, errNoInternet) {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
@@ -137,7 +143,7 @@ func TestSandboxAnEscapeTestAfterOneThatWasKilled(t *testing.T) {
 	}
 	for end := time.Now().Add(20 * time.Second); before() == 0 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 	}
-	if _, err := runSandboxCheck(j.folder, "tcp://44.30.0.3:8000", io.Discard); err == nil || !strings.Contains(err.Error(), "another test") {
+	if _, err := runSandboxCheck(j.folder, "tcp://44.30.0.3:8000", false, io.Discard); err == nil || !strings.Contains(err.Error(), "another test") {
 		t.Errorf("a second test at the same time: %v", err)
 	}
 	_ = check.Process.Kill()
@@ -147,7 +153,7 @@ func TestSandboxAnEscapeTestAfterOneThatWasKilled(t *testing.T) {
 	}
 	time.Sleep(time.Second) // the place at the relay is free when the kernel closed its key
 	var out bytes.Buffer
-	if bad, err := runSandboxCheck(j.folder, "tcp://44.30.0.3:8000", &out); bad || err != nil || before() != 0 {
+	if bad, err := runSandboxCheck(j.folder, "tcp://44.30.0.3:8000", false, &out); bad || err != nil || before() != 0 {
 		t.Errorf("the next one: %v, %v, %d cgroups left\n%s", bad, err, before(), failures(out.String()))
 	}
 }
@@ -187,6 +193,24 @@ func TestNamesAreFound(t *testing.T) {
 		"BIG-BOX": true, "/also/alfred": false, "local": false, "/var/lib/krater-agent": false} {
 		if hasName(text, names) != want {
 			t.Errorf("%q: not %v", text, want)
+		}
+	}
+}
+
+func TestAGPUJobGetsTheDriverAndASettingForNCCLUnlessItHasItsOwn(t *testing.T) {
+	job := []string{"KRATER_JOB_ID=1"}
+	env := withDriver(jobEnvironment([]string{"PATH=/bin", "LD_LIBRARY_PATH=/opt/lib:" + imageMeta + "/libs"}, job))
+	for _, want := range []string{"LD_LIBRARY_PATH=/opt/lib:" + driverLibs, ncclHostMemory + "=0", "KRATER_JOB_ID=1"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("%q isn't in %q", want, env)
+		}
+	}
+	for from, env := range map[string][]string{
+		"the image": jobEnvironment([]string{ncclHostMemory + "=1"}, job),
+		"the job":   jobEnvironment(nil, append(job, ncclHostMemory+"=1")),
+	} {
+		if env = withDriver(env); !slices.Contains(env, ncclHostMemory+"=1") || slices.Contains(env, ncclHostMemory+"=0") {
+			t.Errorf("%s set it, and the job has %q", from, env)
 		}
 	}
 }

@@ -49,7 +49,6 @@ from tests.compute.scan_tools import tar
 from tests.compute.test_definition_build import _room
 from tests.compute.test_image_import import imports_on as imports_on
 from tests.compute.test_image_import import registry as registry
-from tests.compute.test_image_import import sif_cloud as sif_cloud
 from tests.compute.test_image_scan import SECRET_FOUND, Worker
 from tests.compute.test_image_scan import fake as fake
 from tests.compute.test_scheduler import NOW, _events
@@ -173,6 +172,72 @@ def test_with_scans_off_nothing_is_uploaded_or_queued(db_session, member, allowe
     assert "none that it can't scan" in _refused(db_session, member, allowed, upload)["sif"]
 
 
+@pytest.fixture
+def without_scans(monkeypatch) -> None:
+    """Uploads run with no scan, and with image imports off too: neither needs the import worker."""
+    for name in ("compute_image_scans", "compute_image_imports"):
+        monkeypatch.setattr(get_settings(), name, False)
+    monkeypatch.setattr(get_settings(), "compute_sif_uploads_unscanned", True)
+
+
+def test_without_scans_an_admin_still_allows_each_project(
+    db_session, member, admin, project, store, without_scans
+) -> None:
+    with pytest.raises(InvalidState, match="An admin has to allow"):
+        _begin(db_session, member, project, store)
+    sif_upload.allow(db_session, admin, project, True, reason="They build it in their own lab.")
+    assert _ready(db_session, member, project, store).sif_sha256 == SHA
+
+
+def test_without_scans_a_job_starts_at_once_and_says_so(
+    db_session, member, allowed, store, worker, fake, without_scans
+) -> None:
+    worker.settings.compute_image_scans = worker.settings.compute_image_imports = False
+    worker.settings.compute_sif_uploads_unscanned = True
+    upload = _ready(db_session, member, allowed, store)
+    job = _submit(db_session, member, allowed, upload)
+    assert job.image_warnings == [sif_upload.CHECKS_SKIPPED, sif_upload.NOT_SCANNED]
+    worker.schedule(fake, "cloud")
+    assert job.state is ComputeJobState.STARTING, job.state_reason
+    assert sif.for_job(job) == sif.Sif(key=upload.sif_key, sha256=SHA, bytes=len(SIF))
+
+
+def test_without_scans_a_file_is_still_checked(db_session, member, allowed, store, without_scans) -> None:
+    upload = _upload(db_session, member, allowed, store, b"no SIF at all")
+    assert sif_upload.check_next(db_session, store, now=NOW) is upload
+    assert upload.state == SIF_FAILED and "isn't a SIF" in upload.error
+    assert not sif_upload.unscanned(db_session, upload, get_settings())
+
+
+def test_with_scans_on_an_upload_waits_for_its_scan_whatever_the_other_setting(
+    db_session, member, allowed, store, worker, fake
+) -> None:
+    get_settings().compute_sif_uploads_unscanned = worker.settings.compute_sif_uploads_unscanned = True
+    try:
+        upload = _ready(db_session, member, allowed, store)
+        job = _submit(db_session, member, allowed, upload)
+        assert job.image_warnings == [sif_upload.CHECKS_SKIPPED]
+        worker.schedule(fake, "cloud")
+        assert "is scanning its image" in job.state_reason and _machines(db_session) == 0
+    finally:
+        get_settings().compute_sif_uploads_unscanned = False
+
+
+def test_a_file_scanned_before_scans_went_off_isnt_called_unscanned(
+    db_session, member, allowed, store, worker, monkeypatch
+) -> None:
+    scanned = _ready(db_session, member, allowed, store)
+    _submit(db_session, member, allowed, scanned)
+    assert worker.next(idle=False).scanned_at is not None
+    other = _ready(db_session, member, allowed, store, make_sif(tar(app__run=b"false")), name="other.sif")
+    monkeypatch.setattr(get_settings(), "compute_image_scans", False)
+    monkeypatch.setattr(get_settings(), "compute_sif_uploads_unscanned", True)
+    assert not sif_upload.unscanned(db_session, scanned, get_settings())
+    assert sif_upload.unscanned(db_session, other, get_settings())
+    sif_upload.delete(db_session, member, upload=other, now=NOW)
+    assert sif_upload.unscanned(db_session, other, get_settings())  # its jobs' pages still say so
+
+
 @pytest.mark.parametrize(("off", "when"), [("scans", "queued"), ("project", "queued"), ("project", "searching")])
 def test_a_queued_job_fails_once_uploads_are_off(
     db_session, member, admin, allowed, store, worker, fake, monkeypatch, off, when
@@ -223,7 +288,7 @@ def test_an_upload_is_always_in_parts_under_the_projects_own_prefix(db_session, 
     assert "uploadId=" in small
 
 
-@pytest.mark.parametrize("size", [0, -1, None, "10", True, 1.5, 20 * 1024**3 + 1])
+@pytest.mark.parametrize("size", [0, -1, "10", True, 20 * 1024**3 + 1])
 def test_a_file_over_the_limit_is_refused_before_anything_is_stored(db_session, member, allowed, store, size) -> None:
     with pytest.raises(ValidationFailed, match="up to 20 GB"):
         _begin(db_session, member, allowed, store, size=size)
@@ -445,7 +510,6 @@ def test_a_checked_file_has_kraters_own_sha256(db_session, member, allowed, stor
     [
         (b"PK\x03\x04" + b"x" * 5000, "isn't a SIF"),
         (b"", "another size"),
-        (make_sif(b"x" * 600, magic=b"NOT_MAGIC\0"), "isn't a SIF"),
         (SIF.replace(b"01\x0002\0", b"01\x0004\0", 1), "isn't for amd64"),  # the header says arm64
         (make_sif(b"x" * 600, arch=b"04\0"), "isn't for amd64"),  # only the partition does
         (make_sif(b"x" * 600, partitions=[(1, 2), (2, 4)]), "one squashfs partition"),

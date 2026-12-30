@@ -22,8 +22,8 @@ PAGE_SIZE = 25
 
 
 def list_scans(session: Session, actor: Actor, *, page: int = 1) -> tuple[list[tuple[ImageScan, Project, bool]], bool]:
-    """Each scan with its project and whether `actor` can allow it, and whether there is a next page: blocked images
-    first, then the newest."""
+    """Each scan with its project and whether `actor` can allow it, and whether there is a next page: images that
+    were blocked when they were last scanned first, then the newest."""
     if not actor.is_admin:
         raise NotAllowed("Only Krater's admins can see image scans.")
     # One more than a page, to know whether there is a next one.
@@ -64,7 +64,7 @@ def names(session: Session, scans: list[ImageScan]) -> dict[uuid.UUID, str]:
 
 
 def _refusal(actor: Actor, scan: ImageScan, project: Project) -> str | None:
-    if scan.blocked != BLOCKED_VULNERABILITY:
+    if image_scan.why_blocked(scan) != BLOCKED_VULNERABILITY:
         return "Only an image that is blocked for its vulnerabilities can be allowed."
     if teams.has_conflict(project, actor.user.id):
         return "An admin who isn't on the project's team allows its images."

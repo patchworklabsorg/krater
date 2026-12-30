@@ -6,7 +6,7 @@
 <div class="page-head">
   <div>
     <h1>Review queue</h1>
-    <p class="page-subtitle">Proposals, amendments and final write-ups waiting for your decision, longest wait first.</p>
+    <p class="page-subtitle">Proposals, amendments, final write-ups and definition files waiting for your decision, longest wait first.</p>
   </div>
 </div>
 
@@ -42,7 +42,7 @@
       {% endfor %}
     </ul>
   </section>
-{% else %}
+{% elif us_residents or not definitions %}
   <div class="empty-state">
     <p class="empty-state__title">{% if us_residents %}No project in your queue has a whole team of verified US residents.{% else %}Nothing waiting on your review.{% endif %}</p>
     <p>New submissions show here.</p>

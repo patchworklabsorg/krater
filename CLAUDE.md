@@ -29,6 +29,7 @@ uv run alembic revision --autogenerate -m "..."   # new migration; always review
 uv run uvicorn krater.web.app:create_app --factory --reload   # web
 uv run procrastinate --app=krater.worker.app.app worker        # worker
 uv run pytest                             # tests (TEST_DATABASE_URL, see tests/conftest.py)
+uv run pytest -n 4                        # the whole suite faster: 4 processes, a database for each (`timed` tests can fail)
 uv run ruff check . && uv run ruff format --check .
 docker compose up --build                 # full stack: portal, worker, db, storage
 ```
@@ -47,12 +48,14 @@ krater/
   providers/       the compute-provider seam: capabilities, protocol, errors, registry (docs/compute/providers.md)
   vast/            Vast.ai client and its in-memory fake (the only code that knows Vast's URLs; worker only)
   lambda_cloud/    Lambda's GPU cloud: client, fake, cloud-init launch (docs/compute/lambda.md; worker only)
+  azure/           Microsoft Azure: client, fake, jobs with no GPU, machines that build definition files (docs/compute/azure.md; worker only)
   compute/         Krater Compute: scheduler, spend, reconciliation, runner API, launch (docs/compute/)
   pricing/         the public GPU price catalog behind /pricing and the budget estimator
   web/             FastAPI app factory, routers, deps (current user, authz), templates/, static/
   worker/          procrastinate app + tasks
 runner/            the Go runner Krater starts on each rented machine (docs/compute/runner.md)
 relay/             the way out to the internet for jobs on partner machines (docs/compute/relay.md)
+gateway/           joins a member and the runner for a shell in a running job (docs/compute/shell.md)
 cli/               the `krater` command members run (its own package; docs/compute/cli.md)
 alembic/           migrations
 tests/             mirrors krater/ layout

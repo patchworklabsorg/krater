@@ -30,6 +30,7 @@ from krater.models import (
     ProjectStatus,
     ProjectUpdate,
 )
+from krater.models.compute_job import one_row_each
 from krater.services import budget, grants, private_keys, projects, stash_archives, stash_follows, teams
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
@@ -58,6 +59,8 @@ def can_read(actor: Actor, project: Project) -> bool:
 
 
 def can_post(actor: Actor, project: Project) -> bool:
+    if project.admin_test:
+        return False  # nobody reads about them (`krater.services.admin_tests`)
     return teams.on_team(project, actor.user.id) and project.status in POSTABLE_STATUSES
 
 
@@ -82,11 +85,6 @@ def list_for(session: Session, actor: Actor, project: Project) -> list[UpdateVie
         .order_by(ProjectUpdate.created_at.desc(), ProjectUpdate.id)
     )
     return [UpdateView(row, _percent(row.spent_cents, row.ceiling_cents)) for row in rows]
-
-
-def for_revision(session: Session, revision: ProjectRevision) -> ProjectUpdate | None:
-    """The top-up request that opened `revision`, if one did."""
-    return session.scalar(sa.select(ProjectUpdate).where(ProjectUpdate.revision_id == revision.id))
 
 
 def post(session: Session, actor: Actor, *, project: Project, body: str) -> ProjectUpdate:
@@ -171,6 +169,8 @@ def request_topup(
 def _require_post(actor: Actor, project: Project) -> None:
     if not teams.on_team(project, actor.user.id):
         raise NotAllowed("Only the project's team can post its updates.")
+    if project.admin_test:
+        raise InvalidState("This is an admin's project for test runs: it has no updates.")
     if project.status not in POSTABLE_STATUSES:
         raise InvalidState("Updates can be posted while the project is approved or its completion is reviewed.")
 
@@ -196,7 +196,7 @@ def _new_update(
     previous = session.scalar(
         sa.select(sa.func.max(ProjectUpdate.created_at)).where(ProjectUpdate.project_id == project.id)
     )
-    jobs = sa.select(sa.func.count()).select_from(ComputeJob).where(ComputeJob.project_id == project.id)
+    jobs = sa.select(sa.func.count()).select_from(ComputeJob).where(ComputeJob.project_id == project.id, one_row_each())
     if previous is not None:
         jobs = jobs.where(ComputeJob.created_at > previous)
     update = ProjectUpdate(

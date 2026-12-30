@@ -6,6 +6,7 @@ scheduler went unseen until someone read the logs. Two kinds of problem open an 
 
 - **A task that keeps failing**: the worker counts each failure (`record_failure`). An alert opens once a task has
   failed `threshold` times with no gap longer than its `window`, and clears after a whole window without a failure.
+  One with `clears_on_success` also needs a run that worked (`record_success`): silence isn't health.
 - **A condition** the periodic `ops_watch` task checks (`check`): Quilt's outbox backing up, prices not refreshed,
   background jobs ending in error, compute stopped (by the switch or a spending cap), charges for machines Krater
   never rented, the provider's credit running low or out, storage nearly full. It opens while the condition holds and
@@ -52,11 +53,13 @@ from krater.models import (
     ResultArchiveState,
     StashArchive,
     StashArchiveState,
+    StashLastArchive,
     WorkerHeartbeat,
 )
 from krater.models.image_import import IMPORT_FAILED, IMPORT_PENDING
 from krater.services.launch_rules import LAUNCHABLE_STATUSES
 from krater.slack import SlackClient, SlackError
+from krater.storage import places
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +80,9 @@ JOBS_WAITING_AGE = timedelta(minutes=15)
 #: The longest one `image_import` run can take: a copy and a build of up to 3 hours each
 #: (`krater.compute.image_import`), and their uploads. A longer one has hung, and holds up every project's images.
 IMAGE_IMPORT_LONGEST = timedelta(hours=7)
+#: The next `model_fetch` waits while one runs, for as long as that takes, but not when nothing came for this long. A
+#: download that stalls ends by itself before (`krater.compute.model_fetch.STALL_SECONDS`).
+MODEL_FETCH_SILENT = timedelta(minutes=15)
 #: What the scans add to it (`krater.compute.image_scan`): the layers of the SIF's image, for up to 3 hours, and three
 #: scans.
 IMAGE_SCANS_LONGEST = timedelta(hours=6)
@@ -103,6 +109,8 @@ class FailureRule:
     title: str
     threshold: int
     window: timedelta
+    #: Stay open until a run after the window works (`record_success`), not just until failures stop coming in.
+    clears_on_success: bool = False
 
 
 #: How long a destroy may go unconfirmed, and a rented machine unseen, before admins are told.
@@ -122,6 +130,8 @@ FAILURE_RULES = {
     "compute_schedule": FailureRule("The compute scheduler keeps failing", 5, timedelta(minutes=15)),
     "compute_reconcile": FailureRule("Spend reconciliation keeps failing", 2, timedelta(hours=3)),
     "compute_storage_cleanup": FailureRule("Cleaning up unfinished uploads keeps failing", 2, timedelta(hours=3)),
+    # Every 15 minutes: while it fails, no team hears that its checkpoints stopped arriving.
+    "compute_checkpoint_watch": FailureRule("Watching jobs' checkpoint uploads keeps failing", 3, timedelta(hours=1)),
     # Daily, so two failures in a row.
     "compute_metrics_cleanup": FailureRule("Deleting old machine metrics keeps failing", 2, timedelta(hours=49)),
     # Daily, so two failures in a row.
@@ -133,6 +143,11 @@ FAILURE_RULES = {
     # Daily, so two failures in a row.
     "ospool_accounting": FailureRule("Importing OSPool usage from OSG keeps failing", 2, timedelta(hours=49)),
     "quilt": FailureRule("Sending events to Quilt keeps failing", 5, timedelta(minutes=15)),
+    # Every five minutes, so about ten minutes of failures: a restart of the storage or a short network fault is less.
+    # A run that works in between doesn't start the count again, so storage that comes and goes alerts too.
+    "storage_writes": FailureRule(
+        "Krater's storage doesn't take writes", 3, timedelta(minutes=15), clears_on_success=True
+    ),
     "result_archive": FailureRule("Archiving a completed project's results keeps failing", 2, timedelta(hours=3)),
     "stash": FailureRule("Archiving submission links in Stash keeps failing", 5, timedelta(minutes=15)),
     "slack": FailureRule("Slack tasks keep failing", 3, timedelta(minutes=30)),
@@ -142,11 +157,17 @@ FAILURE_RULES = {
     "stalled_jobs": FailureRule("A worker stopped in the middle of a background job", 1, timedelta(hours=1)),
     # One is enough: a failed import has already failed its jobs (`krater.compute.image_import`).
     "image_import": FailureRule("Building a job's image for its provider failed", 1, timedelta(hours=24)),
+    # One is enough: it was tried for over an hour, and its jobs fail (`krater.compute.model_fetch`).
+    "model_fetch": FailureRule("Fetching a model that jobs wait for failed", 1, timedelta(hours=24)),
     # One is enough: it has already failed five times, and its jobs with it if it was never scanned.
     "image_scan": FailureRule("Scanning a stored job image failed", 1, timedelta(hours=24)),
     # One is enough: somebody may have changed a stored image (`Scheduler._fail_unverified`).
     "image_unverified": FailureRule("A machine refused a job's image: it isn't Krater's", 1, timedelta(hours=24)),
     "definition_build": FailureRule("Checking a SIF built from a definition file failed", 1, timedelta(hours=24)),
+    # Azure doesn't answer, or refuses a machine for another reason than having none (`krater.compute.auto_build`).
+    "build_machines": FailureRule("Krater can't run machines that build definition files", 3, timedelta(minutes=30)),
+    # One is enough: somebody has to look at the file and revoke its approval.
+    "build_machine_unsafe": FailureRule("A definition file's build machine wasn't safe", 1, timedelta(hours=24)),
     # Never for a file that is no good: its team sees that. The task runs each minute.
     "sif_upload": FailureRule("Checking the SIFs that teams upload keeps failing", 5, timedelta(minutes=30)),
 }
@@ -188,7 +209,9 @@ def record_failure(session: Session, key: str, message: str, *, now: datetime) -
     """Count one failure of the task `key` (one of `FAILURE_RULES`). The caller commits."""
     rule = FAILURE_RULES[key]
     row = _row(session, key)
-    if row.last_failed_at is None or now - row.last_failed_at > rule.window:
+    # An alert that stays open through a silence (`clears_on_success`) keeps its count and its start.
+    still_open = rule.clears_on_success and row.opened_at is not None
+    if row.last_failed_at is None or (now - row.last_failed_at > rule.window and not still_open):
         row.failures, row.first_failed_at = 0, now
     row.failures += 1
     row.last_failed_at = now
@@ -196,6 +219,15 @@ def record_failure(session: Session, key: str, message: str, *, now: datetime) -
     if row.failures >= rule.threshold and row.opened_at is None:
         row.opened_at = now
     session.add(OpsAlertFailure(key=key, at=now, message=row.message))
+    session.flush()
+
+
+def record_success(session: Session, key: str, *, now: datetime) -> None:
+    """A run of the task `key` worked: clear its alert once a whole window has passed since the last failure, so a
+    problem that comes and goes stays one alert. For rules with `clears_on_success`. The caller commits."""
+    row = session.get(OpsAlert, key, with_for_update=True)
+    if row is not None and row.last_failed_at is not None and now - row.last_failed_at > FAILURE_RULES[key].window:
+        row.opened_at = None
     session.flush()
 
 
@@ -218,12 +250,14 @@ def _stash_backlog(session: Session, settings: Settings, now: datetime) -> str |
     if not settings.stash_url:
         return None  # not archiving yet: the rows keep every link until it's set
     # As `_quilt_backlog`: measured from the first attempt. A run that never gets to try opens the "stash" task alert.
-    oldest = session.scalar(
-        sa.select(sa.func.min(StashArchive.first_attempted_at)).where(StashArchive.state == StashArchiveState.PENDING)
+    waiting = (
+        session.scalar(sa.select(sa.func.min(table.first_attempted_at)).where(table.state == StashArchiveState.PENDING))
+        for table in (StashArchive, StashLastArchive)
     )
+    oldest = min((at for at in waiting if at is not None), default=None)
     if oldest is None or now - oldest < QUILT_BACKLOG_AGE:
         return None
-    return f"Krater has been trying to archive a submitted link in Stash since {oldest:%Y-%m-%d %H:%M} UTC."
+    return f"Krater has been trying to archive a project's link in Stash since {oldest:%Y-%m-%d %H:%M} UTC."
 
 
 def _quilt_backlog(session: Session, settings: Settings, now: datetime) -> str | None:
@@ -285,10 +319,13 @@ def _jobs_waiting(session: Session, settings: Settings, now: datetime) -> str | 
             "AND EXISTS (SELECT 1 FROM procrastinate_jobs running "
             "JOIN procrastinate_events begun ON begun.job_id = running.id AND begun.type = 'started' "
             "WHERE running.task_name = 'image_import' AND running.status = 'doing' AND begun.at >= :hung)) "
+            "AND NOT (j.task_name = 'model_fetch' AND EXISTS (SELECT 1 FROM procrastinate_jobs running "
+            "WHERE running.task_name = 'model_fetch' AND running.status = 'doing') "
+            "AND EXISTS (SELECT 1 FROM stored_models WHERE state = 'pending' AND progress_at >= :model_silent)) "
             "GROUP BY j.task_name "
             "HAVING min(greatest(e.at, coalesce(j.scheduled_at, e.at))) < :cutoff ORDER BY due"
         ),
-        {"cutoff": now - JOBS_WAITING_AGE, "hung": now - longest},
+        {"cutoff": now - JOBS_WAITING_AGE, "hung": now - longest, "model_silent": now - MODEL_FETCH_SILENT},
     ).all()
     if not rows:
         return None
@@ -445,14 +482,15 @@ def _edge_ping_stale(session: Session, settings: Settings, now: datetime) -> str
 def _store_full(session: Session, settings: Settings) -> str | None:
     from krater.services import compute_watch
 
-    capacity = settings.compute_store_capacity_gb * 1024**3
+    capacity_gb = places.written(settings, places.COMPUTE).capacity_gb
+    capacity = capacity_gb * 1024**3
     if capacity <= 0:
         return None
-    used, _, observed = compute_watch.storage_totals(session)
+    used, _, observed = compute_watch.storage_totals(session, settings)
     if observed is None or used * 100 < capacity * compute_watch.STORE_ALERT_PERCENT:
         return None
     return (
-        f"{used / 1024**3:,.1f} GB stored of {settings.compute_store_capacity_gb} GB, as of {observed:%H:%M} UTC. "
+        f"{used / 1024**3:,.1f} GB stored of {capacity_gb} GB, as of {observed:%H:%M} UTC. "
         "Uploads fail for every project once it's full. See which projects use most on /admin/compute/overview."
     )
 
@@ -521,23 +559,24 @@ def _waiting_for_room(waiting: int) -> str:
 
 def _images_blocked(session: Session, settings: Settings, now: datetime) -> str | None:
     """Images that jobs could run or had run, until a scan found something in them (`krater.compute.image_scan`)."""
+    from krater.compute import image_scan
+
     if not settings.compute_image_scans:
         return None
-    blocked = session.scalar(
-        sa.select(sa.func.count())
-        .select_from(ImageScan)
+    later = session.scalars(
+        sa.select(ImageScan)
         .join(Project, Project.id == ImageScan.project_id)
         .where(
-            ImageScan.blocked.is_not(None),
             ImageScan.blocked_later_at >= now - BLOCKED_LATER_WINDOW,
             Project.status.in_(LAUNCHABLE_STATUSES),
         )
     )
+    blocked = sum(image_scan.why_blocked(scan) is not None for scan in later)
     if not blocked:
         return None
     return (
         f"{blocked} image(s) that jobs ran, or could run, before. Running jobs go on, and new ones fail. What was "
-        f"found, and allowing it: {settings.base_url.rstrip('/')}/admin/images#scans"
+        f"found: {settings.base_url.rstrip('/')}/admin/images#scans"
     )
 
 
@@ -572,8 +611,8 @@ def _image_registry(session: Session, settings: Settings, now: datetime) -> str 
 
 
 def check(session: Session, settings: Settings, *, now: datetime) -> None:
-    """Open or clear every condition, and clear task alerts that have gone a whole window without a failure. The
-    caller commits."""
+    """Open or clear every condition, and clear task alerts that have gone a whole window without a failure, except
+    those that only a run that works clears (`record_success`). The caller commits."""
     _set_condition(session, "quilt_backlog", _quilt_backlog(session, settings, now), now=now)
     _set_condition(session, "stash_backlog", _stash_backlog(session, settings, now), now=now)
     _set_condition(session, "prices_stale", _prices_stale(session, now), now=now)
@@ -592,6 +631,8 @@ def check(session: Session, settings: Settings, *, now: datetime) -> None:
     _set_condition(session, "image_registry", _image_registry(session, settings, now), now=now)
     _set_condition(session, "edge_ping_stale", _edge_ping_stale(session, settings, now), now=now)
     for key, rule in FAILURE_RULES.items():
+        if rule.clears_on_success:
+            continue
         row = session.get(OpsAlert, key, with_for_update=True)
         if row is not None and row.last_failed_at is not None and now - row.last_failed_at > rule.window:
             # `failures` and `first_failed_at` stay, for the cleared message and the admin page; the next failure,
@@ -797,8 +838,9 @@ def _deliver_outage(
             row.notified_at = now  # quiet while the outage alert covers it
         covered = {row.key for row in members}
         return [row for row in rows if row.key not in covered], True
-    if open_before:
-        # Every alert it covered has cleared (or none is left open): one cleared post for all of them.
+    if open_before or (net is not None and net.notified_at is not None):
+        # Every alert it covered has cleared (or none is left open): one cleared post for all of them. Slack may have
+        # refused it in an earlier run.
         net.opened_at = None
         if net.notified_at is not None and _post(
             slack_client, channel_id, _cleared_text(net), cleared=True, key=OUTAGE

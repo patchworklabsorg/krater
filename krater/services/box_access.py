@@ -44,11 +44,6 @@ ROSTER_STALE = timedelta(hours=1)
 AUDIT_ADMINS_CHANGED = "box_admins_changed"
 
 
-def live_instance(job: ComputeJob) -> ComputeInstance | None:
-    live = [row for row in job.instances if row.is_live]
-    return live[-1] if live else None
-
-
 def runner_takes_key_updates(instance: ComputeInstance | None) -> bool:
     """Whether the box's runner applies a key list from a heartbeat reply (it says so in its heartbeats)."""
     return instance is not None and bool((instance.last_heartbeat or {}).get("key_updates"))

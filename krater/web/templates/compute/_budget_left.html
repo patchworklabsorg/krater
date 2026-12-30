@@ -1,0 +1,5 @@
+{# `money`: `_budget_left` in krater/web/routers/compute.py. #}
+{% if money %}
+  <p id="budget-left"><strong>{{ money.left_cents | dollars }}</strong> of the budget is left.
+    {%- if money.held_cents %} Jobs and boxes that are active may still use {{ money.held_cents | dollars }} of it, so a new one can count on <strong>{{ money.free_cents | dollars }}</strong>.{% endif %}</p>
+{% endif %}

@@ -10,28 +10,16 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from krater.config import get_settings
 from krater.models import ComputeInstance, ComputeInstanceState, ComputeJob, ComputeJobKind, ComputeJobState
 from krater.services import compute_jobs, workspaces
 from krater.services.compute_jobs import JobSpec
 from krater.storage.fake import FakeObjectStore
 from krater.weave import StubWeaveClient
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.web.conftest import actor_for
+from tests.web.conftest import _as, actor_for
 from tests.web.test_compute_pages import FORM
 
-
-@pytest.fixture(autouse=True)
-def compute_on(monkeypatch) -> None:
-    monkeypatch.setattr(get_settings(), "compute_mode", "vast")
-    monkeypatch.setattr(get_settings(), "weave_cli_client_id", "krater-cli-app")
-
-
-@pytest.fixture
-def project(login_as, approved_project):
-    member = login_as(MEMBER_SUB)
-    reviewer = login_as(REVIEWER_SUB)
-    return approved_project(member, reviewer)
+pytestmark = pytest.mark.usefixtures("compute_on")
 
 
 @pytest.fixture
@@ -45,7 +33,7 @@ def store(monkeypatch) -> FakeObjectStore:
 def _box(db_session, project, member, **overrides) -> ComputeJob:
     spec = {
         "name": "explore",
-        "image": "ubuntu:24.04",
+        "image": "python:3.12-slim",
         "kind": ComputeJobKind.BOX,
         "gpu_names": ("RTX 3060",),
         "target_microusd": 70_000,
@@ -287,10 +275,6 @@ def test_a_box_whose_saves_fail_says_why(client: TestClient, login_as, project, 
 
 
 # -- The CLI's API ----------------------------------------------------------------------------------------------------
-
-
-def _as(sub: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {StubWeaveClient.cli_token_for(sub)}"}
 
 
 BOX = {

@@ -41,21 +41,67 @@ type pollKrater struct {
 	raw      string
 	runner   string
 	image    string
-	served   []string // paths
+	served   []string          // paths
+	own      map[string]string // the sum of each machine's own token
+	newcomer string            // what a machine without one is told; blank: it gets its token
+	cancels  map[string]bool   // sums that an admin cancelled
+	old      bool              // a Krater from before machines had tokens
+	askFails int               // the status of every answer to a machine that asks
+	asked    int
+	asSite   int // polls with the site's token
 	onSIF    func()
 	onRunner func()
 }
 
 func newPollKrater(t *testing.T) *pollKrater {
-	k := &pollKrater{status: 200, runner: "RUNNER", image: "IMAGE", answer: pollAnswer{PollSeconds: 30, StopBy: time.Now().Add(8 * time.Hour).Format(time.RFC3339)}}
+	k := &pollKrater{status: 200, runner: "RUNNER", image: "IMAGE", own: map[string]string{}, cancels: map[string]bool{},
+		answer: pollAnswer{PollSeconds: 30, StopBy: time.Now().Add(8 * time.Hour).Format(time.RFC3339)}}
 	k.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		k.mu.Lock()
 		defer k.mu.Unlock()
+		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		switch r.URL.Path {
+		case "/partner/v1/token":
+			var p struct {
+				pollRequest
+				TokenSHA256 string `json:"token_sha256"`
+			}
+			if k.old {
+				w.WriteHeader(404)
+				return
+			}
+			if json.NewDecoder(r.Body).Decode(&p) != nil || len(p.TokenSHA256) != 64 || len(p.GPUs) == 0 || token != siteToken {
+				t.Error("an agent that asks for a token in a way that Krater can't read")
+			}
+			k.asked++
+			if k.askFails != 0 {
+				w.WriteHeader(k.askFails)
+				return
+			}
+			state := k.newcomer
+			switch have := k.own[p.Machine]; {
+			case have == p.TokenSHA256:
+				state = tokenAssigned
+			case k.cancels[p.TokenSHA256]:
+				state = tokenCancelled
+			case have != "":
+				state = tokenTaken
+			case state == "":
+				state, k.own[p.Machine] = tokenAssigned, p.TokenSHA256
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"state": state})
 		case "/partner/v1/poll":
 			var p pollRequest
-			if json.NewDecoder(r.Body).Decode(&p) != nil || r.Header.Get("Authorization") != "Bearer "+siteToken {
+			if json.NewDecoder(r.Body).Decode(&p) != nil {
 				t.Error("a poll that Krater can't read")
+			}
+			own := !k.old && k.own[p.Machine] == sha(token)
+			if !own && (token != siteToken || (!k.old && k.own[p.Machine] != "")) {
+				w.WriteHeader(403)
+				return
+			}
+			if !own {
+				k.asSite++
 			}
 			k.polls = append(k.polls, p)
 			for name, value := range k.header {
@@ -83,6 +129,19 @@ func newPollKrater(t *testing.T) *pollKrater {
 	}))
 	t.Cleanup(k.Close)
 	return k
+}
+
+// An update finds these lines in the journal, or puts every new agent out again.
+func TestTheSetupScriptKnowsWhatTheAgentSays(t *testing.T) {
+	script, err := os.ReadFile("setup-machine.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{saysHolds, saysUnsafe, saysBusy} {
+		if !strings.Contains(string(script), line) {
+			t.Errorf("setup-machine.sh doesn't look for %q", line)
+		}
+	}
 }
 
 func (k *pollKrater) set(change func()) { k.mu.Lock(); defer k.mu.Unlock(); change() }
@@ -135,24 +194,30 @@ func (p *fakeProcess) Kill() error {
 }
 
 type fakeHost struct {
-	mu       sync.Mutex
-	gpus     []GPU
-	gpuErr   error
-	free     int64
-	inUse    bool
-	started  map[string]*fakeProcess
-	left     []string
-	ending   []string // the ids that EndOld was asked for
-	startErr error
-	hang     chan struct{}    // when set, the driver answers when it closes
-	asked    int              // questions to the driver that have no answer yet
-	images   string           // when set, the files there take of `free`
-	used     map[string]int64 // by the folder's name
-	proof    int
-	proofs   []JobSpec
-	proofing chan struct{} // when set, a proof takes until it closes
-	verified []string      // the images that were checked
-	unsigned error         // what the check says
+	mu                      sync.Mutex
+	gpus                    []GPU
+	gpuErr                  error
+	free                    int64
+	inUse                   bool
+	started                 map[string]*fakeProcess
+	left                    []string
+	ending                  []string // the ids that EndOld was asked for
+	startErr                error
+	hang                    chan struct{}    // when set, the driver answers when it closes
+	asked                   int              // questions to the driver that have no answer yet
+	images                  string           // when set, the files there take of `free`
+	used                    map[string]int64 // by the folder's name, or with that of the folder above it
+	proof                   int
+	proofs                  []JobSpec
+	proofing                chan struct{} // when set, a proof takes until it closes
+	verified                []string      // the images that were checked
+	unsigned                error         // what the check says
+	shellProof, shellProofs int           // the exit code of the test with a shell, and how many there were
+
+	addresses []localAddress
+
+	counters func() hostCounters
+	gpuUse   func() map[string]gpuReading
 }
 
 func (h *fakeHost) Verify(_ context.Context, image string) error {
@@ -160,6 +225,26 @@ func (h *fakeHost) Verify(_ context.Context, image string) error {
 	defer h.mu.Unlock()
 	h.verified = append(h.verified, image)
 	return h.unsigned
+}
+
+func (h *fakeHost) Counters(string) hostCounters {
+	h.mu.Lock()
+	read := h.counters
+	h.mu.Unlock()
+	if read == nil {
+		return hostCounters{}
+	}
+	return read()
+}
+
+func (h *fakeHost) GPUUse() map[string]gpuReading {
+	h.mu.Lock()
+	read := h.gpuUse
+	h.mu.Unlock()
+	if read == nil {
+		return nil
+	}
+	return read()
 }
 
 func (h *fakeHost) set(change func()) { h.mu.Lock(); defer h.mu.Unlock(); change() }
@@ -200,13 +285,19 @@ func (h *fakeHost) Used(folders ...string) (int64, error) {
 		if _, err := os.Stat(folder); err != nil {
 			return 0, err
 		}
-		total += h.used[filepath.Base(folder)]
+		total += h.used[filepath.Base(folder)] + h.used[filepath.Base(filepath.Dir(folder))+"/"+filepath.Base(folder)]
 	}
 	return total, nil
 }
 func (h *fakeHost) Limits(share float64) Limits {
 	return Limits{MemoryBytes: int64(share * (100 << 30)), CPUs: 10 * share}
 }
+func (h *fakeHost) Addresses() ([]localAddress, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.addresses, nil
+}
+
 func (h *fakeHost) InUse() bool { h.mu.Lock(); defer h.mu.Unlock(); return h.inUse }
 
 // Leftovers ends every job on the machine, as the real one does, also those of the agent that asks.
@@ -240,10 +331,15 @@ func (h *fakeHost) Start(id, folder, runner string, spec JobSpec) (jobProcess, e
 	return p, nil
 }
 
-func (h *fakeHost) Prove(ctx context.Context, _ string, spec JobSpec) int {
+func (h *fakeHost) Prove(ctx context.Context, _ string, spec JobSpec, shell bool) int {
 	h.mu.Lock()
-	h.proofs = append(h.proofs, spec)
 	code, wait := h.proof, h.proofing
+	if shell {
+		h.shellProofs++
+		code = h.shellProof
+	} else {
+		h.proofs = append(h.proofs, spec)
+	}
 	h.mu.Unlock()
 	if wait != nil {
 		select {
@@ -296,7 +392,7 @@ func againAgent(t *testing.T, k *pollKrater, h *fakeHost, c *AgentConfig, state 
 	if err := a.Setup(); err != nil {
 		t.Fatal(err)
 	}
-	a.proven = true
+	a.proven, a.shells.passed = true, true
 	t.Cleanup(func() { // nothing may write to the folder when the test removes it
 		h.set(func() {
 			for _, p := range h.started {
@@ -488,7 +584,7 @@ func TestTheMachineIsFreeAtTheStopTimeWithoutKrater(t *testing.T) {
 	if !p.stopped || p.killed > 0 {
 		t.Errorf("3 minutes before the end: stopped %v, killed %d", p.stopped, p.killed)
 	}
-	h.set(func() { h.process2(job2).stuck = true })
+	h.set(func() { h.started[job2].stuck = true })
 	a.enforce(now.Add(20*time.Minute + time.Second))
 	until(t, "both are killed", func() bool { h.mu.Lock(); defer h.mu.Unlock(); return p.killed > 0 && h.started[job2].killed > 0 })
 }
@@ -507,8 +603,6 @@ func TestAStoppedJobGetsNoLongerThanItNeedsToSave(t *testing.T) {
 	a.enforce(time.Now().Add(stopLead + 31*time.Second)) // hours before the machine is needed
 	until(t, "it is killed", killed)
 }
-
-func (h *fakeHost) process2(id string) *fakeProcess { return h.started[id] } // under h.mu
 
 func TestAWindowThatClosesNowGivesTimeToSaveOnce(t *testing.T) {
 	k, h := newPollKrater(t), &fakeHost{}
@@ -587,7 +681,7 @@ func TestAnAnswerThatIsNoAnswerStartsAndStopsNothing(t *testing.T) {
 		stopBy string
 		wait   time.Duration
 	}{
-		{403, nil, "", good, pollRefused},
+		{403, nil, "", good, pollEvery},
 		{422, nil, "", good, pollRefused},
 		{429, map[string]string{"Retry-After": "77"}, "", good, 77 * time.Second},
 		{429, nil, "", good, 5 * time.Second},
@@ -609,6 +703,24 @@ func TestAnAnswerThatIsNoAnswerStartsAndStopsNothing(t *testing.T) {
 	if h.process(job1).stopped || len(a.held(nil)) != 1 || !a.machines[0].over.Equal(before) {
 		t.Error("it did something all the same")
 	}
+}
+
+func TestARefusedMachineAsksSoonAtFirstAndThenSeldom(t *testing.T) {
+	k, h := newPollKrater(t), &fakeHost{}
+	a := newAgent(t, k, h)
+	refused := func(want ...time.Duration) {
+		t.Helper()
+		k.set(func() { k.status = 403 })
+		for i, w := range want {
+			if wait := a.poll(context.Background(), a.machines[0]); wait != w {
+				t.Errorf("refusal %d: the next poll in %s, not %s", i+1, wait, w)
+			}
+		}
+	}
+	refused(30*time.Second, time.Minute, 2*time.Minute, 4*time.Minute, pollRefused, pollRefused)
+	k.set(func() { k.status = 200 })
+	a.pollAll()
+	refused(30 * time.Second) // it was let in since
 }
 
 func TestAnAssignmentThatIsWrongIsGivenBack(t *testing.T) {
@@ -897,10 +1009,11 @@ func TestARunnerThatDoesntKnowThisAgentStopsNewJobs(t *testing.T) {
 		a.mu.Lock()
 		a.servedAt = time.Time{}
 		a.mu.Unlock()
-		a.askForRunner(context.Background())
-		a.askForRunner(context.Background())
-		until(t, "Krater is asked", func() bool { k.mu.Lock(); defer k.mu.Unlock(); return len(k.served) > 0 })
-		time.Sleep(50 * time.Millisecond)
+		look := a.askForRunner(context.Background())
+		if look == nil || a.askForRunner(context.Background()) != nil {
+			t.Fatal("not one look at a time")
+		}
+		<-look
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		return a.misfit
@@ -920,9 +1033,7 @@ func TestARunnerThatDoesntKnowThisAgentStopsNewJobs(t *testing.T) {
 		t.Error("not back")
 	}
 	// An assignment that names another one says the same, also one that waits for its image.
-	a.jobs["x"] = &agentJob{ID: job3, machine: a.machines[0], phase: phaseStarting}
-	a.jobs[job3] = a.jobs["x"]
-	delete(a.jobs, "x")
+	a.jobs[job3] = &agentJob{ID: job3, machine: a.machines[0], phase: phaseStarting}
 	a.dontFit(sha("NEW RUNNER"))
 	a.assign(a.machines[0], assignment{ID: job3, RunnerSHA256: sha("THIRD RUNNER")})
 	if a.misfit != "" {
@@ -1286,6 +1397,64 @@ func TestAMachineTakesNoJobBeforeItsSandboxHeld(t *testing.T) {
 	}
 }
 
+func TestOnlyAMachineWhoseSandboxHoldsWithAShellSaysSo(t *testing.T) {
+	k, h := newPollKrater(t), &fakeHost{}
+	a := newAgent(t, k, h)
+	a.shells = shellProof{}
+	done := func() bool { a.mu.Lock(); defer a.mu.Unlock(); return !a.proving }
+	tests := func() int { h.mu.Lock(); defer h.mu.Unlock(); return h.shellProofs }
+	test := func() {
+		a.prove(context.Background()) // Krater hears first that no new job should come
+		a.pollAll()
+		a.prove(context.Background())
+		until(t, "the test ended", done)
+		a.pollAll()
+	}
+	a.pollAll()
+	if k.last().ShellProven || !k.last().Available {
+		t.Errorf("before the test: %+v", k.last())
+	}
+	// No answer says nothing: again after 10 minutes, and not before.
+	h.shellProof = ExitNoRelay
+	test()
+	test()
+	if k.last().ShellProven || !k.last().Available || tests() != 1 {
+		t.Errorf("no answer: %+v after %d tests", k.last(), tests())
+	}
+	a.shells.at, h.shellProof = time.Time{}, 0
+	test()
+	if !k.last().ShellProven || !k.last().Available || tests() != 2 {
+		t.Errorf("it holds: %+v after %d tests", k.last(), tests())
+	}
+	// A job that finds a hole takes it back with everything else.
+	a.doubt()
+	a.pollAll()
+	if k.last().ShellProven || k.last().Available {
+		t.Errorf("after a doubt: %+v", k.last())
+	}
+	// A hole: the test without a shell runs again, and no new job comes before it passed. If it does, only the shell
+	// makes the hole, and other jobs come again. If not, the machine is out.
+	for _, plain := range []int{0, 1} {
+		a.proven, a.proveAt, a.shells = true, time.Time{}, shellProof{}
+		h.set(func() { h.proofs, h.shellProofs, h.proof, h.shellProof = nil, 0, 0, 1 })
+		test()
+		if k.last().ShellProven || k.last().DiskFreeGB != 0 || tests() != 1 || len(h.proofs) != 0 {
+			t.Errorf("after a hole: %+v", k.last())
+		}
+		h.set(func() { h.proof = plain })
+		a.prove(context.Background())
+		until(t, "the test without a shell ended", done)
+		a.pollAll()
+		if k.last().ShellProven || k.last().Available != (plain == 0) || plain == 0 && k.last().DiskFreeGB == 0 || len(h.proofs) != 1 {
+			t.Errorf("and the test without a shell ends with %d: %+v after %d tests", plain, k.last(), len(h.proofs))
+		}
+		test() // and no other one with a shell
+		if tests() != 1 {
+			t.Errorf("%d tests with a shell", tests())
+		}
+	}
+}
+
 func TestAJobWhoseSandboxFailsTakesTheMachineOut(t *testing.T) {
 	k, h := newPollKrater(t), &fakeHost{}
 	a := newAgent(t, k, h)
@@ -1371,7 +1540,7 @@ func TestATestThatSaysNothingAboutTheSandboxEndsNoJob(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	a.relayAway, a.proving = true, true
-	a.runProof(ctx, a.machines[0].GPUs[0].GPUDevice, 0)
+	a.runProof(ctx, a.machines[0].GPUs[0].GPUDevice, 0, 0, false, false)
 	if !a.proven || !a.relayAway || time.Until(a.proveAt).Round(time.Minute) != testAgain {
 		t.Errorf("after the limit: proven %v, again in %s", a.proven, time.Until(a.proveAt))
 	}
@@ -1553,6 +1722,112 @@ func TestARelayThatIsAwayGivesNoNewJobAndEndsNone(t *testing.T) {
 	}
 }
 
+// A relay with two servers: the machine tests each one, and only those that hold carry jobs.
+func TestAJobUsesOnlyServersOfTheRelayThatPassedTheEscapeTest(t *testing.T) {
+	const job3, second = "33333333-3333-4333-8333-333333333333", "relay2.test:51820"
+	k, h := newPollKrater(t), &fakeHost{}
+	a := newAgent(t, k, h)
+	a.Config.Relay.More = []string{second}
+	state := func(look func() bool) func() bool {
+		return func() bool { a.mu.Lock(); defer a.mu.Unlock(); return look() }
+	}
+	over := func(id string) []string {
+		until(t, "the job runs", func() bool { return h.process(id) != nil })
+		r := h.process(id).spec.Relay
+		return append([]string{r.Endpoint}, r.More...)
+	}
+	rest := state(func() bool { return !a.proving })
+	round := func() {
+		a.pollAll()
+		a.prove(context.Background())
+		until(t, "no test runs", rest)
+	}
+	give := func(id string, gpu int, relays []int) {
+		job := k.job(id, gpu)
+		job.Relays = relays
+		k.set(func() { k.answer.Jobs = append(k.answer.Jobs, job) })
+		a.pollAll()
+	}
+	a.mu.Lock()
+	a.proven, a.proveAt = false, time.Time{}
+	a.mu.Unlock()
+	for range 4 { // nothing is turned on: only the first server is ever used
+		round()
+	}
+	if len(h.proofs) != 1 || h.proofs[0].Relay.Endpoint != "relay.test:51820" || len(h.proofs[0].Relay.More) != 0 || k.last().Relays != 2 {
+		t.Fatalf("%d tests, %+v", len(h.proofs), k.last())
+	}
+	give(job1, 0, nil)
+	if got := over(job1); !slices.Equal(got, []string{"relay.test:51820"}) {
+		t.Errorf("without a word from Krater the job uses %v", got)
+	}
+
+	// Turned on, with a second server that doesn't refuse the site. Krater hears of no room before the test begins, the
+	// job that runs goes on, and the first server is shown to hold again.
+	k.set(func() { k.answer.Relays = []int{1, 0} })
+	h.set(func() { h.proofs, h.proof = nil, ExitUnsafe })
+	a.pollAll()
+	a.prove(context.Background())
+	if a.pollAll(); k.last().DiskFreeGB != 0 || !k.last().Available || len(h.proofs) != 0 {
+		t.Errorf("before the test: %+v, %d tests", k.last(), len(h.proofs))
+	}
+	a.prove(context.Background())
+	until(t, "the test ended", rest)
+	if len(h.proofs) != 1 || h.proofs[0].Relay.Endpoint != second || len(h.proofs[0].Relay.More) != 0 {
+		t.Fatalf("%+v", h.proofs)
+	}
+	h.set(func() { h.proof = 0 })
+	round()
+	if len(h.proofs) != 2 || h.proofs[1].Relay.Endpoint != "relay.test:51820" || h.process(job1).stopped || !a.proven {
+		t.Errorf("after the hole: %+v", h.proofs)
+	}
+	round()
+	if round(); k.last().DiskFreeGB == 0 || len(h.proofs) != 2 {
+		t.Errorf("%+v, %d tests", k.last(), len(h.proofs))
+	}
+	give(job2, 1, []int{1, 0})
+	if got := over(job2); !slices.Equal(got, []string{"relay.test:51820"}) {
+		t.Errorf("a job uses a server that failed: %v", got)
+	}
+
+	// It is set right: at the next test it holds, and jobs use it first.
+	h.process(job1).exit <- 0
+	until(t, "the first is gone", state(func() bool { return a.jobs[job1].gone }))
+	a.mu.Lock()
+	a.relays.notBefore = nil
+	a.mu.Unlock()
+	for range 3 {
+		round()
+	}
+	give(job3, 0, []int{1, 0})
+	if got := over(job3); !slices.Equal(got, []string{second, "relay.test:51820"}) {
+		t.Errorf("the job uses %v", got)
+	}
+}
+
+func TestWhenTheRelaysFirstServerIsAwayTheOtherIsTried(t *testing.T) {
+	k, h := newPollKrater(t), &fakeHost{proof: ExitNoRelay}
+	a := newAgent(t, k, h)
+	a.Config.Relay.More = []string{"relay2.test:51820"}
+	a.proven, a.relays.order = false, []int{0, 1}
+	for n, want := range []string{"relay.test:51820", "relay2.test:51820", "relay.test:51820"} {
+		a.mu.Lock()
+		a.proveAt = time.Time{}
+		a.mu.Unlock()
+		if n == 2 {
+			h.set(func() { h.proof = 0 })
+		}
+		a.prove(context.Background())
+		until(t, "the test ended", func() bool { a.mu.Lock(); defer a.mu.Unlock(); return !a.proving })
+		if got := h.proofs[len(h.proofs)-1].Relay.Endpoint; len(h.proofs) != n+1 || got != want {
+			t.Errorf("test %d went over %s", n, got)
+		}
+	}
+	if !a.proven || a.relayAway {
+		t.Error("the machine takes no job, and the relay answers")
+	}
+}
+
 func TestAPauseEndsTheEscapeTest(t *testing.T) {
 	k, h := newPollKrater(t), &fakeHost{proofing: make(chan struct{})}
 	a := newAgent(t, k, h)
@@ -1641,7 +1916,7 @@ func TestTheLogHasNoSecret(t *testing.T) {
 	if !strings.Contains(text, "Krater doesn't answer") {
 		t.Error("nothing about Krater")
 	}
-	for _, secret := range []string{jobToken, siteToken, "secret-signature", "/partner/v1/poll"} {
+	for _, secret := range []string{jobToken, siteToken, a.machines[0].token, "secret-signature", "/partner/v1/poll"} {
 		if strings.Contains(text, secret) {
 			t.Errorf("%s is in the log:\n%s", secret, text)
 		}
@@ -1742,8 +2017,14 @@ func TestAWrongAgentConfigurationIsRefused(t *testing.T) {
 		{"relay", strings.Replace(relay, "r:1", "r", 1), "relay.endpoint"},
 		{"relay", strings.Replace(relay, "AQAA", "", 1), "relay.public_key"},
 		{"relay", strings.Replace(relay, "198.18.0.2", "10.0.0.2", 1), "relay.addresses"},
+		{"relay", strings.Replace(relay, "198.18.0.2", "198.18.0.1", 1), "the relay's own address"},
+		{"relay", strings.Replace(relay, "198.18.0.2", "198.19.0.2", 1), "which the machines of a cluster use"},
 		{"relay", strings.Replace(relay, `"198.18.0.2"`, `"198.18.0.2", "198.18.0.2"`, 1), "relay.addresses"},
 		{"relay", strings.Replace(relay, `"198.18.0.2"`, "", 1), "relay.addresses"},
+		{"relay", strings.Replace(relay, `"r:1"`, `"r:1", "more_endpoints": ["s"]`, 1), "relay.more_endpoints"},
+		{"relay", strings.Replace(relay, `"r:1"`, `"r:1", "more_endpoints": ["r:1"]`, 1), "relay.more_endpoints"},
+		{"relay", strings.Replace(relay, `"r:1"`, `"r:1", "more_endpoints": ["s:1", "s:1"]`, 1), "relay.more_endpoints"},
+		{"relay", strings.Replace(relay, `"r:1"`, `"r:1", "more_endpoints": ["s:1", "s:2", "s:3", "s:4"]`, 1), "relay.more_endpoints"},
 		{"reserve_disk_gb", "0", "too small"},
 		{"reserve_disc_gb", "50", "unknown field"},
 		{"shared_gb", "-1", "shared_gb"},

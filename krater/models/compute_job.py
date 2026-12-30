@@ -30,12 +30,14 @@ from krater.models.enums import (
 from krater.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
+    from krater.models.compute_cluster import ComputeCluster
     from krater.models.compute_workspace import ComputeWorkspace
     from krater.models.definition_file import DefinitionBuild
     from krater.models.image_copy import ImageCopy
     from krater.models.image_import import ImageImport
     from krater.models.project import Project
     from krater.models.sif_upload import SifUpload
+    from krater.models.stored_model import StoredModel
 
 
 class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -49,6 +51,8 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             " AND (num_gpus >= 1 OR (cpu_cores IS NOT NULL AND cpu_cores >= 1))",
             name="job_shape",
         ),
+        sa.CheckConstraint("(cluster_id IS NULL) = (cluster_number IS NULL)", name="cluster_member"),
+        sa.UniqueConstraint("cluster_id", "cluster_number"),
     )
 
     project_id: Mapped[uuid.UUID] = mapped_column(
@@ -93,6 +97,22 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # command: names, and folders ending in "/". Their total size when queued, counted as data in.
     input_names: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     inputs_bytes: Mapped[int] = mapped_column(sa.BigInteger, nullable=False, default=0, server_default="0")
+    # The finished jobs whose stored checkpoints this one starts from, by id: the one that was named, then the ones it
+    # started from itself, nearest first (`compute_inputs.start_from`). A job stores only what it wrote, so all of them
+    # are needed. Null for a job that starts with none. Their total size when queued, which `inputs_bytes` has too.
+    checkpoint_sources: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    checkpoint_source_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    # The model whose weights the runner puts on the machine before the command (`krater.services.job_models`), as the
+    # team named it. `model_split`: each machine of a cluster gets only its own layers.
+    model_name: Mapped[str | None] = mapped_column(sa.String(300), nullable=True)
+    model_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("stored_models.id"), nullable=True, index=True
+    )
+    # The most that one machine gets of it. `inputs_bytes` has it too: it is data into the machine.
+    model_share_bytes: Mapped[int | None] = mapped_column(sa.BigInteger, nullable=True)
+    model_split: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+    # The partner machine that downloads it while the job waits (`krater.partner.models_ahead`), by its provider's id.
+    model_ahead_on: Mapped[str | None] = mapped_column(sa.String(100), nullable=True)
     # A smoke test (`krater.services.smoke`): the runner stops the command after this many minutes and the job
     # succeeds. Null for an ordinary job.
     smoke_minutes: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
@@ -137,11 +157,16 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     wait_started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # Since when Krater itself keeps it from renting (`Scheduler._pulls_short`): its max wait stands still meanwhile.
     held_since: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # An admin's priority for this job alone (`krater.services.queue_priority`). Null: its project's.
+    queue_priority: Mapped[int | None] = mapped_column(sa.SmallInteger, nullable=True)
     # Passes in a row in which the registry didn't say which image it names.
     image_lookup_failures: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
     started_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     exit_code: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # Whether its last checkpoints, its outputs and its log were stored when it ended, and what wasn't
+    # (`krater.services.saved_files`). Null: Krater claims nothing.
+    saved_files: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     attempts: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
 
     # Budget held for this job while it runs (its expected cost), so two jobs can't spend the same dollars, and
@@ -164,17 +189,50 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # an unmarked run's results are archived too.
     final_run_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
 
+    # A cluster's job has one row for each machine (`ComputeCluster`): which cluster, and which machine from 1. Only the
+    # cluster's own code starts, ends or requeues such a row (`krater.compute.clusters`).
+    cluster_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), sa.ForeignKey("compute_clusters.id"), nullable=True
+    )
+    cluster_number: Mapped[int | None] = mapped_column(sa.SmallInteger, nullable=True)
+    # When Krater last stopped it to make room for a cluster: it is next in line among jobs of its priority. Null once
+    # it has a machine again.
+    made_room_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+
     project: Mapped[Project] = relationship()
+    cluster: Mapped[ComputeCluster | None] = relationship(back_populates="members")
     workspace: Mapped[ComputeWorkspace | None] = relationship()
     image_import: Mapped[ImageImport | None] = relationship()
     image_copy: Mapped[ImageCopy | None] = relationship()
     definition_build: Mapped[DefinitionBuild | None] = relationship()
     sif_upload: Mapped[SifUpload | None] = relationship()
+    model: Mapped[StoredModel | None] = relationship()
     instances: Mapped[list[ComputeInstance]] = relationship(back_populates="job", order_by="ComputeInstance.attempt")
 
     @property
     def is_active(self) -> bool:
         return self.state in ACTIVE_JOB_STATES
+
+    @property
+    def machines(self) -> int:
+        """How many machines the job that this row belongs to runs on at once."""
+        return self.cluster.machines if self.cluster is not None else 1
+
+    @property
+    def whole(self) -> ComputeJob | ComputeCluster:
+        """What people see as the job: the cluster of a machine's row, else the row itself. Both have a name, a state,
+        a reason and what it costs."""
+        return self.cluster or self
+
+    @property
+    def named_inputs_bytes(self) -> int:
+        """The size of `input_names` alone: `inputs_bytes` without the model and another job's checkpoints."""
+        return (self.inputs_bytes or 0) - (self.model_share_bytes or 0) - (self.checkpoint_source_bytes or 0)
+
+    @property
+    def checkpoints_from(self) -> str | None:
+        """The id of the job whose checkpoints it starts from."""
+        return self.checkpoint_sources[0] if self.checkpoint_sources else None
 
     @property
     def ran_sif_sha256(self) -> str | None:
@@ -199,6 +257,11 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     def __repr__(self) -> str:
         return f"<ComputeJob{self.id} {self.state.value} {self.image!r}>"
+
+
+def one_row_each() -> sa.ColumnElement[bool]:
+    """Only machine 1's row of a cluster job, for lists and counts of jobs."""
+    return sa.or_(ComputeJob.cluster_number.is_(None), ComputeJob.cluster_number == 1)
 
 
 #: States in which a job holds budget and may have a live instance.
@@ -247,6 +310,9 @@ class ComputeInstance(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     pull_failed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     pulled_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     image_pinned: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
+    # Krater told the runner, when it last started, to make a shell ready (`krater.compute.job_shell`). The sandbox is
+    # made with one or without, so what changes later is too late for it.
+    shell_offered: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
 
     provider_offer_id: Mapped[str] = mapped_column(sa.String(128), nullable=False)
     provider_machine_id: Mapped[str | None] = mapped_column(sa.String(128), nullable=True)
@@ -343,6 +409,9 @@ class ComputeInstance(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     last_save_error_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     save_failures: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
     save_failure_notified_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    # When Krater chose to stop this job for a cluster (`krater.compute.cluster_schedule`): it saves, then goes back in
+    # the queue.
+    make_room_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # When the member asked to resume a stopped box (Vast restarts it only if the machine's GPU is still free).
     start_requested_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     # Since when the box has looked idle (low GPU use and no open session), by its heartbeats.
@@ -388,10 +457,6 @@ class SpendReconciliation(UUIDPrimaryKeyMixin, Base):
     # Per instance: {"provider_instance_id", "estimate_microusd", "actual_microusd"} (rows before 2026-10-15 say
     # "provider_instance_id", an integer).
     details: Mapped[list] = mapped_column(JSONB, nullable=False, default=list)
-
-    @property
-    def difference_microusd(self) -> int:
-        return self.actual_microusd - self.estimate_microusd
 
 
 class ComputeEvent(UUIDPrimaryKeyMixin, Base):

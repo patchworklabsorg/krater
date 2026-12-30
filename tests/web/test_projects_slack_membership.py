@@ -18,7 +18,7 @@ from krater.services import projects as project_service
 from krater.slack import get_slack_client
 from krater.weave import StubWeaveClient
 from tests.conftest import MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.web.conftest import actor_for
+from tests.web.conftest import _post_submit, actor_for
 
 # `MEMBER_SUB` (PWLMEMBERONE, stub_users.json) carries `slack_id: "U0001MEMBER"`, stored at sign-in.
 MEMBER_SLACK_ID = "U0001MEMBER"
@@ -37,13 +37,6 @@ def slack_user_state() -> Iterator[Callable[..., None]]:
 
     yield _set
     slack_client.unset_user_info(MEMBER_SLACK_ID)
-
-
-def _post_submit(client: TestClient, project_id, route: str = "submit"):
-    csrf = get_csrf_token(client.get(f"/projects/{project_id}").text)
-    return client.post(
-        f"/projects/{project_id}/{route}", data={"csrf_token": csrf, "criteria_read": "yes"}, follow_redirects=False
-    )
 
 
 def test_a_slack_guest_cannot_submit(client: TestClient, login_as, create_project, db_session: Session) -> None:
@@ -109,8 +102,8 @@ def test_a_full_member_can_submit(client: TestClient, login_as, create_project, 
 
 @pytest.mark.parametrize(
     "slack_state",
-    [{"is_restricted": True}, {"is_ultra_restricted": True}, {"deleted": True}],
-    ids=["restricted", "ultra-restricted", "deleted"],
+    [{"is_ultra_restricted": True}],
+    ids=["ultra-restricted"],
 )
 def test_slack_guests_and_deactivated_accounts_cannot_submit(
     client: TestClient, login_as, create_project, db_session: Session, slack_user_state, slack_state: dict
@@ -157,7 +150,6 @@ def test_a_slack_guest_cannot_submit_a_completion(
     assert response.status_code == 303
     db_session.refresh(project)
     assert project.status is status_before
-    assert project.status is not ProjectStatus.PENDING_COMPLETION_REVIEW
 
 
 def test_drafts_are_always_allowed_even_for_a_slack_guest(

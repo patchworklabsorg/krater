@@ -1,7 +1,8 @@
 """A SIF that a team uploads for its jobs, in place of an image name (docs/compute/sif-uploads.md, issue #147).
 
-Nobody reviews an upload, so it runs only when an admin allowed uploads for the project (`allow`) and image scans are on
-(`krater.compute.image_scan`). `why_off` is asked at every step, and by the scheduler before each machine.
+Nobody reviews an upload, so it runs only when an admin allowed uploads for the project (`allow`), and image scans are
+on (`krater.compute.image_scan`) or this Krater takes uploads without them (`compute_sif_uploads_unscanned`). `why_off`
+is asked at every step, and by the scheduler before each machine.
 
 Whatever the client says about the file counts for nothing: the import worker reads the stored bytes (`check_next`),
 and its sha256 and size are what a job runs. Those bytes can't change after that. An upload is always in parts, and
@@ -24,8 +25,7 @@ from datetime import datetime, timedelta
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import image_room, runner_api, sif
-from krater.compute.definition_build import lock_project
+from krater.compute import definition_build, image_room, image_scan, runner_api, sif
 from krater.compute.image_import import PRIVACY_CHECK_KEY, project_prefix
 from krater.compute.image_room import NoRoom, Room, TooBig
 from krater.compute.image_scanner import ScanFailed, sif_config, sif_layout
@@ -65,11 +65,22 @@ CHECKS_SKIPPED = (
     "Krater skipped the checks that read an image from its registry, since an uploaded SIF is in none. So it doesn't "
     "warn about a CUDA version, a missing tool or a user that doesn't suit the job."
 )
+#: The same for a file that runs without a scan (`unscanned`).
+NOT_SCANNED = "Krater hasn't scanned this SIF, so it doesn't warn about a private key or a known vulnerability in it."
 
 
-def scans_on(settings: Settings) -> bool:
+def possible(settings: Settings) -> bool:
     """Whether this Krater can take uploads at all. An admin still allows them for each project."""
-    return settings.compute_on and settings.compute_image_scans
+    return settings.compute_on and (settings.compute_image_scans or settings.compute_sif_uploads_unscanned)
+
+
+def unscanned(session: Session, upload: SifUpload, settings: Settings) -> bool:
+    """Whether jobs run `upload` although no scan of it ever finished, also once its file is deleted. Never with scans
+    on: jobs wait for the scan."""
+    if settings.compute_image_scans or upload.sif_sha256 is None:
+        return False
+    scan = image_scan.find(session, upload)
+    return scan is None or scan.scanned_at is None
 
 
 def allowed(session: Session, project_id: uuid.UUID) -> bool:
@@ -80,7 +91,7 @@ def allowed(session: Session, project_id: uuid.UUID) -> bool:
 
 def why_off(session: Session, project_id: uuid.UUID, settings: Settings) -> str | None:
     """Why the project can't use uploaded SIFs now. None if it can."""
-    if not scans_on(settings):
+    if not possible(settings):
         return "Uploaded SIFs are off on this Krater: it runs none that it can't scan."
     if not allowed(session, project_id):
         return "An admin has to allow uploaded SIFs for this project first."
@@ -98,7 +109,7 @@ def allow(session: Session, actor: Actor, project: Project, allow: bool, *, reas
     if not reason:
         raise ValidationFailed({"sif_reason": "A reason is required."})
     private_keys.refuse({"sif_reason": reason})
-    lock_project(session, project.id)
+    definition_build.lock_project(session, project.id)
     if allowed(session, project.id) == allow:
         return
     row = session.get(ProjectComputeSettings, project.id, populate_existing=True)
@@ -210,7 +221,7 @@ def begin(
     private_keys.refuse({"name": name})
     if not store.refuses_anonymous_reads(PRIVACY_CHECK_KEY):
         raise InvalidState("The bucket for images answers without a login, so Krater won't put an image in it.")
-    lock_project(session, project.id)
+    definition_build.lock_project(session, project.id)
     _require_can_upload(session, project)
     # Not one whose time is over, although the worker hasn't ended it yet.
     waiting = sa.or_(SifUpload.state == SIF_UPLOADED, SifUpload.expires_at > now)
@@ -250,7 +261,7 @@ def begin(
         end(upload, SIF_FAILED, "Krater's storage didn't start the upload.", now=now)
         session.commit()
         raise
-    lock_project(session, project.id)
+    definition_build.lock_project(session, project.id)
     session.refresh(upload, with_for_update=True)
     ended = upload.state != SIF_UPLOADING
     # Also for one that the team deleted meanwhile: the worker's cleanup finds it by this if the abort fails.
@@ -294,7 +305,7 @@ def complete(
         isinstance(said_sha256, str) and re.fullmatch(r"[0-9a-f]{64}", said_sha256.lower())
     ):
         raise ValidationFailed({"sha256": "Send the file's sha256 as 64 hexadecimal digits, or leave it out."})
-    lock_project(session, upload.project_id)
+    definition_build.lock_project(session, upload.project_id)
     session.refresh(upload, with_for_update=True)
     if upload.state in (SIF_UPLOADED, SIF_READY):
         return
@@ -318,7 +329,7 @@ def delete(session: Session, actor: Actor, *, upload: SifUpload, now: datetime, 
     its file, and only that frees the quota. With `unfinished` it ends only one that isn't complete, for a client that
     gave up and can't know whether its last call still runs. The caller commits."""
     _require_team(actor, upload.project)
-    lock_project(session, upload.project_id)
+    definition_build.lock_project(session, upload.project_id)
     # A job that is being submitted on it holds the row (`for_job`), and will want the project's: no waiting for it.
     row = sa.select(SifUpload).where(SifUpload.id == upload.id).with_for_update(skip_locked=True)
     if session.scalar(row.execution_options(populate_existing=True)) is None:
@@ -424,6 +435,7 @@ def _problem(upload: SifUpload, stored: sif.Stored, read: Callable[[int, int], b
 __all__ = [
     "CHECKS_SKIPPED",
     "MAX_BYTES",
+    "NOT_SCANNED",
     "Begun",
     "allow",
     "allowed",
@@ -441,6 +453,7 @@ __all__ = [
     "for_project",
     "get",
     "key_for",
-    "scans_on",
+    "possible",
+    "unscanned",
     "why_off",
 ]

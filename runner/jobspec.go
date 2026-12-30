@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -28,15 +29,20 @@ type JobSpec struct {
 	Shared       string      `json:"shared"`       // the project's shared folder on the host; blank: none
 	SharedScope  string      `json:"shared_scope"` // machine: one that other machines share isn't supported
 	Relay        RelaySpec   `json:"relay"`
+	// The cluster's folder on the host for copies of checkpoints (copies.go); blank: none. An older agent doesn't write it.
+	Copies string `json:"copies,omitempty"`
+	// The machine's store of public models (modelstore.go); blank: none. An older agent doesn't write it.
+	Models string `json:"models,omitempty"`
 }
 
-// The job folder on the host. Only data and work are ever in the sandbox.
+// The job folder on the host. Only data, work and models are ever in the sandbox.
 //
 //	job.json, env.json, stop-by   from the agent
 //	data/                         /krater: checkpoints, outputs, inputs
 //	work/                         /tmp and /var/tmp
 //	state/                        the runner's own state and the job's log
 //	run/                          files for one start of Apptainer
+//	models/                       /.krater/models, read-only: the job's own names for files of public models
 
 // stopLead is how long before the machine must be free the job is asked to stop: 30 s for the command, two minutes
 // for the last uploads, and some room.
@@ -56,20 +62,43 @@ type Limits struct {
 	DiskBytes   int64   `json:"disk_bytes"`
 	// What the project's shared folder may hold, for all its jobs on this machine together.
 	SharedBytes int64 `json:"shared_bytes"`
+	// What the folder for copies may hold.
+	CopiesBytes int64 `json:"copies_bytes,omitempty"`
+	// What the machine's store of models may hold.
+	ModelsBytes int64 `json:"models_bytes,omitempty"`
 	// Free space and files that must stay on the job folder's disk, whoever uses them up.
 	DiskReserve int64 `json:"disk_reserve_bytes"`
 }
 
 // RelaySpec is one GPU's place at the relay.
 type RelaySpec struct {
-	Endpoint  string `json:"endpoint"`   // host:port. The site's setting, without a default
-	PublicKey string `json:"public_key"` // the relay's
-	KeyFile   string `json:"key_file"`   // this place's own, made on this machine
-	Address   string `json:"address"`    // this place's own, inside the tunnel
+	Endpoint string `json:"endpoint"` // host:port. The site's setting, without a default
+	// Other servers that are the same relay, with its key and places: the job goes on over one of them when the first
+	// doesn't answer. Usually none.
+	More      []string `json:"more_endpoints,omitempty"`
+	PublicKey string   `json:"public_key"` // the relay's
+	KeyFile   string   `json:"key_file"`   // this place's own, made on this machine
+	Address   string   `json:"address"`    // this place's own, inside the tunnel
 }
 
 // jobRange has the relay and its places: a range for benchmarks, which no real network and no tailnet uses.
 var jobRange = netip.MustParsePrefix("198.18.0.0/15")
+
+const relayInside = "198.18.0.1" // the relay's own, inside the tunnel
+
+// relayAddress reads the address of a place at the relay. relay/config.go has the same rule.
+func relayAddress(text string) (netip.Addr, error) {
+	a, err := netip.ParseAddr(text)
+	switch {
+	case err != nil || !jobRange.Contains(a) || a.String() != text:
+		return a, fmt.Errorf("%q isn't an address in %s", text, jobRange)
+	case text == relayInside:
+		return a, fmt.Errorf("%s is the relay's own address", text)
+	case clusterRange.Contains(a):
+		return a, fmt.Errorf("%s is in %s, which the machines of a cluster use to reach each other", text, clusterRange)
+	}
+	return a, nil
+}
 
 func wireguardKey(text string) (string, error) {
 	text = strings.TrimSpace(text)

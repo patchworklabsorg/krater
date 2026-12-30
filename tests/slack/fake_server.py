@@ -64,7 +64,8 @@ def fake_slack_server() -> Iterator[FakeSlackServer]:
             self.wfile.write((json.dumps(body) if is_json else body).encode())
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    Thread(target=server.serve_forever, daemon=True).start()
+    # Closing it takes until its next poll, which by default is half a second away.
+    Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     fake.url = f"http://127.0.0.1:{server.server_port}/api/"
     web_client = WebClient(token="xoxb-test", base_url=fake.url)
     fake.client = LiveSlackClient(Settings(slack_bot_token="xoxb-test"), web_client=web_client)

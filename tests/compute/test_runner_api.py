@@ -3,19 +3,21 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import uuid
 from datetime import timedelta
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from krater import providers
 from krater.compute import runner_api
 from krater.config import get_settings
 from krater.db import get_session
-from krater.models import ComputeJobKind, ComputeJobState
+from krater.models import ComputeEvent, ComputeJobKind, ComputeJobState
 from krater.services import compute_jobs
 from krater.storage import FakeObjectStore
-from krater.web.app import create_app
 from tests.compute.test_scheduler import NOW, _instance, _pass, _submit, _token
 
 
@@ -27,12 +29,10 @@ def store(monkeypatch) -> FakeObjectStore:
 
 
 @pytest.fixture
-def http(db_session):
-    app = create_app()
+def http(app, db_session):
     app.dependency_overrides[get_session] = lambda: db_session
     with TestClient(app) as test_client:
         yield test_client
-    app.dependency_overrides.clear()
 
 
 @pytest.fixture
@@ -54,6 +54,61 @@ def vast_mode(monkeypatch) -> None:
 
 def _auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def _started(db_session, job) -> ComputeEvent:
+    return db_session.scalars(
+        sa.select(ComputeEvent)
+        .where(ComputeEvent.job_id == job.id, ComputeEvent.kind == "runner_started")
+        .order_by(ComputeEvent.at.desc(), ComputeEvent.id.desc())
+    ).first()
+
+
+def test_a_slow_start_says_where_the_time_went(http, db_session, machine) -> None:
+    job, _, token = machine
+    before = {"setup_seconds": 75, "waited_seconds": 240, "tries": 4, "failed": "no answer"}
+
+    assert http.post("/runner/v1/start", headers=_auth(token), json=before).status_code == 200
+
+    event = _started(db_session, job)
+    assert event.message == (
+        "The runner started. The machine took 75 seconds to get ready. "
+        "It couldn't reach Krater for 240 seconds before that."
+    )
+    assert {name: event.payload[name] for name in before} == before
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        {"setup_seconds": 8, "waited_seconds": 0, "tries": 0, "failed": ""},
+        {"setup_seconds": -1, "waited_seconds": "240", "tries": True, "failed": "dial tcp 10.0.0.7: i/o timeout"},
+        {"setup_seconds": 10**9, "waited_seconds": 10**9, "tries": 10**9, "failed": ["connect"]},
+    ],
+)
+def test_a_quick_start_or_nonsense_about_it_adds_no_words(http, db_session, machine, before) -> None:
+    job, _, token = machine
+
+    assert http.post("/runner/v1/start", headers=_auth(token), json=before).status_code == 200
+
+    event = _started(db_session, job)
+    assert event.message == "The runner started."
+    assert "failed" not in event.payload
+
+
+def test_a_start_whose_answer_got_lost_is_no_resume(http, machine) -> None:
+    _, row, token = machine
+
+    first = http.post("/runner/v1/start", headers=_auth(token), json={"waited_seconds": 0, "tries": 0})
+    again = http.post(
+        "/runner/v1/start", headers=_auth(token), json={"waited_seconds": 17, "tries": 1, "failed": "no answer"}
+    )
+    assert first.json()["resumed"] is again.json()["resumed"] is False
+    assert row.runner_starts == 1
+
+    restarted = http.post("/runner/v1/start", headers=_auth(token), json={"waited_seconds": 0, "tries": 0})
+    assert restarted.json()["resumed"] is True
+    assert row.runner_starts == 2
 
 
 def test_start_tells_the_runner_its_command_and_whether_it_resumes(http, machine) -> None:
@@ -127,7 +182,9 @@ def test_heartbeat_records_and_says_when_to_stop(http, machine, db_session, memb
     job, row, token = machine
 
     response = http.post("/runner/v1/heartbeat", headers=_auth(token), json={"gpu_util": 97.5, "sessions": 1, "x": 1})
-    assert response.json() == {"stop": False, "sync": False}
+    answer = response.json()
+    assert answer.pop("limit")["why"] == "max runtime of 480 minutes"
+    assert answer == {"stop": False, "sync": False}
     assert row.last_heartbeat == {"gpu_util": 97.5, "sessions": 1}
 
     compute_jobs.cancel_job(db_session, member, job=job, now=NOW + timedelta(minutes=6))
@@ -241,24 +298,64 @@ def test_a_job_only_sees_its_own_files(http, machine, store) -> None:
     assert [(f["name"], f["size"]) for f in outputs] == [("result.json", 2)]
 
 
-@pytest.mark.parametrize(
-    "name", ["../x", "a/../../x", "/abs", "a//b", "dir/", "", ".", "a/./b", "x/.", "a\b", " lead", "tab	x", "é.pt"]
-)
-def test_upload_names_must_stay_inside_the_jobs_prefix(http, machine, store, name) -> None:
+def test_storage_is_asked_without_a_lock_or_a_connection(http, machine, store, db_session, monkeypatch) -> None:
+    """A slow storage must not keep the project's row lock or a database connection: with many machines saving at once
+    no other request got one (staging, 2026-12-24)."""
+    _, _, token = machine
+    asked = []
+    for name in ("list_prefix", "create_multipart_upload", "complete_multipart_upload"):
+        real = getattr(store, name)
+
+        def watched(*args, _name=name, _real=real, **kwargs):
+            asked.append((_name, db_session.in_transaction()))
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(store, name, watched)
+
+    def post(what: str, **body) -> dict:
+        response = http.post(f"/runner/v1/files/checkpoints/{what}", headers=_auth(token), json=body)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    big = runner_api.PART_BYTES + 1
+    post("upload-batch", files=[{"name": "a.pt", "size": big}, {"name": "b.pt", "size": 5}])
+    upload = post("upload", name="c.pt", size=big)
+    post("complete", name="c.pt", upload_id=upload["upload_id"], etags=["one", "two"])
+    post("list")
+    assert {name for name, _ in asked} == {"list_prefix", "create_multipart_upload", "complete_multipart_upload"}
+    assert not [name for name, in_transaction in asked if in_transaction]
+
+
+def test_upload_names_must_stay_inside_the_jobs_prefix(http, machine, store) -> None:
     _, _, token = machine
 
-    response = http.post("/runner/v1/files/checkpoints/upload", headers=_auth(token), json={"name": name, "size": 1})
+    for name in [
+        "../x",
+        "a/../../x",
+        "/abs",
+        "a//b",
+        "dir/",
+        "",
+        ".",
+        "a/./b",
+        "x/.",
+        "a\b",
+        " lead",
+        "tab	x",
+        "é.pt",
+    ]:
+        body = {"name": name, "size": 1}
+        response = http.post("/runner/v1/files/checkpoints/upload", headers=_auth(token), json=body)
+        assert response.status_code == 422, name
 
-    assert response.status_code == 422
 
-
-@pytest.mark.parametrize("name", ["epoch=3-step=100.ckpt", "run 2/model.pt", "a+b,c@d~e.bin"])
-def test_names_ml_tools_write_are_accepted(http, machine, store, name) -> None:
+def test_names_ml_tools_write_are_accepted(http, machine, store) -> None:
     _, _, token = machine
 
-    response = http.post("/runner/v1/files/checkpoints/upload", headers=_auth(token), json={"name": name, "size": 1})
-
-    assert response.status_code == 200, response.text
+    for name in ["epoch=3-step=100.ckpt", "run 2/model.pt", "a+b,c@d~e.bin"]:
+        body = {"name": name, "size": 1}
+        response = http.post("/runner/v1/files/checkpoints/upload", headers=_auth(token), json=body)
+        assert response.status_code == 200, (name, response.text)
 
 
 def test_unknown_areas_are_refused(http, machine, store) -> None:
@@ -277,6 +374,27 @@ def test_the_runner_binary_is_served_when_built(http, tmp_path, monkeypatch) -> 
     response = http.get("/runner/v1/krater-runner")
 
     assert response.status_code == 200 and response.content == b"\x7fELF fake"
+
+
+def test_the_agent_release_names_the_served_program(http, tmp_path, monkeypatch) -> None:
+    binary = tmp_path / "krater-runner-linux-amd64"
+    monkeypatch.setattr(get_settings(), "compute_runner_binary_path", str(binary))
+    release = tmp_path / "agent.json"
+    release.write_text('{"version": "1.3.0", "setup_sha256": "' + "a" * 64 + '"}')
+    assert http.get("/runner/v1/agent").status_code == 404  # no program
+
+    binary.write_bytes(b"\x7fELF fake")
+    response = http.get("/runner/v1/agent")
+    assert response.status_code == 200
+    assert response.json() == {
+        "version": "1.3.0",
+        "sha256": hashlib.sha256(b"\x7fELF fake").hexdigest(),
+        "setup_sha256": "a" * 64,
+    }
+
+    for wrong in ("", "[]", "{}"):
+        release.write_text(wrong)
+        assert http.get("/runner/v1/agent").status_code == 404
 
 
 def test_runner_sha256_follows_the_file(tmp_path) -> None:
@@ -384,23 +502,21 @@ def test_a_batch_refuses_files_one_by_one(http, machine, store, db_session, admi
     assert "relative path" in uploads[1]["error"]
     assert "twice" in uploads[2]["error"]
     assert "quota" in uploads[3]["error"]
+    assert [upload.get("full", False) for upload in uploads[1:4]] == [False, False, True]
 
 
-@pytest.mark.parametrize(
-    "body",
-    [
+def test_a_batch_must_be_a_list_of_names_and_sizes(http, machine, store) -> None:
+    _, _, token = machine
+    for body in (
         {"files": []},
         {"files": [{"name": "x", "size": 1}] * 501},
         {"files": [{"name": "x", "size": "1"}]},
         {"files": [{"name": "x", "size": True}]},
         {"files": "x"},
         {},
-    ],
-)
-def test_a_batch_must_be_a_list_of_names_and_sizes(http, machine, store, body) -> None:
-    _, _, token = machine
-    response = http.post("/runner/v1/files/checkpoints/upload-batch", headers=_auth(token), json=body)
-    assert response.status_code == 422
+    ):
+        response = http.post("/runner/v1/files/checkpoints/upload-batch", headers=_auth(token), json=body)
+        assert response.status_code == 422, body
 
 
 def test_a_batch_cant_touch_inputs_or_go_without_a_token(http, machine, store) -> None:
@@ -448,9 +564,9 @@ def test_the_quota_check_reuses_a_projects_listing(http, machine, store, monkeyp
 
     upload_at(0, "a.log")
     upload_at(60, "b.log")
-    upload_at(runner_api.USAGE_CACHE_SECONDS - 1, "c.log")
+    upload_at(runner_api.USAGE_CACHE_SECONDS // 2 - 1, "c.log")
     assert len(listed) == 1
-    upload_at(runner_api.USAGE_CACHE_SECONDS, "d.log")
+    upload_at(runner_api.USAGE_CACHE_SECONDS // 2, "d.log")  # in time: nobody has to wait for a listing
     assert len(listed) == 2
 
 
@@ -542,6 +658,17 @@ def test_unfinished_uploads_are_aborted_only_once_their_job_has_ended(http, mach
     assert store.multipart_uploads == {}
 
 
+def test_a_members_unfinished_upload_goes_a_day_after_its_newest_part(store, db_session) -> None:  # noqa: F811
+    from krater.compute import storage_cleanup
+
+    key = f"projects/{uuid.uuid4()}/inputs/data/big.bin"
+    going, left, new = (store.create_multipart_upload(key) for _ in range(3))
+    store.last_parts = {going: NOW - timedelta(hours=23), left: NOW - timedelta(hours=25)}
+
+    assert storage_cleanup.abort_abandoned_uploads(db_session, store, now=NOW) == 1
+    assert set(store.multipart_uploads) == {going, new}
+
+
 def test_a_machine_lists_only_the_inputs_its_job_asked_for(http, machine, store, db_session) -> None:
     job, _, token = machine
     job.input_names = ["data/", "vocab.txt"]
@@ -630,20 +757,27 @@ def test_old_code_folders_no_unfinished_job_uses_are_deleted(machine, store, db_
     from krater.compute import storage_cleanup
 
     job, _, _ = machine
-    job.input_names = ["code/aaaa/"]
+    job.input_names = ["code/aaaaaaaaaaaaaaaa/"]
     db_session.flush()
     base = f"projects/{job.project_id}/inputs/"
     old, recent = NOW - timedelta(days=10), NOW - timedelta(days=1)
     for name, when in (
-        ("code/aaaa/train.py", old),  # the running job's
-        ("code/bbbb/train.py", old),  # unused and old: goes
-        ("code/bbbb/lib/util.py", old),
-        ("code/cccc/train.py", recent),  # unused, but recent
-        ("code/dddd/train.py", None),  # no time: kept
+        ("code/aaaaaaaaaaaaaaaa/train.py", old),  # the running job's
+        ("code/bbbbbbbbbbbbbbbb/train.py", old),  # unused and old: goes
+        ("code/bbbbbbbbbbbbbbbb/lib/util.py", old),
+        ("code/cccccccccccccccc/train.py", recent),  # unused, but recent
+        ("code/dddddddddddddddd/train.py", None),  # no time: kept
         ("data/old.csv", old),  # not code
+        ("code/mine/notes.py", old),  # the team's own folder, which happens to be called code
     ):
         store.put(base + name, content_type="", size_bytes=1, modified=when)
 
     assert storage_cleanup.prune_code_inputs(db_session, store, now=NOW) == 1
     left = sorted(item.key[len(base) :] for item in store.list_prefix(base))
-    assert left == ["code/aaaa/train.py", "code/cccc/train.py", "code/dddd/train.py", "data/old.csv"]
+    assert left == [
+        "code/aaaaaaaaaaaaaaaa/train.py",
+        "code/cccccccccccccccc/train.py",
+        "code/dddddddddddddddd/train.py",
+        "code/mine/notes.py",
+        "data/old.csv",
+    ]

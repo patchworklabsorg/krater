@@ -9,7 +9,7 @@ from datetime import timedelta
 import pytest
 import sqlalchemy as sa
 
-from krater.compute import runner_api
+from krater.compute import runner_api, storage_cleanup
 from krater.models import (
     AuditEvent,
     ComputeInstanceState,
@@ -89,6 +89,28 @@ def test_a_later_box_continues_an_ended_boxs_workspace(db_session, member, proje
     assert workspaces.prefix_for(second) == f"projects/{project.id}/jobs/{first.id}/workspace/"
     assert "workspace_continued" in _events(db_session, second)
     assert workspaces.holder(db_session, first.workspace).id == second.id
+
+
+def test_the_cleanup_leaves_a_continued_workspaces_uploads_alone(db_session, member, project, client, fake) -> None:
+    """They go under the first box's files, and that box ended long ago."""
+    first, _ = _running_box(db_session, member, project, client, fake)
+    compute_jobs.cancel_job(db_session, member, job=first, now=NOW + timedelta(minutes=3))
+    second = _box(db_session, member, project, name="again", workspace_id=first.workspace_id)
+    first.ended_at = NOW
+    db_session.flush()
+    store = FakeObjectStore()
+    store.create_multipart_upload(f"{first.workspace.prefix}big.bin")
+    store.create_multipart_upload(f"projects/{project.id}/jobs/{first.id}/outputs/old.bin")
+    much_later = NOW + timedelta(days=30)
+
+    assert storage_cleanup.abort_abandoned_uploads(db_session, store, now=much_later) == 1
+    assert [each.key for each in store.list_multipart_uploads("projects/")] == [f"{first.workspace.prefix}big.bin"]
+
+    second.state, second.ended_at = ComputeJobState.CANCELLED, much_later
+    db_session.flush()
+    in_grace, after = much_later + timedelta(minutes=30), much_later + timedelta(hours=2)
+    assert storage_cleanup.abort_abandoned_uploads(db_session, store, now=in_grace) == 0
+    assert storage_cleanup.abort_abandoned_uploads(db_session, store, now=after) == 1
 
 
 def test_a_workspace_a_running_box_uses_cant_be_continued(db_session, member, project, client, fake) -> None:
@@ -349,6 +371,36 @@ def test_the_listing_follows_the_manifest(db_session, member, project) -> None:
         workspaces.download_url(store, workspace, "../../inputs/secret.csv")
 
 
+def test_a_manifest_with_odd_values_still_lists_the_rest(db_session, member, project) -> None:
+    """It comes from the box, where the team can write anything."""
+    store, workspace = FakeObjectStore(), _box(db_session, member, project).workspace
+    for name in ("a.txt", "b.txt"):
+        store.put(workspace.prefix + name, content_type="", size_bytes=1)
+    odd = [
+        {"path": "a.txt", "type": "file", "mode": "rw", "mtime": 1e400, "stored": None},
+        {"path": "list", "type": "file", "stored": ["a.txt"]},
+        {"path": "b.txt", "type": "file", "mode": {}, "mtime": -5},
+        {"path": "folder", "type": "dir", "mode": [1]},
+        {"path": "link", "type": "link", "target": {"a": 1}},
+        {"path": "half-\ud800", "type": "dir"},
+        {"path": "kind", "type": ["dir"]},
+    ]
+    _manifest(store, workspace, odd)
+
+    shown = workspaces.listing(store, workspace)
+
+    assert [(e.path, e.mode, e.mtime_ns, e.target) for e in shown.entries] == [
+        ("a.txt", 0, 0, ""),
+        ("b.txt", 0, 0, ""),
+        ("folder", 0, 0, ""),
+        ("link", 0, 0, ""),
+    ]
+
+    deep = b"[" * 200_000
+    store.put(workspace.prefix + workspaces.MANIFEST, content_type="", size_bytes=len(deep), content=deep)
+    assert not workspaces.listing(store, workspace).has_manifest
+
+
 def test_a_workspace_without_a_manifest_lists_its_files(db_session, member, project) -> None:
     job = _box(db_session, member, project)
     store = FakeObjectStore()
@@ -381,6 +433,27 @@ def test_deleting_a_workspace_removes_its_files_and_is_audited(db_session, membe
     assert audit.payload["objects"] == 1
     with pytest.raises(ValidationFailed):
         _box(db_session, member, project, workspace_id=job.workspace_id)
+
+
+def test_deleting_a_workspace_holds_its_row_before_it_looks_for_a_box(db_session, member, project) -> None:
+    """Without the lock that `attach` takes, a box queued meanwhile would continue a workspace whose files are going."""
+    job = _box(db_session, member, project)
+    compute_jobs.cancel_job(db_session, member, job=job, now=NOW)
+    statements = []
+
+    def note(conn, cursor, statement, *_):
+        statements.append(statement)
+
+    engine = db_session.get_bind()
+    sa.event.listen(engine, "before_cursor_execute", note)
+    try:
+        workspaces.delete(db_session, FakeObjectStore(), member, workspace=job.workspace, now=NOW)
+    finally:
+        sa.event.remove(engine, "before_cursor_execute", note)
+
+    locked = next(i for i, text in enumerate(statements) if "FOR UPDATE" in text and "compute_workspaces" in text)
+    looked = next(i for i, text in enumerate(statements) if text.startswith("SELECT") and "FROM compute_jobs" in text)
+    assert locked < looked
 
 
 def test_the_project_files_summary_sorts_storage_by_kind(db_session, member, project) -> None:
