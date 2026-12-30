@@ -231,17 +231,7 @@ def sync_update(session: Session, update: ProjectUpdate) -> int:
 
 
 def _insert_outputs(session: Session, update: ProjectUpdate) -> int:
-    # A row Stash hasn't been asked about yet will copy the work as it is then, so it covers this update too.
-    waiting = set(
-        session.scalars(
-            sa.select(StashOutputArchive.url).where(
-                StashOutputArchive.project_id == update.project_id,
-                StashOutputArchive.state == StashArchiveState.PENDING,
-            )
-        )
-    )
-    urls = [url for url in update.links or [] if url not in waiting]
-    if not urls:
+    if not update.links:
         return 0
     stmt = (
         insert(StashOutputArchive)
@@ -253,7 +243,7 @@ def _insert_outputs(session: Session, update: ProjectUpdate) -> int:
                     "url": url,
                     "state": StashArchiveState.PENDING,
                 }
-                for url in urls
+                for url in update.links
             ]
         )
         .on_conflict_do_nothing(constraint="uq_stash_output_archives_update_id_url")

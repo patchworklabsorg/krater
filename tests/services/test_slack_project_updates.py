@@ -146,3 +146,12 @@ def test_an_update_shows_the_published_work(db_session, member, reviewer, weave)
     assert "• https://huggingface.co/someone/rover" in block["text"]["text"]
     assert block["text"]["text"].endswith("\nand 2 more on the project page")  # no link is cut
     assert len(block["text"]["text"]) < 3000  # Slack's limit for one section
+
+
+def test_a_long_published_link_does_not_hide_the_short_ones() -> None:
+    long = f"https://e.com/?{'a=1&' * 480}"  # escaped, it is over the limit
+
+    assert slack_notify._published_work([long, "https://e.com/short"]) == (
+        "*Published work:*\n• https://e.com/short\nand 1 more on the project page"
+    )
+    assert slack_notify._published_work([long]) == "*Published work:*\n1 on the project page"

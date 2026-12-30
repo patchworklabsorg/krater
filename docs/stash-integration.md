@@ -118,7 +118,7 @@ Krater archives the project's links in a submission, and every link of a progres
 Published work changes while the project runs, so it has a table of its own (`stash_output_archives`), with one row for
 each update and URL. An update that lists a link again asks for a new archive (`reference.submission` is
 `<project id>/update/<update id>`). Stash shares the files that did not change. A link that is in the update's text too
-gets this row only, and a link that still waits to be sent gets no second one. Under Progress updates the project page
+gets this row only. Under Progress updates the project page
 tells the team which published work Stash couldn't copy for a reason it can act on (private, dead, on a private network,
 too large, or refused), for 30 days after the update that listed it.
 
@@ -545,7 +545,7 @@ python -m krater.repair_stash_links
 ```
 
 It puts `KRATER_STASH_URL` in place of `https://localhost:3000` (and `http://`) at the start of `stash_archives.page_url`,
-`stash_last_archives.page_url` and `stash_follows.timeline_url`. It is safe to run again. It does nothing when
+`stash_last_archives.page_url`, `stash_output_archives.page_url` and `stash_follows.timeline_url`. It is safe to run again. It does nothing when
 `KRATER_STASH_URL` is blank, local or not `https`.
 
 ## Limits

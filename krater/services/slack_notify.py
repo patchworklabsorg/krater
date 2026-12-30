@@ -1453,12 +1453,12 @@ def _published_work(links: list[str]) -> str:
     lines, used = [], 0
     for link in links:
         line = f"• {_escape_mrkdwn(link)}"
+        if used + len(line) + 1 > _MAX_UPDATE_EXCERPT_LENGTH:
+            continue
         used += len(line) + 1
-        if used > _MAX_UPDATE_EXCERPT_LENGTH:
-            break
         lines.append(line)
     if left := len(links) - len(lines):
-        lines.append(f"and {left} more on the project page")
+        lines.append(f"and {left} more on the project page" if lines else f"{left} on the project page")
     return "\n".join(["*Published work:*", *lines])
 
 

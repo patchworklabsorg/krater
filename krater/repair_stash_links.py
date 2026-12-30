@@ -18,12 +18,17 @@ from sqlalchemy.orm import Session
 
 from krater.config import get_settings
 from krater.db import get_sessionmaker
-from krater.models import StashArchive, StashFollow, StashLastArchive
+from krater.models import StashArchive, StashFollow, StashLastArchive, StashOutputArchive
 
 #: `https` is what a deployed Stash wrote (its `force_ssl` sets the scheme of its links).
 WRONG_ORIGINS = ("https://localhost:3000/", "http://localhost:3000/")
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-COLUMNS = (StashArchive.page_url, StashLastArchive.page_url, StashFollow.timeline_url)
+COLUMNS = (
+    StashArchive.page_url,
+    StashLastArchive.page_url,
+    StashOutputArchive.page_url,
+    StashFollow.timeline_url,
+)
 
 
 def repair(session: Session, stash_url: str) -> int:

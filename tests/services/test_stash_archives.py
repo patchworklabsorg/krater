@@ -610,15 +610,12 @@ def test_each_update_that_lists_published_work_asks_for_a_new_archive(
     project = _approved(db_session, member, reviewer, weave)
 
     first = project_updates.post(db_session, member, project=project, body="Published it.", links=[DATASET, DATASET])
-    project_updates.post(db_session, member, project=project, body="Again.", links=[DATASET])  # the first still waits
-    [row] = _outputs(db_session, project)
-    row.state = StashArchiveState.ARCHIVED
     second = project_updates.post(db_session, member, project=project, body="More rows.", links=[DATASET])
     assert stash_archives.sync_update(db_session, second) == 0  # again, it adds nothing
 
     rows = _outputs(db_session, project)
     assert [(row.update_id, row.url, row.state) for row in rows] == [
-        (first.id, DATASET, StashArchiveState.ARCHIVED),
+        (first.id, DATASET, StashArchiveState.PENDING),
         (second.id, DATASET, StashArchiveState.PENDING),
     ]
     assert [row.submission for row in rows] == [f"{project.id}/update/{first.id}", f"{project.id}/update/{second.id}"]
