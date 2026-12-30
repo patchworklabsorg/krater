@@ -109,6 +109,7 @@ def launch_for(
         sif_key=sif.key if sif is not None else None,
         sif_sha256=sif.sha256 if sif is not None else None,
         sif_bytes=sif.bytes if sif is not None else None,
+        sif_signed_by=sif.signed_by if sif is not None else None,
         login=login,
         runner_sha256=runner_sha256,
         disk_gb=job.disk_gb,

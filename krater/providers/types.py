@@ -123,6 +123,12 @@ class Instance:
     no_capacity: bool = False
     #: The machine is up and says it's downloading the job's image. It then has `ProviderInfo.fetch_limit` to run it.
     fetching: bool = False
+    #: Over, because the job's image failed the machine's check of its signature or its checksum. Nothing of it ran.
+    unverified: bool = False
+
+    @property
+    def is_running(self) -> bool:
+        return self.phase is Phase.RUNNING
     #: It counts as gone only because it stopped reporting. The other machines of a cluster may still hear it.
     silent: bool = False
     #: The machine is wanted back now: its job saves at once, and `ends_at` is when it must be gone.
@@ -266,6 +272,10 @@ class OfferQuery:
     #: CPU-only machines, which only a provider with `ProviderInfo.cpu_only` has.
     min_cpu_cores: int | None = None
     min_memory_gb: int | None = None
+    #: The key that the job's SIF is signed with (`krater.signing_keys.key_id`), for a provider that runs SIF files. A
+    #: machine that checks signatures takes only SIFs of a key it trusts, and with `must_verify` no other machine does.
+    image_key: str | None = None
+    must_verify: bool = False
     #: The job's project and its image's file, for a provider whose machines keep files between jobs and share
     #: their disk between them (`ProviderInfo.clusters`): what a job needs there depends on what is there. Set
     #: for no other provider, whose searches jobs share. `None`: not known, so the most is counted.

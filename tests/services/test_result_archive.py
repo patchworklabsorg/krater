@@ -14,6 +14,8 @@ from krater.config import get_settings
 from krater.models import (
     AuditEvent,
     ComputeEscalation,
+    ComputeInstance,
+    ComputeInstanceState,
     ComputeJob,
     ComputeJobKind,
     ComputeJobState,
@@ -185,6 +187,14 @@ def test_the_manifest_names_the_sif_that_a_job_ran(db_session, member, approved,
     on_definition = make_job(db_session, approved, member, definition_build_id=built.id)
     on_sif = make_job(db_session, approved, member, image_import_id=sif.id)
     on_image = make_job(db_session, approved, member)
+    # Krater built or signed the SIF again after this one ran: its machine's own record counts.
+    earlier = make_job(db_session, approved, member, image_import_id=sif.id)
+    db_session.add(
+        ComputeInstance(job=earlier, attempt=1, label="krtest-1", state=ComputeInstanceState.DESTROYED,
+                        provider_offer_id="1", gpu_name="RTX 3060", interruptible=True, gpu_microusd=1, disk_microusd=1,
+                        sif_sha256="e" * 64)
+    )  # fmt: skip
+    built.unsigned_sha256, built.sif_sha256 = built.sif_sha256, "f" * 64
     project = complete(approved)
     store = FakeObjectStore()
     put(store, project, f"jobs/{on_sif.id}/outputs/model.pt")
@@ -196,7 +206,27 @@ def test_the_manifest_names_the_sif_that_a_job_ran(db_session, member, approved,
         str(on_sif.id): "b" * 64,
         str(on_definition.id): "d" * 64,
         str(on_image.id): None,
+        str(earlier.id): "e" * 64,
     }
+
+
+def test_the_manifest_doesnt_name_an_import_that_was_signed_after_an_old_job(
+    db_session, member, approved, complete
+) -> None:
+    """Krater noted no SIF for a job from before signing, and built the import again since."""
+    sif = ImageImport(project_id=approved.id, source_digest="sha256:" + "a" * 64, source_image="ghcr.io/a/b:1",
+                      state=IMPORT_READY, needs_sif=True, sif_key="images/x.sif", sif_sha256="b" * 64, sif_bytes=4,
+                      signing_key="c" * 64, signed_sha256="b" * 64, created_at=NOW)  # fmt: skip
+    db_session.add(sif)
+    db_session.flush()
+    job = make_job(db_session, approved, member, image_import_id=sif.id)
+    project, store = complete(approved), FakeObjectStore()
+    put(store, project, f"jobs/{job.id}/outputs/model.pt")
+
+    assert run(db_session, store, project) == (1, [])
+
+    manifest = json.loads(store.read_prefix(result_archive.archive_prefix(project.id) + "manifest.json", CAP))
+    assert manifest["jobs"][0]["sif_sha256"] is None
 
 
 def test_nothing_moves_or_is_deleted_before_the_archive_is_done(db_session, member, approved, complete) -> None:

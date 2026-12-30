@@ -50,6 +50,7 @@ from krater.compute import (
     image_copy,
     image_import,
     image_scan,
+    image_signing,
     interruptions,
     launch,
     limits,
@@ -172,6 +173,12 @@ MAX_HOST_FAILURES = 3
 #: the box. Images are pulled anonymously (docs/guides/compute-jobs.md), so the registry's answer is the same on every
 #: machine: the job fails at once, and the machine isn't counted against its host.
 IMAGE_PULL_FAILED = "image couldn't be pulled"
+#: `destroy_reason` of a machine that refused the job's SIF, whose signature or checksum is wrong
+#: (`Instance.unverified`). The file in Krater's storage is not the one that Krater stored, and every machine would get
+#: the same one: the job fails at once, and an admin is told.
+IMAGE_UNVERIFIED = "image failed verification"
+#: An import that needs another build so soon after the last one is in a loop, and its tries count on.
+REBUILD_LOOP = timedelta(hours=1)
 #: What Docker says when a registry refuses an image, rather than failing to reach it: the image or tag doesn't exist,
 #: is private, or isn't a valid name. Once an earlier machine of the job ran the image, a refusal is taken for a
 #: registry's passing fault (a token service failing for a moment answers `unauthorized`), and the machine goes the
@@ -1335,6 +1342,9 @@ class Scheduler:
             now=self.now,
             instance=row,
         )
+        if seen.unverified and self._still_active(job):
+            self._fail_unverified(row, job)
+            return
         if seen.no_capacity and row.runner_starts == 0:
             # It never had a machine: not the job's doing, and the same offer has none for the next job either.
             if self._destroy(row, UNAVAILABLE) and self._still_active(job):
@@ -1929,6 +1939,41 @@ class Scheduler:
             now=self.now,
         )
         self._destroy(row, IMAGE_PULL_FAILED)
+
+    def _fail_unverified(self, row: ComputeInstance, job: ComputeJob) -> None:
+        """The machine started nothing, because the SIF it got isn't one that Krater signed, or isn't the one it named
+        (IMAGE_UNVERIFIED)."""
+        from krater.services import ops_alerts  # which imports this package
+
+        reason = "Its image failed verification, so nothing of it ran. An admin has been told."
+        if job.cluster is not None and not job.cluster.is_final:
+            clusters.end(
+                self.session,
+                job.cluster,
+                ComputeClusterState.FAILED,
+                f"Machine {job.cluster_number}: its image failed verification.",
+                now=self.now,
+            )
+        # Finished first: if the destroy isn't confirmed, the next pass retries it for the finished job.
+        _finish(job, ComputeJobState.FAILED, reason, now=self.now)
+        _event(self.session, job, "image_unverified", reason, now=self.now, instance=row)
+        ops_alerts.record_failure(
+            self.session,
+            "image_unverified",
+            f"Job {job.id}, instance {row.provider_instance_id}: the SIF has no signature of a key that the machine "
+            "trusts, or it changed after Krater stored it. Somebody may have changed the storage or the database: "
+            'docs/compute/images.md "When a machine refuses an image".',
+            now=self.now,
+        )
+        self._destroy(row, IMAGE_UNVERIFIED)
+        image = job.image_import
+        if image is not None and sif.own(job) is None and row.sif_sha256 == image.sif_sha256:
+            # Or each new job on it would end the same way. The refused file stays until the next one is built. A late
+            # refusal of an older file says nothing about the one that was built since.
+            self._build_again(image, "A machine refused its file.")
+
+    def _build_again(self, image: ImageImport, why: str) -> None:
+        image_import.build_again(self.session, image, why, now=self.now, fresh_after=REBUILD_LOOP)
 
     def _give_up_on_host(self, row: ComputeInstance, job: ComputeJob, seen: Instance) -> None:
         """The machine was rented but its container never ran: the host's fault (a pull of the same image works
@@ -3186,22 +3231,34 @@ class Scheduler:
 
     def _scan_refused(self, job: ComputeJob, *, lock: bool = False) -> bool:
         """Whether the scan of `job`'s image (`krater.compute.image_scan`) lets it start on no machine: a job on a
-        blocked image fails, and one whose image isn't scanned yet waits. Asked for every new machine, so a job that
-        lost its machine doesn't get another once a later scan blocked its image. `lock` as in `_own_sif_refused`."""
+        blocked image fails, and one whose image isn't scanned yet, or not signed (`image_signing.missing`), waits.
+        Asked for every new machine, so a job that lost its machine doesn't get another once a later scan blocked its
+        image. `lock` as in `_own_sif_refused`."""
         image = image_scan.image_of(job)
         if not self.settings.compute_image_scans or image is None:
             return False
+        if isinstance(image, ImageImport) and image_signing.missing(image, self.settings):
+            # From before signing was on, or of a key that doesn't count any more. The stored file isn't signed as it
+            # is: only the database says that Krater built it.
+            job.state_reason = "Waiting: Krater is building its image again, to sign it."
+            job.held_since = job.held_since or self.now
+            self._build_again(image, "It has no signature that counts.")
+            return True
         if lock:
             self.session.execute(sa.select(Project.id).where(Project.id == job.project_id).with_for_update())
         scan = image_scan.find(self.session, image, lock=lock)
         reason, kind = image_scan.refusal(scan) if scan is not None else None, "image_blocked"
-        if reason is None and image_scan.done_at(scan, image) is not None:
+        scanned = image_scan.done_at(scan, image) is not None
+        if reason is None and scanned and not image_signing.missing(image, self.settings):
             return False
+        doing = "sign" if scanned else "scan"
         if reason is None and scan is not None and scan.gave_up:
-            reason, kind = "Krater couldn't scan its image. An admin has been told.", "image_scan_failed"
+            reason, kind = f"Krater couldn't {doing} its image. An admin has been told.", f"image_{doing}_failed"
         if reason is None:
             if scan is not None and scan.no_room:
-                waits_for = "Krater's import worker has no disk room to scan its image. An admin has been told."
+                waits_for = f"Krater's import worker has no disk room to {doing} its image. An admin has been told."
+            elif scanned:
+                waits_for = "Krater is signing its image."
             else:
                 waits_for = "Krater is scanning its image for secrets and known vulnerabilities."
             job.state_reason = f"Waiting: {waits_for}"
@@ -3345,6 +3402,7 @@ class Scheduler:
         return pace_key, self._searches[key]
 
     def _query_for(self, job: ComputeJob, *, rental_type: RentalType, limit: int, policy: ComputePolicy) -> OfferQuery:
+        source = sif.source(job)
         query = offers.shape_query(
             rental_type=rental_type,
             gpu_names=tuple(job.gpu_names),
@@ -3360,6 +3418,8 @@ class Scheduler:
             multiplier_bp=self.provider_settings.price_multiplier_bp,
             min_cpu_cores=job.cpu_cores,
             min_memory_gb=job.memory_gb,
+            image_key=source.signed_by if source is not None else None,
+            must_verify=source is not None and bool(self.settings.compute_image_signing_keys),
         )
         return sif.on_disk(query, job) if self.provider.clusters else query
 
@@ -3587,6 +3647,8 @@ class Scheduler:
         """The row and the provider's create request for one machine."""
         attempt = job.attempts + 1
         digest, image = self._image_for(job)
+        ran = sif.for_job(job) if self.provider.runs_sif else None
+        ran = sif.for_job(job) if self.provider.runs_sif else None
         token, token_hash = runner_api.new_token()
         market.record_wait(
             self.session,
@@ -3619,6 +3681,7 @@ class Scheduler:
             market_gpu_microusd=usd_to_microusd(choice.offer.gpu_price(choice.rental_type)),
             runner_token_hash=token_hash,
             image_digest=digest,
+            sif_sha256=ran.sha256 if ran is not None else None,
             image_pinned=image != job.image,
             # The pass's clock, not the database's: the settle and provision timeouts compare with it.
             created_at=self.now,

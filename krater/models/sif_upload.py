@@ -11,7 +11,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from krater.db import Base
-from krater.models.mixins import UUIDPrimaryKeyMixin
+from krater.models.mixins import OwnSifMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from krater.models.project import Project
@@ -30,7 +30,7 @@ ENDED_SIF_STATES = (SIF_FAILED, SIF_DELETED)
 UPLOADS_FOLDER = "uploads/"
 
 
-class SifUpload(UUIDPrimaryKeyMixin, Base):
+class SifUpload(OwnSifMixin, UUIDPrimaryKeyMixin, Base):
     __tablename__ = "sif_uploads"
     __table_args__ = (
         sa.CheckConstraint(f"state IN {SIF_STATES}", name="state"),
@@ -74,7 +74,7 @@ class SifUpload(UUIDPrimaryKeyMixin, Base):
     @property
     def label(self) -> str:
         """What a job on it shows as its image. The spaces keep it from ever reading as an image name to pull."""
-        return f"Uploaded SIF {self.name} (sha256 {(self.sif_sha256 or '')[:12]})"
+        return f"Uploaded SIF {self.name} (sha256 {(self.team_sha256 or '')[:12]})"
 
     def __repr__(self) -> str:
         return f"<SifUpload {self.id} {self.state}>"

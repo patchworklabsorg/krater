@@ -122,6 +122,8 @@ def shape_query(
     multiplier_bp: int = pricing.ONE_BP,
     min_cpu_cores: int | None = None,
     min_memory_gb: int | None = None,
+    image_key: str | None = None,
+    must_verify: bool = False,
 ) -> OfferQuery:
     """The search for a job's shape: what the scheduler rents from, and what a live price check asks Vast for, so the
     two can't drift. A box needs a direct port for SSH.
@@ -150,6 +152,8 @@ def shape_query(
         min_cuda=float(min_cuda_major) if min_cuda_major and num_gpus > 0 else None,
         min_cpu_cores=min_cpu_cores,
         min_memory_gb=min_memory_gb,
+        image_key=image_key,
+        must_verify=must_verify,
     )
 
 

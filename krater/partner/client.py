@@ -83,13 +83,19 @@ BENCH_AGAIN = timedelta(hours=6)
 AGENT_PHASES = ("starting", "running", "exited", "interrupted")
 #: What Krater itself notes on a job that the agent had and no longer reports (`krater.partner.agent`): it's gone.
 LOST = "lost"
-ENDING_PHASES = ("exited", "interrupted", LOST)
+#: What Krater notes when the agent gave the job back because its image failed the machine's check.
+UNVERIFIED = "unverified"
+#: What Krater notes when it gave an assignment to no agent, because the machine's image keys changed after it.
+WITHHELD = "withheld"
+ENDING_PHASES = ("exited", "interrupted", LOST, UNVERIFIED, WITHHELD)
 #: Why a job in an ending phase is gone. An agent says `interrupted` when the partner took the job back, and also when
 #: it couldn't start it (no image, or a damaged one).
 _ENDED_WHY = {
     "exited": "the job's process ended",
     "interrupted": "the machine gave the job back",
     LOST: "the machine lost the job",
+    UNVERIFIED: "the job's image failed verification",
+    WITHHELD: "the machine doesn't trust the key of the job's image",
 }
 
 
@@ -226,6 +232,8 @@ class PartnerClient:
             if away and machine.lend_kind is None and not loans.comes_back(machine, now=now):
                 continue
             if not fits_shape(machine, query.gpu_names, query.min_gpu_ram_gb, query.min_cuda):
+                continue
+            if not checks_out(machine, query.image_key, must_verify=query.must_verify):
                 continue
             closes = self._open_until(self.sites.get(machine.site_code), now, starting=True)
             if closes is None or closes - now < MIN_WINDOW_LEFT:
@@ -395,6 +403,7 @@ class PartnerClient:
                 "sif_key": launch.sif_key,
                 "sif_sha256": launch.sif_sha256,
                 "sif_bytes": launch.sif_bytes,
+                "sif_signed_by": launch.sif_signed_by,
             },
             launch_env=dict(launch.env),
             created_at=self._clock(),
@@ -439,6 +448,7 @@ class PartnerClient:
             ends_at=loans.ends_at(machine, closes),
             leave=machine.lend_kind is not None,
             fetching=phase is Phase.PROVISIONING and assignment.agent_phase == "starting",
+            unverified=assignment.agent_phase == UNVERIFIED,
             silent=silent,
         )
 
@@ -536,6 +546,12 @@ def _offer(machine: PartnerMachine, num_gpus: int, rate: int) -> Offer:
         reliability=None,
         perf=None,
     )
+def checks_out(machine: PartnerMachine, image_key: str | None, *, must_verify: bool) -> bool:
+    """Whether `machine` would run a SIF that `image_key` signed: one that checks signatures refuses a SIF of a
+    key it doesn't trust, and with `must_verify` one that checks none gets no job (docs/compute/images.md "Signing")."""
+    if machine.image_keys:
+        return image_key in machine.image_keys
+    return not must_verify
 
 
 __all__ = [

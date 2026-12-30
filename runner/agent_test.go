@@ -210,12 +210,21 @@ type fakeHost struct {
 	proof                   int
 	proofs                  []JobSpec
 	proofing                chan struct{} // when set, a proof takes until it closes
+	verified                []string      // the images that were checked
+	unsigned                error         // what the check says
 	shellProof, shellProofs int           // the exit code of the test with a shell, and how many there were
 
 	addresses []localAddress
 
 	counters func() hostCounters
 	gpuUse   func() map[string]gpuReading
+}
+
+func (h *fakeHost) Verify(_ context.Context, image string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.verified = append(h.verified, image)
+	return h.unsigned
 }
 
 func (h *fakeHost) Counters(string) hostCounters {

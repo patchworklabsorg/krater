@@ -220,8 +220,10 @@ def _add(folder: str, body: bytes, media_type: str) -> dict:
 
 _SIF_HEADER = struct.Struct("<32s10s3s3s16s8q")
 _SIF_DESCRIPTOR = struct.Struct("<i?IIIqqqqqqq128s384s")
-_SIF_PARTITION = 0x4004
+_SIF_PARTITION, _SIF_SIGNATURE = 0x4004, 0x4005
 _SQUASHFS, _PRIMARY = 1, 2
+#: The bits that every group number has. A part in no group has only these.
+_NO_GROUP = 0xF0000000
 _MAX_DESCRIPTORS = 1000
 #: All that `sqfs2tar` may say. A tar holds no sockets, which hold nothing either. It leaves out any other file it can't
 #: pack with a warning too, and such a scan would have missed something.
@@ -238,6 +240,10 @@ class SifLayout:
     size: int
     arch: bytes
     others: list[tuple[int, int]]
+    #: The numbers of its signatures.
+    signatures: list[int] = field(default_factory=list)
+    #: It has a part in no object group. No signature covers one, and Apptainer refuses the whole file for it.
+    loose: bool = False
 
 
 def sif_layout(file: BinaryIO, total: int) -> SifLayout:
@@ -245,7 +251,7 @@ def sif_layout(file: BinaryIO, total: int) -> SifLayout:
     descriptors in it. A SIF with any other partition is refused: Apptainer lays an overlay partition over the file
     system, and a scan would miss what is in it."""
     refused = ScanFailed("The SIF isn't one that Krater can scan: it must hold one squashfs partition and no other.")
-    found, others = [], []
+    found, others, signatures, loose = [], [], [], False
     try:
         header = _SIF_HEADER.unpack(file.read(_SIF_HEADER.size))
         count, start = header[8], header[9]
@@ -253,11 +259,15 @@ def sif_layout(file: BinaryIO, total: int) -> SifLayout:
             raise refused
         file.seek(start)
         for _ in range(count):
-            kind, used, *_ids, at, size, _padded, _c, _m, _u, _g, _name, extra = _SIF_DESCRIPTOR.unpack(
+            kind, used, number, group, _link, at, size, _padded, _c, _m, _u, _g, _name, extra = _SIF_DESCRIPTOR.unpack(
                 file.read(_SIF_DESCRIPTOR.size)
             )
             if not used:
                 continue
+            if kind == _SIF_SIGNATURE:
+                signatures.append(number)
+            elif not group & ~_NO_GROUP:
+                loose = True
             if kind == _SIF_PARTITION:
                 found.append((*struct.unpack("<ii", extra[:8]), extra[8:11], at, size))
             elif at < 0 or size < 0 or at + size > total:
@@ -273,7 +283,7 @@ def sif_layout(file: BinaryIO, total: int) -> SifLayout:
         raise refused
     if sum(size for _, size in others) > MAX_CONFIG_BYTES:
         raise ScanFailed(f"The SIF holds more than {MAX_CONFIG_BYTES >> 20} MB besides its file system.")
-    return SifLayout(at, size, arch, others)
+    return SifLayout(at, size, arch, others, signatures, loose)
 
 
 def sif_config(layout: SifLayout, read: Callable[[int, int], bytes]) -> bytes:

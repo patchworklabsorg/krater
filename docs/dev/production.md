@@ -142,7 +142,16 @@ disk and a way through the egress proxy to `ghcr.io` and `mirror.gcr.io`: [image
 Vulnerabilities with a fix only warn, unless `KRATER_COMPUTE_IMAGE_SCANS_BLOCK_FIXABLE` is on, also the same for all
 three.
 
+**Image signing** (`KRATER_COMPUTE_IMAGE_SIGNING_KEYS`, public keys, the same for the portal and both workers) needs
+scans, and a private key that only the import worker gets: an agenix secret, mounted into that container alone and
+readable by uid 999, with its path in `KRATER_COMPUTE_IMAGE_SIGNING_KEY_FILE`. infra's module has no option for either
+yet. [images.md](../compute/images.md#turning-signing-on) has the steps, and how to change the key.
+
 #### Turning image imports off, or rolling back
+
+**With image signing on,** going back to a release without it needs one step first: take `image_keys` out of each partner
+machine's configuration and restart its agent. Such a release signs nothing, so those machines would refuse its new
+images, and it gives them jobs all the same. Signed SIFs run on it as they are.
 
 An older release's worker takes jobs from `images` without the tool or the proxy, and fails members' jobs. So, in this
 order, before going back to a release without the import worker:

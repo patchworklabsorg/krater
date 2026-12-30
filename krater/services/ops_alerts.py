@@ -161,6 +161,8 @@ FAILURE_RULES = {
     "model_fetch": FailureRule("Fetching a model that jobs wait for failed", 1, timedelta(hours=24)),
     # One is enough: it has already failed five times, and its jobs with it if it was never scanned.
     "image_scan": FailureRule("Scanning a stored job image failed", 1, timedelta(hours=24)),
+    # One is enough: somebody may have changed a stored image (`Scheduler._fail_unverified`).
+    "image_unverified": FailureRule("A machine refused a job's image: it isn't Krater's", 1, timedelta(hours=24)),
     "definition_build": FailureRule("Checking a SIF built from a definition file failed", 1, timedelta(hours=24)),
     # Azure doesn't answer, or refuses a machine for another reason than having none (`krater.compute.auto_build`).
     "build_machines": FailureRule("Krater can't run machines that build definition files", 3, timedelta(minutes=30)),

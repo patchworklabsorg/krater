@@ -208,6 +208,7 @@ def _query(sched: Scheduler, jobs: list[ComputeJob], *, rental_type: str, price_
     """The search for machines that could each take the place of one of `jobs`."""
     lead = jobs[0]
     policy = sched._policy(lead.project)
+    source = sif.source(lead)
     query = offers.shape_query(
         rental_type=rental_type,
         gpu_names=tuple(lead.gpu_names),
@@ -225,6 +226,8 @@ def _query(sched: Scheduler, jobs: list[ComputeJob], *, rental_type: str, price_
         multiplier_bp=sched.provider_settings.price_multiplier_bp,
         min_cpu_cores=lead.cpu_cores,
         min_memory_gb=lead.memory_gb,
+        image_key=source.signed_by if source is not None else None,
+        must_verify=source is not None and bool(sched.settings.compute_image_signing_keys),
     )
     return sif.on_disk(query, lead)
 

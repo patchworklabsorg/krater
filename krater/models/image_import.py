@@ -16,7 +16,7 @@ from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from krater.db import Base
 from krater.models.definition_file import BUILT_FOLDER
-from krater.models.mixins import UUIDPrimaryKeyMixin
+from krater.models.mixins import SignedSifMixin, UUIDPrimaryKeyMixin
 from krater.models.sif_upload import UPLOADS_FOLDER
 
 #: `ImageImport.state` values.
@@ -30,7 +30,7 @@ IMPORT_STATES = (IMPORT_PENDING, IMPORT_READY, IMPORT_FAILED)
 FILES_DELETED = "The project finished, so Krater deleted this image. A new job makes it again."
 
 
-class ImageImport(UUIDPrimaryKeyMixin, Base):
+class ImageImport(SignedSifMixin, UUIDPrimaryKeyMixin, Base):
     __tablename__ = "image_imports"
     __table_args__ = (
         sa.CheckConstraint(f"state IN {IMPORT_STATES}", name="state"),

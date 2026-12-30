@@ -51,7 +51,7 @@ def upload_json(upload: SifUpload) -> dict:
         "name": upload.name,
         "state": upload.state,
         "error": upload.error,
-        "sha256": upload.sif_sha256,
+        "sha256": upload.team_sha256,
         "size_bytes": upload.sif_bytes or upload.upload_bytes,
         "created_at": upload.created_at.isoformat(),
     }

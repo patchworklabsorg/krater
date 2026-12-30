@@ -135,6 +135,12 @@ def test_a_member_uploads_in_the_browser_and_runs_it(client, login_as, allowed, 
     job = _job(db_session)
     assert answer.status_code == 303 and str(job.sif_upload_id) == sent["id"]
     assert job.image == f"Uploaded SIF My-Lab.sif (sha256 {SHA[:12]})"
+    upload = job.sif_upload
+    upload.unsigned_sha256, upload.signing_key = SHA, "8" * 64
+    upload.sif_sha256 = upload.signed_sha256 = "7" * 64  # Krater signed it: the team still sees its own file's sha256
+    db_session.flush()
+    page = client.get(f"/projects/{allowed.id}/sifs").text
+    assert f">{SHA}<" in page and "signed file sha256" in page and "7" * 64 in page
     page = client.get(f"/projects/{allowed.id}/compute/{job.id}").text
     assert SHA in page and "Krater skipped the checks that read an image from its registry" in page
 

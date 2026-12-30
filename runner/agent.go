@@ -48,6 +48,8 @@ type agentHost interface {
 	InUse() bool                 // someone sits at the machine
 	// Start runs `<runner> sif-job <folder>`. The folder is ready but for job.json.
 	Start(id, folder, runner string, spec JobSpec) (jobProcess, error)
+	// Verify says if an image has a signature of a key in the configuration (verifyImage).
+	Verify(ctx context.Context, image string) error
 	// Prove runs the escape test in the folder with the agent's own program, and returns its exit code. shell: in the
 	// sandbox of a job that has a shell.
 	Prove(ctx context.Context, folder string, spec JobSpec, shell bool) int
@@ -166,6 +168,8 @@ type pollJob struct {
 	ID     string  `json:"id"`
 	Phase  string  `json:"phase"`
 	Detail *string `json:"detail"`
+	// The job is over because its image isn't the one that Krater signed. Krater fails it and tells an admin.
+	ImageUnverified bool `json:"image_unverified,omitempty"`
 }
 
 type pollRequest struct {
@@ -176,7 +180,8 @@ type pollRequest struct {
 	Disk         *diskReport `json:"disk,omitempty"` // not there while no new job may come
 	Available    bool        `json:"available"`
 	AgentVersion string      `json:"agent_version"`
-	ShellProven  bool        `json:"shell_proven"` // its jobs can have a shell (shellProof)
+	ImageKeys    []string    `json:"image_keys,omitempty"` // the ids of the keys that images are checked with
+	ShellProven  bool        `json:"shell_proven"`         // its jobs can have a shell (shellProof)
 	Jobs         []pollJob   `json:"jobs"`
 	// The clusters whose checkpoint copies are here.
 	Clusters []string `json:"clusters"`
@@ -648,7 +653,7 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	r := pollRequest{SharesModels: a.Config.SharedGB > 0, Share: share, Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, ShellProven: a.proven && a.shells.passed, Jobs: []pollJob{}, Available: a.available(m),
-		Clusters: a.clusters.Names(maxClusters), Images: a.images.Names(maxImages), FetchesModels: a.Config.SharedGB > 0, ModelParts: true}
+		ImageKeys: imageKeyIDs(a.Config.ImageKeys), Clusters: a.clusters.Names(maxClusters), Images: a.images.Names(maxImages), FetchesModels: a.Config.SharedGB > 0, ModelParts: true}
 	if a.loan.here {
 		r.Loan = a.loan.state
 	}
@@ -684,7 +689,7 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	slices.SortStableFunc(jobs, func(x, y agentJob) int { return btoi(x.gone) - btoi(y.gone) })
 	var ended []string
 	for _, j := range jobs[:min(len(jobs), maxPollJobs)] {
-		p := pollJob{ID: j.ID, Phase: j.phase}
+		p := pollJob{ID: j.ID, Phase: j.phase, ImageUnverified: j.unverified}
 		if j.detail != "" {
 			p.Detail = &j.detail
 		}

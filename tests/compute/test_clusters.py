@@ -110,6 +110,33 @@ def test_a_cluster_starts_on_all_its_machines_and_each_gets_the_others(db_sessio
     assert all(job.num_gpus == 2 for job in cluster.members)
 
 
+def test_a_machine_refusing_a_cluster_image_ends_the_other_members_too(db_session, member, project, fleet) -> None:
+    site = fleet(2)
+    cluster = _cluster(db_session, member, project, 2)
+    site.schedule()
+
+    [assignment] = poll(db_session, site.sites, site.now, machine="m-01")["jobs"]
+    poll(
+        db_session,
+        site.sites,
+        site.now + timedelta(seconds=30),
+        machine="m-01",
+        jobs=[
+            {
+                "id": assignment["id"],
+                "phase": "interrupted",
+                "detail": "the image failed verification",
+                "image_unverified": True,
+            }
+        ],
+    )
+    site.now += timedelta(minutes=1)
+    site.schedule()
+
+    assert cluster.state is ComputeClusterState.FAILED
+    assert all(job.state is ComputeJobState.FAILED for job in cluster.members)
+
+
 def test_a_runtime_that_one_machine_already_had_is_refused(db_session, member, project, fleet) -> None:
     site = fleet(2)
     cluster = _cluster(db_session, member, project, 2)

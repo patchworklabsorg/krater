@@ -130,11 +130,14 @@ def sif(
     magic: bytes = b"SIF_MAGIC\0",
     arch: bytes = b"02\0",
     besides: tuple[bytes, ...] = (),
+    signatures: tuple[int, ...] = (),
+    group: int = 0xF0000001,
 ) -> bytes:
-    """A SIF with one descriptor for each of `partitions` (file system type, partition type), all of the same bytes, and
-    one for each of `besides`, as for a definition text."""
+    """A SIF with one descriptor for each of `partitions` (file system type, partition type), all of the same bytes, one
+    for each of `besides`, as for a definition text, in the object group `group`, and one with each number of
+    `signatures`."""
     partitions = [(1, 2)] if partitions is None else partitions
-    count = len(partitions) + len(besides)
+    count = len(partitions) + len(besides) + len(signatures)
     start = _SIF_HEADER.size + _SIF_DESCRIPTOR.size * count
     header = _SIF_HEADER.pack(
         b"#!/usr/bin/env run-singularity\n", magic, b"01\0", b"02\0", b"\0" * 16,
@@ -149,6 +152,8 @@ def sif(
     )  # fmt: skip
     at = start + len(file_system)
     for each in besides:
-        described += _SIF_DESCRIPTOR.pack(0x4001, True, 1, 1, 0, at, len(each), len(each), 0, 0, 0, 0, b"", b"")
+        described += _SIF_DESCRIPTOR.pack(0x4001, True, 1, group, 0, at, len(each), len(each), 0, 0, 0, 0, b"", b"")
         at += len(each)
+    for number in signatures:
+        described += _SIF_DESCRIPTOR.pack(0x4005, True, number, 0xF0000000, 1, start, 1, 1, 0, 0, 0, 0, b"", b"")
     return header + described + file_system + b"".join(besides)

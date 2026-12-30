@@ -217,6 +217,9 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
 
 ### Providers that run SIF files (2026-12-21, #132)
 
+- With image signing on, `OfferQuery.must_verify` is true and `image_key` is the id of the key that signed the job's SIF.
+  Offer only machines that check the signature with that key. A machine that refuses the file reports
+  `Instance.unverified`, and Krater fails the job ([images.md](images.md#signing)).
 - `ProviderInfo.runs_sif` (false for Vast and Lambda): the provider runs Apptainer SIF files, not Docker images (the
   OSPool, a self-hosted provider with rootless Apptainer). A `ProviderInfo` flag for the same reason as `cpu_only`.
 - Submit refuses a job that names a Docker image on such a provider unless `KRATER_COMPUTE_IMAGE_IMPORTS` is on, and,
