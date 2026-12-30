@@ -9,7 +9,7 @@ from datetime import datetime
 from functools import partial
 
 import sqlalchemy as sa
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, selectinload
 
 from krater import providers
 from krater.compute import sif
@@ -37,10 +37,11 @@ def for_machine(session: Session, machine: PartnerMachine, *, now: datetime) -> 
         )
         .order_by(*queue_priority.order())
         .limit(JOBS)
+        # Not joined: the jobs keep these options, and a later refresh of one can't lock a row with an outer join.
         .options(
-            joinedload(ComputeJob.definition_build),
-            joinedload(ComputeJob.sif_upload),
-            joinedload(ComputeJob.image_import),
+            selectinload(ComputeJob.definition_build),
+            selectinload(ComputeJob.sif_upload),
+            selectinload(ComputeJob.image_import),
         )
     )
     info = providers.registered()["partner"]
