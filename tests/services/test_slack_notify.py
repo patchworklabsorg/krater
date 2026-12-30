@@ -1085,6 +1085,28 @@ def test_a_transfer_warning_mentions_the_jobs_owner_once(db_session: Session, me
     assert "/compute/00000000-0000-0000-0000-000000000002|Check the job>" in text
 
 
+@pytest.mark.parametrize(
+    ("gap", "said"), [(30, "every 10 minutes, and has saved about every 30)"), (None, "every 10 minutes)")]
+)
+def test_a_checkpoint_warning_says_how_often_the_job_has_saved(
+    db_session: Session, member: Actor, gap: int | None, said: str
+) -> None:
+    from krater.services.compute_jobs import AUDIT_CHECKPOINT_OVERDUE
+
+    project = new_project(db_session, member, title="Rover", write_up="w", budget_requested_cents=10_000)
+    slack_client = FakeSlackClient()
+    project.slack_channel_id = slack_client.create_channel("ganymede-rover-test")
+    payload = {"job_id": "00000000-0000-0000-0000-000000000002", "job_name": "smoke-c", "owner_id": str(member.user.id)}
+    payload |= {"minutes_ago": 52, "every_minutes": 10, "gap_minutes": gap}
+    db_session.add(AuditEvent(actor_id=None, action=AUDIT_CHECKPOINT_OVERDUE, project_id=project.id, payload=payload))
+    db_session.flush()
+
+    slack_notify.sync_box_notifications(db_session, slack_client)
+    (message,) = slack_client.messages.values()
+    text = message["blocks"][0]["text"]["text"]
+    assert "*smoke-c* hasn't stored a checkpoint for 52 minutes (it uploads " + said in text
+
+
 def _submitted_with_channels(
     db_session: Session, member: Actor, weave: StubWeaveClient, minutes_ago: int = 30
 ) -> tuple[FakeSlackClient, ProjectRevision]:

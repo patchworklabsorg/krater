@@ -88,9 +88,12 @@ def stored_files(store: ObjectStore, actor: Actor, job: ComputeJob) -> list[JobF
         return None
 
 
-def loss(job: ComputeJob, files: list[JobFile] | None, *, now: datetime) -> str | None:
+def loss(
+    job: ComputeJob, files: list[JobFile] | None, *, now: datetime, gap_minutes: float | None = None
+) -> str | None:
     """What a move now could cost beside a few minutes, in words, or None when a recent checkpoint is stored. `files`:
-    the job's stored files; None when the storage didn't say."""
+    the job's stored files; None when the storage didn't say. `gap_minutes`: the job's own usual gap between saves
+    (`krater.compute.save_rhythm`)."""
     if files is None:
         return "Krater couldn't look at the job's stored checkpoints, so it can't say what a move would lose."
     fresh = compute_files.checkpoint_freshness(
@@ -98,6 +101,7 @@ def loss(job: ComputeJob, files: list[JobFile] | None, *, now: datetime) -> str 
         every_minutes=job.checkpoint_upload_minutes or compute_jobs.DEFAULT_CHECKPOINT_UPLOAD_MINUTES,
         running_since=preparing.command_since(job),
         now=now,
+        gap_minutes=gap_minutes,
     )
     if fresh["newest"] is None:
         return (

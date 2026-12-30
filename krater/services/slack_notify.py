@@ -1157,10 +1157,13 @@ def _box_message(session: Session, slack_client: SlackClient, event: AuditEvent,
     elif event.action == AUDIT_CHECKPOINT_OVERDUE:
         ago = payload.get("minutes_ago")
         when = f"for {ago} minutes" if ago is not None else "yet"
+        gap = payload.get("gap_minutes")
+        saved = f", and has saved about every {gap}" if gap else ""
         text = (
             f":floppy_disk: *Checkpoints not saving*: {who}, *{name}* hasn't stored a checkpoint {when} (it uploads "
-            f"every {payload.get('every_minutes', 10)} minutes). If its machine is outbid and it moves, it starts "
-            f"again from its last stored checkpoint. <{link}|Check the job>: it should save to $KRATER_CHECKPOINT_DIR."
+            f"every {payload.get('every_minutes', 10)} minutes{saved}). If its machine is outbid and it moves, it "
+            f"starts again from its last stored checkpoint. <{link}|Check the job>: it should save to "
+            "$KRATER_CHECKPOINT_DIR."
         )
     elif event.action == AUDIT_TRANSFER_WARNING:
         text = (
