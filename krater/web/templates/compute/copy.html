@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "compute/_machine_fit.html" as machine_fit %}
 
 {% block title %}A changed copy of {{ job.whole.name }}{% endblock %}
 
@@ -68,6 +69,7 @@
       </div>
     {% elif errors.checkpoints_from %}<p class="field-error">{{ errors.checkpoints_from }}</p>
     {% endif %}
+    {% if fit_ask %}{{ machine_fit.ask(fit_ask, true, "the copy") }}{% endif %}
     {% if transfer_warning %}
       <div class="notice notice--warn" role="alert" id="transfer-warning">
         <p><strong>Check the data transfer cost.</strong> {{ transfer_warning }}</p>

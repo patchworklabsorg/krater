@@ -86,9 +86,12 @@ class Room:
         #: The smallest disk that a machine had no room for lately.
         self.refused = _disk_refused(session, ids, now)
 
-    def disk_gb(self, machine: PartnerMachine, gpus: int, job: Need = UNKNOWN) -> int | None:
-        """The most disk that `job` may ask for on `gpus` of its GPUs. `None`: the machine doesn't say."""
-        coming = self._coming.get(machine.id, [])
+    def disk_gb(
+        self, machine: PartnerMachine, gpus: int, job: Need = UNKNOWN, *, beside: Sequence[Need] = ()
+    ) -> int | None:
+        """The most disk that `job` may ask for on `gpus` of its GPUs, with the jobs `beside` it there too. `None`: the
+        machine doesn't say."""
+        coming = [*self._coming.get(machine.id, []), *beside]
         if machine.disk is not None:
             usable = machine.disk["free_gb"] - _needed_gb(machine.disk, coming, replace(job, disk_gb=0))
         else:
@@ -101,8 +104,8 @@ class Room:
             usable = refused - 1 if usable is None else min(usable, refused - 1)
         return usable
 
-    def fits(self, machine: PartnerMachine, gpus: int, job: Need) -> bool:
-        usable = self.disk_gb(machine, gpus, job)
+    def fits(self, machine: PartnerMachine, gpus: int, job: Need, *, beside: Sequence[Need] = ()) -> bool:
+        usable = self.disk_gb(machine, gpus, job, beside=beside)
         return usable is None or usable >= job.disk_gb
 
 

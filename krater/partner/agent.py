@@ -85,6 +85,11 @@ MAX_DISK_GB = 1_000_000
 _busy = BusyTimes()
 
 
+def busy_times() -> BusyTimes:
+    """The ones that polls keep fresh, so that a page doesn't wait for a site's own answer."""
+    return _busy
+
+
 @dataclass(frozen=True)
 class Report:
     """One of the machine's jobs, as the agent says."""

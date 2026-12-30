@@ -561,6 +561,29 @@ nothing queued. It shows:
   still a moment's price: the job rents what's cheapest when it starts. With several GPU models allowed, Krater rents
   the best performance per dollar, which may cost more than the cheapest. `krater submit ... --estimate` prints the
   same. If Krater is saving Vast searches for starting jobs, it says so and shows the hourly prices only.
+- **Machines**, on partner compute: how many machines can run this job, and what keeps the others out. See
+  [Can enough machines run it?](#can-enough-machines-run-it)
+
+### Can enough machines run it?
+
+On partner compute Krater knows every machine, so it can tell you before you queue the job. **Estimate the cost** and
+`krater submit ... --estimate` say, for example:
+
+> 10 machines can take this job now, but it needs 12. 2 more have too little free disk for 64 GB. 1 is offline. As it is,
+> at most 10 machines can run it, so it can't start. With 48 GB of disk, 12 could.
+
+| Words | What they mean |
+| --- | --- |
+| "can take this job now" | They fit and are free. Jobs ahead of yours in the queue still go first |
+| "busy now", "not open to jobs right now" | They can take it later, once other jobs there end or their hours begin. You only have to wait |
+| "too little free disk", "offline", "don't have the GPUs" | They can't run the job as it is. Waiting may not help |
+| "With 48 GB of disk, 12 could" | A smaller disk helps, and it still holds the model and your inputs. Krater doesn't know how much your job writes: choose it only if that fits too |
+
+- **More machines than can run it.** The form warns you and asks for a tick before it queues the job. You may queue it all
+  the same: it waits until machines come back. `krater submit` queues it and prints the warning, so your scripts go on.
+- **A sweep.** Krater also says how many of its jobs can run at once now, within your project's limit.
+- **While the model comes.** The page of a job that waits for its model or its image shows the same, and so does
+  `krater show`. You don't have to wait for the download to find out.
 
 ## Choosing a price
 
@@ -1666,6 +1689,7 @@ answer so far as a checkpoint, as above: after a loss, the job reads it again an
 | Queued, "waiting on verification" | A team member isn't verified in Weave yet. The page lists who |
 | Queued for a long time | Nothing is free at your price. Check [price history](/pricing/history), accept more GPU models, raise the limit, or choose "accept offers up to my max price" |
 | Queued, "Waiting for a free machine" | Every machine that fits is busy. Jobs start by the priority that Krater's admins set, then by the longest wait |
+| "Too few machines can run it" | The job asks for more machines than there are for it now or later. The text says why: [Can enough machines run it?](#can-enough-machines-run-it) |
 | Queued, "... too little free disk" | Those machines would fit otherwise. Ask for less disk if the job can do with less, or wait until other jobs end |
 | Queued, "Waiting for budget" | Not enough budget left for an hour at your price, or other running jobs hold it. Lower the max runtime, wait for them, or ask for more |
 | Queued, "Waiting: the project is awaiting funding" | A funding hold. An admin clears it |

@@ -101,7 +101,12 @@ queues nothing. It then waits up to 30 seconds for Krater's live check of Vast f
 cheapest offer that fits right now (`live` in the API's answer, polled at its `poll` path while `status` is
 `checking`; `krater/services/live_prices.py`). A queued job prints the same line, and `krater show <job>` splits the spend into GPU, disk and data,
 with Vast's figure for each where it has one. `POST /api/v1/projects/{id}/jobs/estimate` takes the same body as a
-submit.
+submit, and `"jobs"`, how many such jobs a sweep has.
+
+On partner compute the answer also has `fit`: how many machines can run the job, and what keeps the others out
+([partner.md](partner.md#before-a-job-is-queued)). `--estimate` prints its text, and so does `krater show` for a job that
+waits for its model or image. A submit queues the job in any case, and from 0.13.0 `krater` prints a warning when too few
+machines can run it (`can_start` is false). It asks nothing, so that scripts go on.
 
 ### Job files, sweeps and reruns
 

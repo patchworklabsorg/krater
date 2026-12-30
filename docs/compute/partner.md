@@ -552,6 +552,32 @@ disk is split between them. The agent keeps the order of the GPUs in `machines.j
 position. If a GPU stops answering, the machine is not available until it is back. A driver that hangs counts the same,
 and polls and stops go on without it.
 
+### Before a job is queued
+
+`krater.partner.fit` counts the machines that can run a job and says what keeps the others out, before it is queued
+(`krater.services.machine_fit`). It makes the scheduler's own search (`offers.shape_query`) and asks the scheduler's own
+functions which machines can take the job now, so the two can't disagree. Each other machine has one reason:
+
+| `fit` in the API | Meaning | Can run it as it is |
+| --- | --- | --- |
+| `ready` | free now | yes |
+| `busy` | its GPUs are taken, or the jobs there have the disk, or production may take it back from staging | later |
+| `resting` | the partner uses it, its hours are over, it is lent for a fixed time, or a job failed there a short while ago | later |
+| `disk` | nothing runs there, and its disk is too small | no |
+| `closed` | it says that it takes no new jobs, or it gets no cluster work until an admin says so | no |
+| `offline` | silent for over 2 minutes. After 7 days it isn't counted at all | no |
+| `unsuited` | not the GPUs, their memory or the CUDA version | no |
+
+- **A cluster** never runs across sites, so the counts are those of the one site that serves it best. The text doesn't say
+  so to the team.
+- **Too few.** When fewer machines can run it, now or later, than it needs (`can_start` is false), the web form asks for a
+  tick (`TooFewMachines`). The API never asks: it queues the job and says so in `fit`.
+- **A smaller disk** is suggested only when the same count, made again with it, is higher (for a cluster: high enough),
+  and when it holds the job's model, inputs and checkpoints with 10 GB to spare, and its image. A machine that lately had no room for a job
+  is left out: how much would fit there isn't known.
+- **What it can't see:** the jobs ahead in the queue, and machines that are kept free for a cluster.
+- A page shows the names of machines to admins only. The API has only the counts, for everybody.
+
 ### Checkpoint copies and images in advance
 
 For a cluster's job the agent makes a folder for the cluster, in `/var/lib/krater-agent/clusters`, which the job's

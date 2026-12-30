@@ -954,6 +954,7 @@ def _copy(krater: Krater, args: argparse.Namespace, *, say, prompt, out) -> int:
 
     def render() -> None:
         say(f"{copied['summary']} The team is told.")
+        _warn_of_fit(copied, say)
         say(f"  krater show {short(copied['id'])}")
 
     out(copied, render)
@@ -1019,12 +1020,15 @@ def _queue(
     """Queue each job (one, or a sweep's), asking once if Krater says the data transfer could cost a lot. If Krater
     refuses one part-way through a sweep, says which were queued before raising."""
     if args.estimate:
-        estimate = krater.post(path + "/estimate", runs[0][0])
+        body = {**runs[0][0], "jobs": len(runs)} if len(runs) > 1 else runs[0][0]
+        estimate = krater.post(path + "/estimate", body)
         live = _live_price(krater, estimate.get("live"), sleep=sleep)
         if live is not None:
             estimate["live"] = live
 
         def say_live() -> None:
+            if estimate.get("fit"):
+                say(estimate["fit"]["text"])
             if live is not None:
                 say(live["text"])
 
@@ -1141,6 +1145,7 @@ def _queue(
             say(f"Queued {job['kind']} {job['id']}{on}: {job['state_reason'] or job['state']}")
             if on:
                 say("The job gets all GPUs of each machine, not only the number it asked for.")
+            _warn_of_fit(job, say)
             if job.get("estimate"):
                 say(job["estimate"]["summary"])
             if job.get("smoke_minutes"):
@@ -1160,11 +1165,20 @@ def _queue(
         def many() -> None:
             say(f"Queued {len(queued)} jobs:")
             _say_queued(queued, say)
+            _warn_of_fit(queued[0][0], say)
             if queued[0][0].get("estimate"):
                 say("Each: " + queued[0][0]["estimate"]["summary"])
 
         out({"jobs": [job for job, _ in queued]}, many)
     return 0
+
+
+def _warn_of_fit(job: dict, say: Callable[[str], None]) -> None:
+    """Say so when too few machines can run the job that was queued. An older Krater doesn't know."""
+    fit = job.get("fit")
+    if fit and not fit["can_start"]:
+        say(f"Warning: too few machines can run it. {fit['text']}")
+        say(f"It is queued and waits for more. To take it back: krater cancel {short(job['id'])}")
 
 
 def _say_queued(queued: list[tuple[dict, dict]], say: Callable[[str], None]) -> None:
@@ -1742,6 +1756,8 @@ def run(
                 f"{job['name']} ({job['kind']}): {job['state']}"
                 + (f" - {job['state_reason']}" if job["state_reason"] else "")
             )
+            if job.get("fit"):  # it waits for its model or image
+                say(f"  {job['fit']['text']}")
             if job.get("unsaved"):  # its reason, above, says what
                 say(f"  {_unsaved_help(job)}")
             say(f"  image {job['image']}; {_job_price(job, long=True)}")

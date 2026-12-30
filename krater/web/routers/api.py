@@ -43,6 +43,7 @@ from krater.services import (
     job_copies,
     job_costs,
     job_moves,
+    machine_fit,
     model_requests,
     people,
     price_history,
@@ -51,6 +52,7 @@ from krater.services import (
     project_updates,
     provider_settings,
     saved_files,
+    sweeps,
     teams,
     workspaces,
 )
@@ -239,6 +241,8 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
                     for row in job.cluster.members
                 ],
             }
+        # While it waits for its model or image: how many machines can run it (`krater.services.machine_fit`).
+        data["fit"] = _fit_json(machine_fit.of_waiting(session, job, now=datetime.now(UTC)))
         why_not = job_shell.why_not_now(session, job, now=datetime.now(UTC))
         # Whether a shell can open in it now (`POST /jobs/{id}/shell`), and else why not.
         data["shell"] = {"ready": why_not is None, "why_not": why_not}
@@ -373,6 +377,11 @@ def _estimate_json(session: Session, project: Project, shape, *, inputs_bytes: i
         inputs_bytes=inputs_bytes,
     )
     return {**estimate.as_json(), "summary": estimate.summary()}
+
+
+def _fit_json(fit: machine_fit.Fit | None) -> dict | None:
+    """Counts only: a machine's name is for admins."""
+    return None if fit is None else fit.as_json()
 
 
 def _spec(body: dict, *, session: Session, project: Project, weave_client: WeaveClient) -> JobSpec:
@@ -699,6 +708,9 @@ def submit(
     shown = {**_job_json(job), "estimate": _estimate_json(db_session, project, job)}
     # What the image's checks warn of (`krater.services.image_checks`); the job's history keeps them too.
     shown["warnings"] = list(getattr(job, "image_warnings", []))
+    # Never a question here, which would stop the scripts that submit jobs: it is queued, and this says if too few
+    # machines can run it.
+    shown["fit"] = _fit_json(getattr(job, "machine_fit", None))
     return shown
 
 
@@ -711,7 +723,8 @@ def estimate(
     registry: Annotated[Registry, Depends(get_registry)],
     body: ApiBody,
 ):
-    """What a job with this body may cost, and what its shape cost in the last day. Queues nothing."""
+    """What a job with this body may cost, what its shape cost in the last day, and how many machines can run it (`fit`,
+    on partner compute). `jobs`: how many such jobs a sweep has. Queues nothing."""
     project = _project(db_session, actor, project_id)
     if not _is_team(actor, project):
         return _error(403, "Only the project's team can run jobs on its budget.")
@@ -730,12 +743,16 @@ def estimate(
         )
         spec = replace(spec, min_cuda_major=report.min_cuda_major)
         inputs_bytes = compute_jobs.inputs_size(store, project, spec)
+        jobs, now = _int(body, "jobs", None) or 1, datetime.now(UTC)
     except ValidationFailed as exc:
         return _error(422, "Check the job's fields.", fields=exc.errors)
     except StorageError:
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
     shown = _estimate_json(db_session, project, spec, inputs_bytes=inputs_bytes)
     shown["warnings"] = report.warnings
+    jobs = max(1, min(jobs, sweeps.MAX_JOBS))
+    fit = compute_jobs.machine_fit_of(db_session, project, spec, report, files_bytes=inputs_bytes, jobs=jobs, now=now)
+    shown["fit"] = _fit_json(fit)
     fixed = provider_settings.machine_rate(db_session, spec.provider or "vast") is not None
     quote = None if fixed else live_quote.start(db_session, project, spec)
     if quote is not None:
@@ -1211,7 +1228,8 @@ def copy_job(
     summary = copied.summary
     db_session.commit()
     after_copy(copied.job, actor, reason=reason.strip(), what=summary)
-    return {**_job_json(copied.job), "copy_of": str(job_id), "summary": summary}
+    fit = _fit_json(getattr(copied.job, "machine_fit", None))
+    return {**_job_json(copied.job), "copy_of": str(job_id), "summary": summary, "fit": fit}
 
 
 @router.post("/jobs/{job_id}/{action}")
