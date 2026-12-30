@@ -9,7 +9,7 @@ import sqlalchemy as sa
 
 from krater.compute import sif
 from krater.models import ComputeJob, ComputeJobState, PartnerMachine
-from krater.partner import loans
+from krater.partner import images_ahead, loans
 from tests.compute import test_clusters, test_warm_machines
 from tests.compute.test_clusters import _ahead, _cluster, _full_site, _job
 from tests.compute.test_partner_provider import partner as partner_fixture
@@ -94,6 +94,17 @@ def test_another_gets_it_when_the_chosen_one_is_gone(db_session, member, project
     # The job that ran on it may wait too now, and its image goes to one of the others as well.
     assert [name for name, found in _getting(full, images).items() if "next" in found] == ["m-02"]
     assert job.image_ahead_on == "PTN-4821/m-02"
+
+
+def test_a_job_that_a_poll_looked_at_can_still_be_locked(db_session, member, project, full, images) -> None:
+    job = _job(db_session, member, project, name="next", now=full.now)
+    db_session.expunge_all()  # as when the poll is the first to load it
+    machine = _row(db_session, "m-01")
+    machine.last_seen_at, machine.available = full.now, True
+    images_ahead.for_machine(db_session, machine, now=full.now)
+    again = db_session.get(ComputeJob, job.id)
+    db_session.refresh(again, with_for_update=True)
+    assert again.name == "next"
 
 
 def test_the_choice_stays_while_the_machine_can_run_the_job(db_session, member, project, full, images) -> None:
