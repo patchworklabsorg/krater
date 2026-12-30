@@ -34,7 +34,7 @@ krater ssh <job> -- -L 8888:localhost:8888
 krater ssh <job>                       # a terminal in your own running job; --machine 2 for another one of several
 krater download <job> results/         # outputs, checkpoints and logs, under results/<kind>/ (--skip-existing)
 krater delete-files <job>              # delete a finished job's stored files for good (--only checkpoints)
-krater delete-files <job> 'checkpoints/step-[1-4]*' outputs/tmp/   # or only some files and folders
+krater delete-files <job> checkpoints/step-100/ outputs/tmp/   # or only some files and folders
 krater open <job|project>              # the web page, in your browser
 krater secrets set <project> HF_TOKEN
 krater models fetch <project> Qwen/Qwen3-8B   # before a job needs it; `models list` shows how far it is
@@ -335,7 +335,8 @@ can't be made (Windows without developer mode) it writes `NAME.symlink` saying w
 and asks (`--yes` doesn't), then calls `POST /jobs/{id}/files/delete`: `{"areas": [...]}` for whole kinds (the
 `--only` ones, all three by default), or `{"paths": [...]}` with each file that the PATHs matched. A PATH is laid out as
 `krater download` writes them: `outputs/model.bin`, a folder ending in / (`checkpoints/step-100/`), or a shell-style
-pattern, matched on the terminal, whose `*` also crosses folders (`checkpoints/step-*`). One that matches nothing stops
+pattern in quotes, matched on the terminal, whose `*` matches anything, across folders too (`'checkpoints/step-1*/'`
+takes `step-1000/` as well as `step-100/`, so it lists what it matched before asking). One that matches nothing stops
 it before anything is deleted. The server takes up to 10,000 paths, each a file or a folder ending in /, and answers
 422 for one that names nothing. `--machine N` picks one machine of a job on several. Krater answers 409 while the job hasn't
 finished or its machine hasn't been given back, while a job still to finish reads the kinds asked for

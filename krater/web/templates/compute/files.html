@@ -98,11 +98,11 @@
             {% for item in files.jobs %}
               <tr>
                 <td class="cell-title">
-                  <a href="/projects/{{ project.id }}/compute/{{ item.job.id }}#output">{{ item.job.name }}</a>
+                  <a href="/projects/{{ project.id }}/compute/{{ item.job.id }}/files">{{ item.job.name }}</a>
                   <span class="cell-sub">{{ "Box" if item.job.kind.value == "box" else "Job" }}, {{ item.job.state.value }}</span>
                 </td>
                 {% for area in areas %}
-                  <td class="num">{% if item.areas[area] %}{{ item.areas[area].bytes | filesize }}{% else %}<span class="muted">&ndash;</span>{% endif %}</td>
+                  <td class="num">{% if item.areas[area] %}<a href="/projects/{{ project.id }}/compute/{{ item.job.id }}/files?path={{ area }}">{{ item.areas[area].bytes | filesize }}</a>{% else %}<span class="muted">&ndash;</span>{% endif %}</td>
                 {% endfor %}
                 <td class="num">{{ item.total.bytes | filesize }}</td>
               </tr>

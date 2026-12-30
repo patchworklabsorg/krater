@@ -13,6 +13,7 @@ Framework-free; the job page, the API and the `krater` CLI call it.
 
 from __future__ import annotations
 
+import bisect
 import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -210,19 +211,6 @@ def _unfinished(session: Session, project_id) -> list[ComputeJob]:
     )
 
 
-def _uses(other: ComputeJob, job: ComputeJob, areas: tuple[str, ...]) -> bool:
-    """Whether `other` names any of `job`'s `areas` as an input, or starts from its checkpoints."""
-    if other.id == job.id:
-        return False
-    if "checkpoints" in areas and str(job.id) in (other.checkpoint_sources or ()):
-        return True
-    for name in other.input_names or ():
-        ref = job_refs.parse(name)
-        if ref is not None and ref.area in areas and ref.job == str(job.id):
-            return True
-    return False
-
-
 def _one_each(jobs: list[ComputeJob]) -> list[ComputeJob]:
     """One row for each job as people see it: every machine of a cluster has a row of its own."""
     seen, kept = set(), []
@@ -233,16 +221,57 @@ def _one_each(jobs: list[ComputeJob]) -> list[ComputeJob]:
     return kept
 
 
-def used_by(session: Session, job: ComputeJob, areas: tuple[str, ...] = AREAS) -> list[ComputeJob]:
-    """The project's jobs still to run, or running, that read some of `job`'s `areas`, once each: while there is one,
-    they can't be deleted. A job queued with them names them by its whole id (`compute_inputs.resolve_jobs`)."""
-    return _one_each([other for other in _unfinished(session, job.project_id) if _uses(other, job, areas)])
+@dataclass(frozen=True)
+class _Reader:
+    """A job still to finish that reads some of another job's files, with what of them, parsed once."""
+
+    job: ComputeJob
+    starts_from: bool  # all of its checkpoints, as `--checkpoints-from`
+    refs: tuple[job_refs.JobRef, ...]  # its inputs that name the other job's files
+
+    def reads_area(self, area: str) -> bool:
+        return (area == "checkpoints" and self.starts_from) or any(ref.area == area for ref in self.refs)
+
+    def reads(self, area: str, name: str) -> bool:
+        return (area == "checkpoints" and self.starts_from) or any(
+            ref.area == area and ref.picks(name) for ref in self.refs
+        )
+
+
+def _readers(session: Session, job: ComputeJob) -> list[_Reader]:
+    """The project's jobs still to finish that read some of `job`'s files. A job queued with them names them by its
+    whole id (`compute_inputs.resolve_jobs`)."""
+    found = []
+    for other in _unfinished(session, job.project_id):
+        if other.id == job.id:
+            continue
+        starts_from = str(job.id) in (other.checkpoint_sources or ())
+        refs = tuple(
+            ref
+            for name in other.input_names or ()
+            if (ref := job_refs.parse(name)) is not None and ref.job == str(job.id)
+        )
+        if starts_from or refs:
+            found.append(_Reader(other, starts_from, refs))
+    return found
 
 
 def in_use(session: Session, job: ComputeJob) -> dict[str, list[ComputeJob]]:
-    """`used_by` for each area on its own, from one query: what the job page offers to delete."""
-    unfinished = _unfinished(session, job.project_id)
-    return {area: _one_each([other for other in unfinished if _uses(other, job, (area,))]) for area in AREAS}
+    """For each kind of `job`'s files, the jobs still to finish that read some of it, once each."""
+    found = _readers(session, job)
+    return {area: _one_each([r.job for r in found if r.reads_area(area)]) for area in AREAS}
+
+
+def readers(session: Session, job: ComputeJob, files: list[JobFile]) -> dict[tuple[str, str], list[ComputeJob]]:
+    """For each of `files` that a job still to finish reads, those jobs (once each): what can't be deleted now."""
+    found = _readers(session, job)
+    if not found:
+        return {}
+    read = {}
+    for f in files:
+        if users := _one_each([r.job for r in found if r.reads(f.area, f.name)]):
+            read[(f.area, f.name)] = users
+    return read
 
 
 def started_from(session: Session, job: ComputeJob) -> list[ComputeJob]:
@@ -265,9 +294,11 @@ def started_from(session: Session, job: ComputeJob) -> list[ComputeJob]:
 
 
 def check_areas(areas: list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
-    """The areas asked for, in `AREAS`' order; all of them when none is given."""
-    if not areas:
+    """The areas asked for, in `AREAS`' order; all of them for None. An empty list is refused: it chose nothing."""
+    if areas is None:
         return AREAS
+    if not areas:
+        raise ValidationFailed({"areas": "Choose which kinds of files to delete."})
     unknown = [area for area in areas if area not in AREAS]
     if unknown:
         raise ValidationFailed(
@@ -278,29 +309,6 @@ def check_areas(areas: list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
 
 #: The most paths one delete names: a page posts what is ticked in one folder, `krater delete-files` what it matched.
 MAX_PATHS = 10_000
-
-
-def _reads(other: ComputeJob, job: ComputeJob, area: str, name: str) -> bool:
-    """Whether `other` reads `job`'s file `name` of `area`: as an input, or among the checkpoints it starts from."""
-    if other.id == job.id:
-        return False
-    if area == "checkpoints" and str(job.id) in (other.checkpoint_sources or ()):
-        return True
-    for each in other.input_names or ():
-        ref = job_refs.parse(each)
-        if ref is not None and ref.job == str(job.id) and ref.area == area and ref.picks(name):
-            return True
-    return False
-
-
-def readers(session: Session, job: ComputeJob, files: list[JobFile]) -> dict[tuple[str, str], list[ComputeJob]]:
-    """For each of `files` that a job still to finish reads, those jobs (once each): what can't be deleted now."""
-    unfinished = _unfinished(session, job.project_id)
-    found = {}
-    for f in files:
-        if users := _one_each([other for other in unfinished if _reads(other, job, f.area, f.name)]):
-            found[(f.area, f.name)] = users
-    return found
 
 
 def path_of(f: JobFile) -> str:
@@ -315,15 +323,23 @@ def pick(files: list[JobFile], paths: list[str] | tuple[str, ...]) -> list[JobFi
         raise ValidationFailed({"paths": "Choose the files to delete."})
     if len(paths) > MAX_PATHS:
         raise ValidationFailed({"paths": f"Choose at most {MAX_PATHS:,} at once."})
+    by_path = {path_of(f): f for f in files}
+    ordered = sorted(by_path)  # a folder's files are side by side, from where its path would be
     chosen: dict[str, JobFile] = {}
     missing = []
     for path in paths:
         if not isinstance(path, str) or not path:
             raise ValidationFailed({"paths": "Name each file as a string, such as outputs/model.bin."})
-        hits = [f for f in files if path_of(f) == path or (path.endswith("/") and path_of(f).startswith(path))]
+        if path.endswith("/"):
+            start = end = bisect.bisect_left(ordered, path)
+            while end < len(ordered) and ordered[end].startswith(path):
+                end += 1
+            hits = ordered[start:end]
+        else:
+            hits = [path] if path in by_path else []
         if not hits:
             missing.append(path)
-        chosen.update((path_of(f), f) for f in hits)
+        chosen.update((hit, by_path[hit]) for hit in hits)
     if missing:
         shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
         raise ValidationFailed({"paths": f"The job has nothing stored at {shown}."})
@@ -382,7 +398,7 @@ def delete_files(
         on = project.files_delete_on
         until = f" until Krater deletes them on {on:%B} {on.day}, {on.year}" if on else ""
         raise InvalidState(f"The project has finished, so its files stay as they are{until}.")
-    if paths is not None and areas:
+    if paths is not None and areas is not None:
         raise ValidationFailed({"paths": "Name either files or kinds of files, not both."})
     kinds = check_areas(areas) if paths is None else AREAS
     # As `workspaces.delete` does. A job queued from now on finds the files gone at submit (`compute_inputs.resolve`);
@@ -393,6 +409,8 @@ def delete_files(
     # The keys come from the listing, never from the request: a path can only reach a file this job has.
     stored = [f for f in list_files(store, actor, job=job) if f.area in kinds]
     chosen = pick(stored, paths) if paths is not None else stored
+    if not chosen:  # nothing of those kinds is stored: nothing to delete, or to put on the record
+        return Deleted(0, 0)
     if read := readers(session, job, chosen):
         users = _one_each([other for jobs in read.values() for other in jobs])
         named = ", ".join(f"{other.whole.name} ({other.whole.state.value})" for other in users[:3])
@@ -408,7 +426,8 @@ def delete_files(
     stored_usage.forget_stored(store, project.id, keys)
     gone = Deleted(len(chosen), sum(f.size_bytes for f in chosen))
     touched = [area for area in AREAS if any(f.area == area for f in chosen)]
-    left = {f.area for f in stored if f not in chosen}
+    gone_paths = {path_of(f) for f in chosen}
+    left = {f.area for f in stored if path_of(f) not in gone_paths}
     audit.record(
         session,
         actor,

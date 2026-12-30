@@ -10,7 +10,7 @@
     krater wait <job>                            (until it's done; exits with its exit code)
     krater download <job> results/               (its outputs, checkpoints and logs)
     krater files <project>                       (everything the project stores, against its quota)
-    krater delete-files <job> ['checkpoints/step-*']   (a finished job's stored files, or some of them, for good)
+    krater delete-files <job> [checkpoints/step-100/ ...]   (a finished job's stored files, or some, for good)
     krater workspaces download <project> <workspace> ws/   (a box's saved /workspace, as it was)
     krater ssh <job> -- -L 8888:localhost:8888
     krater open <job|project>                    (the web page)
@@ -479,7 +479,7 @@ def _parser() -> argparse.ArgumentParser:
         nargs="*",
         metavar="PATH",
         help="only these, as `krater download` lays them out: outputs/model.bin, a folder ending in / "
-        "(checkpoints/step-100/), or a pattern in quotes ('checkpoints/step-*'). Default: everything",
+        "(checkpoints/step-100/), or a pattern in quotes, whose * matches anything ('checkpoints/step-1*/'). Default: all",
     )
     delete_files.add_argument("--machine", type=int, metavar="N", help=machine_help)
     delete_files.add_argument(
@@ -2241,7 +2241,7 @@ def _say_updates(data: dict, say: Callable[[str], None]) -> None:
 
 def _names(path: str, pattern: str) -> bool:
     """Whether `pattern` names the stored file `path` (`area/name`): the path itself, a folder of it ending in /, or a
-    shell-style pattern, whose * also crosses folders (`checkpoints/step-*` takes what is in those folders)."""
+    shell-style pattern, whose * also crosses folders (`checkpoints/step-1*/` takes what is in those folders)."""
     if path == pattern or (pattern.endswith("/") and path.startswith(pattern)):
         return True
     if not any(ch in pattern for ch in "*?["):
@@ -2290,9 +2290,11 @@ def _delete_files(
     if cluster:
         # Each machine of a job on several has files of its own: only this one's go.
         whose = f"machine {cluster['number']} of job {short(job_id)} (the other machines' files stay; --machine N)"
-    if args.paths and len(files) <= 10:
-        for f in files:
+    if args.paths and not args.yes:  # what a pattern took, to read before saying yes
+        for f in files[:10]:
             say(f"  {f['area']}/{f['name']} ({_size(f['size_bytes'])})")
+        if len(files) > 10:
+            say(f"  and {len(files) - 10:,} more")
     if not args.yes and prompt(
         f"Delete {', '.join(counts)} of {whose} for good? Krater keeps no other copy. [y/N] "
     ).strip().lower() not in ("y", "yes"):

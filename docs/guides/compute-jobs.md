@@ -946,8 +946,11 @@ gone for good, and the project's storage is free at once.
   out, a folder ending in `/`, or a pattern in quotes:
 
 ```bash
-krater delete-files <job> outputs/tmp/ 'checkpoints/step-[1-4]*'
+krater delete-files <job> outputs/tmp/ checkpoints/step-100/ checkpoints/step-200/
 ```
+
+A pattern needs quotes, and its `*` matches anything: `'checkpoints/step-1*/'` takes `step-1000/` as well as
+`step-100/`. `krater delete-files` lists what it matched before it asks, so read the list first.
 
 Krater refuses, and deletes nothing of what you chose:
 

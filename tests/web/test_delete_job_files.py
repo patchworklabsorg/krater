@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+import time
 from datetime import UTC, datetime
 
 import pytest
@@ -23,6 +24,7 @@ from krater.services.compute_jobs import JobSpec
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.storage.fake import FakeObjectStore
 from krater.weave import StubWeaveClient
+from krater.web.routers import compute as compute_router
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 from tests.web.conftest import _as, actor_for
 
@@ -267,7 +269,6 @@ def test_a_queued_cluster_that_reads_them_is_named_once(db_session, project, log
         machine.input_names = [f"job:{done.id}/outputs/"]
     cluster = _cluster_of(db_session, project, login_as, machines, ComputeClusterState.QUEUED)
 
-    assert [job.cluster_id for job in compute_files.used_by(db_session, done)] == [cluster.id]
     assert [job.cluster_id for job in compute_files.in_use(db_session, done)["outputs"]] == [cluster.id]
     with pytest.raises(InvalidState) as caught:
         compute_files.delete_files(db_session, store, actor_for(login_as(MEMBER_SUB)), job=done, now=NOW)
@@ -413,7 +414,7 @@ def test_the_api_deletes_files_kinds_or_all(client: TestClient, db_session, proj
 
     one = client.post(url, json={"paths": ["checkpoints/step-1.pt"]}, headers=_as(MEMBER_SUB))
     kind = client.post(url, json={"areas": ["logs"]}, headers=_as(MEMBER_SUB))
-    rest = client.post(url, json={}, headers=_as(MEMBER_SUB))
+    rest = client.post(url, json={"areas": ["outputs", "checkpoints", "logs"]}, headers=_as(MEMBER_SUB))
 
     assert one.status_code == 200, one.text
     assert one.json() == {"deleted": 1, "bytes": 2}
@@ -428,13 +429,13 @@ def test_the_api_refuses_what_it_must(client: TestClient, db_session, project, l
     db_session.commit()
     url = f"/api/v1/jobs/{done.id}/files/delete"
 
-    reviewer = client.post(url, json={}, headers=_as(REVIEWER_SUB))
+    reviewer = client.post(url, json={"areas": ["outputs"]}, headers=_as(REVIEWER_SUB))
     unknown = client.post(url, json={"areas": ["workspace"]}, headers=_as(MEMBER_SUB))
     nothing_there = client.post(url, json={"paths": ["outputs/nope.bin"]}, headers=_as(MEMBER_SUB))
     not_a_list = client.post(url, json={"paths": "outputs/model.bin"}, headers=_as(MEMBER_SUB))
     done.state = ComputeJobState.RUNNING
     db_session.commit()
-    running = client.post(url, json={}, headers=_as(MEMBER_SUB))
+    running = client.post(url, json={"areas": ["outputs"]}, headers=_as(MEMBER_SUB))
 
     assert reviewer.status_code == 403
     assert unknown.status_code == 422 and "areas" in unknown.json()["fields"]
@@ -521,3 +522,129 @@ def test_the_files_page_has_no_boxes_for_a_running_job_or_a_reviewer(
     assert "hasn't finished" in running and 'name="paths"' not in running
     assert 'value="outputs/"' not in running and "outputs/</a>" in running
     assert reviewer.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"areas": []},
+        {"paths": []},
+        {"path": ["outputs/model.bin"]},  # a typo
+        {"paths": ["outputs/model.bin"], "areas": ["logs"]},
+        {"areas": ["logs"], "force": True},
+        ["outputs/model.bin"],
+        "outputs",
+    ],
+)
+def test_the_api_deletes_nothing_for_a_body_that_names_nothing(
+    client: TestClient, db_session, project, login_as, store, done, body
+):
+    login_as(MEMBER_SUB)
+    db_session.commit()
+
+    answer = client.post(f"/api/v1/jobs/{done.id}/files/delete", json=body, headers=_as(MEMBER_SUB))
+    garbled = client.post(
+        f"/api/v1/jobs/{done.id}/files/delete",
+        content=b"{not json",
+        headers={**_as(MEMBER_SUB), "content-type": "application/json"},
+    )
+
+    assert answer.status_code == 422, answer.text
+    assert garbled.status_code == 422
+    assert len(_left(store, done)) == 4
+
+
+def test_a_delete_of_nothing_stored_puts_nothing_on_the_record(db_session, project, login_as, store, done):
+    member = actor_for(login_as(MEMBER_SUB))
+    compute_files.delete_files(db_session, store, member, job=done, areas=["logs"], now=NOW)
+    first = db_session.scalars(
+        sa.select(sa.func.count())
+        .select_from(AuditEvent)
+        .where(AuditEvent.action == compute_files.AUDIT_JOB_FILES_DELETED)
+    ).one()
+
+    again = compute_files.delete_files(db_session, store, member, job=done, areas=["logs"], now=NOW)
+
+    assert again == compute_files.Deleted(0, 0)
+    assert (
+        db_session.scalars(
+            sa.select(sa.func.count())
+            .select_from(AuditEvent)
+            .where(AuditEvent.action == compute_files.AUDIT_JOB_FILES_DELETED)
+        ).one()
+        == first
+        == 1
+    )
+
+
+def test_the_files_page_warns_of_jobs_that_started_from_its_checkpoints(
+    client: TestClient, db_session, project, login_as, store, done
+):
+    later = _submit(db_session, project, login_as, "more")
+    later.checkpoint_sources = [str(done.id)]
+    later.state = ComputeJobState.SUCCEEDED
+    login_as(MEMBER_SUB)
+    db_session.commit()
+    base = f"/projects/{project.id}/compute/{done.id}/files"
+
+    top = client.get(base).text
+    checkpoints = client.get(f"{base}?path=checkpoints").text
+    outputs = client.get(f"{base}?path=outputs").text
+
+    assert "started from these checkpoints" in top and "started from these checkpoints" in checkpoints
+    assert "started from these checkpoints" not in outputs
+
+
+def test_the_stored_files_page_opens_each_job_and_kind_on_its_files_page(
+    client: TestClient, db_session, project, login_as, store, done
+):
+    login_as(MEMBER_SUB)
+    db_session.commit()
+
+    page = client.get(f"/projects/{project.id}/files").text
+
+    assert f'href="/projects/{project.id}/compute/{done.id}/files"' in page
+    assert f'href="/projects/{project.id}/compute/{done.id}/files?path=checkpoints"' in page
+
+
+def test_the_files_page_deletes_many_ticked_files_at_once(
+    client: TestClient, db_session, project, login_as, store, done
+):
+    names = [f"step-{n}.pt" for n in range(3, 1 + compute_router.JOB_FILE_ROWS_SHOWN)]  # a full page, with the 2
+    for name in names:
+        _put(store, done, "checkpoints", name, b"c")
+    login_as(MEMBER_SUB)
+    db_session.commit()
+    base = f"/projects/{project.id}/compute/{done.id}/files"
+    page = client.get(f"{base}?path=checkpoints")
+
+    deleted = client.post(
+        f"{base}/delete",
+        data={
+            "csrf_token": get_csrf_token(page.text),
+            "folder": "checkpoints",
+            "paths": [f"checkpoints/{name}" for name in names],
+            "confirm": "on",
+        },
+        follow_redirects=False,
+    )
+
+    assert deleted.status_code == 303
+    assert _left(store, done) == {
+        ("outputs", "model.bin"),
+        ("checkpoints", "step-1.pt"),
+        ("checkpoints", "step-2.pt"),
+        ("logs", "attempt-1.log"),
+    }
+
+
+def test_picking_among_many_files_is_quick():
+    files = [compute_files.JobFile("checkpoints", f"step-{n}/model.pt", 1, None) for n in range(10_000)]
+    paths = [compute_files.path_of(f) for f in files[::2]] + [f"checkpoints/step-{n}/" for n in range(1, 10_000, 2)]
+
+    started = time.perf_counter()
+    chosen = compute_files.pick(files, paths)
+
+    assert len(chosen) == 10_000
+    assert time.perf_counter() - started < 1

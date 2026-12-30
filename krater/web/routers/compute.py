@@ -1451,8 +1451,10 @@ def _delete_context(session: Session, actor: Actor, job: ComputeJob) -> dict:
     }
 
 
-#: The most rows a folder of a job's files shows on its page; `krater download` gets everything.
-JOB_FILE_ROWS_SHOWN = 2000
+#: The most rows a folder of a job's files shows on its page; `krater download` gets everything. A form posts at most
+#: 1,000 fields (Starlette's limit, which FastAPI applies before a route runs), so every row of a page ticked, with the
+#: form's other fields, must stay below it.
+JOB_FILE_ROWS_SHOWN = 990
 
 
 def _job_file_rows(
@@ -1549,6 +1551,10 @@ def job_files_page(
             "can_delete": can_delete,
             "delete_blocked": blocked,
             "files_deleted": compute_files.deletion(db_session, job),
+            "started_from_this": compute_files.started_from(db_session, job)
+            if can_delete and blocked is None and job.kind is ComputeJobKind.JOB
+            else [],
+            "archive_on": result_archive.enabled() and job.kind is ComputeJobKind.JOB and not job.smoke_minutes,
             "download_url": f"/projects/{project.id}/compute/{job.id}/downloads",
             "download_name": _file_name(job.name, job.id),
             "download_kinds": [area for area in compute_files.AREAS if any(f.area == area for f in files)],

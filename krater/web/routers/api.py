@@ -911,14 +911,31 @@ def _strings(body: dict, key: str) -> list[str] | None:
 @router.post("/jobs/{job_id}/files/delete")
 def delete_job_files(job_id: uuid.UUID, actor: Me, db_session: Db, body: ApiBody):
     """Delete some of a finished job's stored files (`krater delete-files`): `{"paths": ["outputs/model.bin",
-    "checkpoints/step-100/"]}` (a folder ends in /), or `{"areas": ["checkpoints"]}`, or `{}` for all of them. Refused
-    while a job still to finish reads any of them (`compute_files.delete_files`)."""
+    "checkpoints/step-100/"]}` (a folder ends in /), or whole kinds, `{"areas": ["outputs", "checkpoints", "logs"]}`.
+    Exactly one of the two, not empty, and nothing else: a body that names nothing deletes nothing, never everything.
+    Refused while a job still to finish reads any of them (`compute_files.delete_files`)."""
     job = _job(db_session, actor, job_id)
+    if body is None:
+        return _error(422, 'Send a JSON object: {"paths": [...]} or {"areas": [...]}.')
+    asked = [key for key in ("paths", "areas") if key in body]
+    if len(asked) != 1 or set(body) - {"paths", "areas"}:
+        return _error(
+            422,
+            "Check which files to delete.",
+            fields={"paths": 'Send exactly one of "paths" or "areas", and nothing else.'},
+        )
     try:
-        body = body or {}
-        areas, paths = _strings(body, "areas"), _strings(body, "paths")
+        values = _strings(body, asked[0])
+        if not values:
+            raise ValidationFailed({asked[0]: "Name at least one."})
         gone = compute_files.delete_files(
-            db_session, get_compute_store(), actor, job=job, areas=areas, paths=paths, now=datetime.now(UTC)
+            db_session,
+            get_compute_store(),
+            actor,
+            job=job,
+            areas=values if asked[0] == "areas" else None,
+            paths=values if asked[0] == "paths" else None,
+            now=datetime.now(UTC),
         )
     except ValidationFailed as exc:
         db_session.rollback()

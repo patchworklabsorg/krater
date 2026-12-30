@@ -39,6 +39,10 @@
   </div>
   {% if file_count and not crumbs %}{% include "compute/_download_all.html" %}{% endif %}
   {% if delete_blocked %}<p class="muted">{{ delete_blocked }}</p>{% endif %}
+  {% if can_delete and not delete_blocked and started_from_this and "checkpoints" in download_kinds
+        and (not folder or folder == "checkpoints" or folder.startswith("checkpoints/")) %}
+    {% include "compute/_started_from.html" %}
+  {% endif %}
 
   {% if rows %}
     {% set selectable = can_delete and not delete_blocked %}
@@ -90,15 +94,19 @@
         </tbody>
       </table>
     </div>
-    {% if more %}<p class="muted">Showing the first {{ rows | length }} of {{ "{:,}".format(more + rows | length) }}. <code>krater delete-files</code> takes patterns such as <code>checkpoints/step-*</code>.</p>{% endif %}
+    {% if more %}<p class="muted">Showing the first {{ rows | length }} of {{ "{:,}".format(more + rows | length) }}. To delete all of them, tick this folder one level up. <code>krater delete-files</code> also takes patterns in quotes,
+      such as <code>'checkpoints/step-1*/'</code>.</p>{% endif %}
     {% if selectable %}
       <div class="selection-bar">
         <span data-role="summary" role="status">Tick files or folders to delete them.</span>
         <label class="choice"><input type="checkbox" name="confirm" required> I understand these files can't be brought back</label>
         <button type="submit" class="button button--danger" data-role="delete">Delete selected</button>
       </div>
-      <p class="muted">Krater keeps no other copy: download anything you want to keep first. Shift-click a second box
-        to tick everything between. From a terminal: <code>krater delete-files {{ job.id }} checkpoints/step-*</code>.</p>
+      <p class="muted">Krater keeps no other copy: download anything you want to keep first.{% if archive_on %} When the
+        project is completed, Krater's admins keep a copy of its jobs' results: what you delete now isn't in it.{% endif %}
+        Ticks count in this folder only. Shift-click a second box to tick everything between. From a terminal, name
+        files and folders as here: <code>krater delete-files {{ job.id }} checkpoints/step-100/</code>, or a pattern in
+        quotes, where <code>*</code> matches anything.</p>
     </form>
     {% endif %}
   {% elif files_error %}

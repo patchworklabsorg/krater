@@ -431,10 +431,7 @@
       other copy: download anything you want to keep first.{% if archive_on %} When the project is completed, Krater's
       admins keep a copy of its jobs' results: what you delete now isn't in it.{% endif %}</p>
     {% if started_from_this and "checkpoints" in download_kinds %}
-      <p class="notice notice--warn">{{ started_from_this | length }} finished {{ "job" if started_from_this | length == 1 else "jobs" }}
-        started from these checkpoints ({% for other in started_from_this[:3] %}<a href="/projects/{{ project.id }}/compute/{{ other.id }}">{{ other.whole.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% if started_from_this | length > 3 %} and more{% endif %}).
-        Each stored only what it changed, so a job that starts from one of them later gets only that part once these
-        checkpoints are gone.</p>
+      {% include "compute/_started_from.html" %}
     {% endif %}
     <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/files/delete" class="form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -457,7 +454,7 @@
     </form>
     <p class="muted">To delete only some files or folders, such as older checkpoints, tick them on
       <a href="/projects/{{ project.id }}/compute/{{ job.id }}/files">its files page</a>. From a terminal:
-      <code>krater delete-files {{ job.id }}</code>, or <code>krater delete-files {{ job.id }} checkpoints/step-*</code>.</p>
+      <code>krater delete-files {{ job.id }}</code>, or name files and folders: <code>krater delete-files {{ job.id }} checkpoints/step-100/</code>.</p>
   {% endif %}
 </section>
 {% endif %}
