@@ -462,9 +462,8 @@ def machine_fit_of(
 ) -> machine_fit.Fit | None:
     """How many machines can run a prepared and validated `spec`. `None` where Krater doesn't know its machines."""
     own = _own_sif(session, project, spec)
-    return machine_fit.of_spec(
-        session, project, spec, own=own, digest=report.digest, files_bytes=files_bytes, jobs=jobs, now=now
-    )
+    image = dict(own=own, digest=report.digest, image_bytes=report.size_bytes)
+    return machine_fit.of_spec(session, project, spec, **image, files_bytes=files_bytes, jobs=jobs, now=now)
 
 
 #: A program's file in a command. The look-behind keeps a long run of letters from being tried from each of them.

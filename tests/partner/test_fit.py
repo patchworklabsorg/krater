@@ -112,6 +112,17 @@ def test_busy_isnt_never(db_session) -> None:
     )
 
 
+def test_a_disk_that_another_job_has_is_for_later(db_session) -> None:
+    shared = _machine(db_session, "m-1", num_gpus=4, room=50)
+    _work(db_session, shared, [0], disk_gb=400)
+    said = _check(db_session)
+    assert not said.short and (said.counts["busy"], said.counts["disk"]) == (1, 0)
+    assert said.text.endswith("1 is busy now and can take it later. With 48 GB of disk, 1 could.")
+
+    db_session.query(PartnerAssignment).delete()
+    assert _check(db_session).short  # nothing runs there, and it still has no more
+
+
 @pytest.mark.parametrize(
     ("fields", "single", "cluster"),
     [
@@ -209,7 +220,8 @@ def test_it_agrees_with_the_searches_of_the_scheduler(db_session) -> None:
         said = _check(db_session, query, sites)
         assert set(said.names["ready"]) == {offer.machine_id for offer in client.search_offers(query)}
         lacks = client.without_room(query, cluster=False)
-        assert (said.counts["disk"], said.counts["closed"]) == (lacks.full, lacks.closed)
+        idle = said.counts["disk"] + said.counts["closed"]
+        assert idle <= lacks.full + lacks.closed <= idle + said.counts["busy"]  # busy: other jobs have the disk
         assert sum(said.counts.values()) == db_session.query(PartnerMachine).count()
         if said.smaller_disk_gb is not None:
             suggested += 1

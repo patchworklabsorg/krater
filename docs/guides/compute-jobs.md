@@ -575,7 +575,7 @@ On partner compute Krater knows every machine, so it can tell you before you que
 | Words | What they mean |
 | --- | --- |
 | "can take this job now" | They fit and are free. Jobs ahead of yours in the queue still go first |
-| "busy now", "not open to jobs right now" | They can take it later. You only have to wait |
+| "busy now", "not open to jobs right now" | They can take it later, once other jobs there end or their hours begin. You only have to wait |
 | "too little free disk", "offline", "don't have the GPUs" | They can't run the job as it is. Waiting may not help |
 | "With 48 GB of disk, 12 could" | A smaller disk helps, and it still holds the model and your inputs. Krater doesn't know how much your job writes: choose it only if that fits too |
 

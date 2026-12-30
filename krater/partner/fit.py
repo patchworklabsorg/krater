@@ -30,11 +30,11 @@ DISK_STEP_GB = 8
 
 # Where each machine stands. The first three can run the job as it is, now or later.
 READY = "ready"
-#: Its GPUs are taken, or it is on its way back from a loan.
+#: Its GPUs are taken, or other jobs there have the disk, or it is on its way back from a loan.
 BUSY = "busy"
 #: Not open to jobs for now: its partner uses it, its hours are over, or a job failed there a while ago.
 RESTING = "resting"
-#: Its GPUs are free, and its disk is too small.
+#: Nothing runs there, and its disk is too small.
 DISK = "disk"
 #: It says that it takes no new jobs, or an admin has to look at it first.
 CLOSED = "closed"
@@ -219,7 +219,7 @@ class _Look:
             machine.id: CLOSED if machine.disk is None and machine.disk_free_gb == 0 else DISK
             for machine, _ in self._short(query, open_now, cluster)
         }
-        opened = {m.id for m in open_now}
+        opened, in_use = {m.id for m in open_now}, gpus_in_use(self.session, [m.id for m in open_now])
 
         def why(m: PartnerMachine) -> str:
             if m.num_gpus < query.num_gpus or not fits_shape(m, query.gpu_names, query.min_gpu_ram_gb, query.min_cuda):
@@ -231,7 +231,7 @@ class _Look:
             if m.name in found:
                 return RESTING if m.name in self.failed_on else found[m.name]
             if m.id in short:
-                return short[m.id]
+                return BUSY if in_use.get(m.id) else short[m.id]  # the jobs on it give their disk back
             if m.id in away:
                 return BUSY
             if m.id in opened:
@@ -277,11 +277,11 @@ class _Look:
         wanted = fit.machines if cluster else fit.jobs
         counted = CAN_RUN if cluster and fit.short else (READY,)
         before = sum(fit.counts[each] for each in counted)
-        if not fit.counts[DISK] or before >= wanted:
+        if before >= wanted:
             return None, 0
         room = Room(self.session, self.known, now=self.now)
         sizes = set()
-        for machine, usable in self._short(query, [m for m in self.known if m.name in fit.names[DISK]], cluster):
+        for machine, usable in self._short(query, self.client._usable(self.session, query), cluster):
             # A machine that had no room lately says only that: how much would do isn't known.
             if machine.id in room.refused or not least_gb <= usable < query.disk_gb:
                 continue

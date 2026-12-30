@@ -173,6 +173,27 @@ def test_the_query_is_the_schedulers(db_session, project, client, login_as, monk
     assert replace(theirs, max_price_microusd=None) == ours
 
 
+def test_a_smaller_disk_holds_the_image(db_session, project, client, login_as) -> None:
+    login_as(MEMBER_SUB)
+    assert _send(client, project, confirm_fit="on").status_code == 303
+    job = db_session.scalars(sa.select(ComputeJob)).first()
+    sizes = {"files_bytes": 0, "now": datetime.now(UTC)}
+    for gigabytes, best in ((45, 48), (49, 49), (51, None)):  # the small machine has 50
+        fit = machine_fit._check(db_session, project, job, image=None, image_bytes=gigabytes * 10**9, **sizes)
+        assert fit.smaller_disk_gb == best
+
+
+def test_a_sweep_of_jobs_on_several_machines_runs_one_at_a_time(db_session, project, client, login_as) -> None:
+    login_as(MEMBER_SUB)
+    left = lambda: machine_fit._places_left(db_session, project, "partner", cluster=True)  # noqa: E731
+    assert left() == 1
+    assert _send(client, project, machines="2").status_code == 303
+    assert left() == 1  # it only waits
+    db_session.scalars(sa.select(ComputeCluster)).one().state = "running"
+    db_session.flush()
+    assert left() == 0
+
+
 def test_an_offline_machine_is_counted_apart(client: TestClient, login_as, project, db_session) -> None:
     db_session.execute(sa.update(PartnerMachine).values(last_seen_at=datetime.now(UTC) - timedelta(minutes=10)))
     login_as(MEMBER_SUB)
