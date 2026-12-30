@@ -9,7 +9,7 @@
     <a class="back-link" href="/admin/compute/partner#partner-machines">&larr; Partner compute</a>
     <h1><code>{{ machine.name }}</code></h1>
     <p class="page-subtitle">{{ machine.num_gpus }} &times; {{ machine.gpu_name }}. Last poll: {{ machine.last_seen_at | when }}.
-      {% if not use.polling %}Its agent isn't polling.{% endif %}</p>
+      {% if not use.polling %}Its agent isn't polling. {% if use.last_jobs %}{{ use.last_jobs }} job{{ "" if use.last_jobs == 1 else "s" }} ran on it then.{% else %}No job ran on it then.{% endif %}{% endif %}</p>
   </div>
 </div>
 

@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from krater.config import get_settings
-from krater.models import AuditEvent, ComputeInstance, ComputeInstanceState, PartnerMachine
+from krater.models import AuditEvent, ComputeInstance, ComputeInstanceState, PartnerAssignment, PartnerMachine
 from krater.services import partner_usage
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 from tests.partner.support import always_open, poll
@@ -155,7 +155,25 @@ def test_a_machine_that_stopped_polling_isnt_shown_as_free(client: TestClient, l
         machine.last_seen_at = now - timedelta(minutes=minutes)
         db_session.flush()
         page = client.get("/admin/compute/partner").text
-        assert "Not polling" in page and "<td>Yes</td>" not in page
+        assert "Not polling" in page and "<td>Yes</td>" not in page and "No job ran on it then" in page
+
+    last = machine.last_seen_at
+    db_session.add(
+        PartnerAssignment(
+            machine_id=machine.id,
+            label="job-1",
+            gpu_indexes=[0],
+            disk_gb=10,
+            launch={},
+            created_at=last - timedelta(hours=1),
+            agent_phase="running",
+            agent_seen_at=last,
+            ended_at=last + timedelta(minutes=5),  # Krater moved it
+        )
+    )
+    db_session.flush()
+    for path in ("/admin/compute/partner", f"/admin/compute/partner/machines/{machine.id}"):
+        assert "1 job ran on it then" in client.get(path).text
 
 
 def test_the_disk_that_a_new_job_can_have_is_shown(client: TestClient, login_as, db_session) -> None:

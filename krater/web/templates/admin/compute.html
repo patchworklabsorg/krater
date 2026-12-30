@@ -248,6 +248,12 @@
               <p class="field-hint">While models are passed on, other machines delete theirs once no job needs it. With 2, the site still has one when a machine is away. Blank: 1.</p>
               {% if row.errors.share_copies %}<p class="field-error">{{ row.errors.share_copies }}</p>{% endif %}
             </div>
+            <div class="field">
+              <label for="{{ row.name }}-silent-alert">Alert when a machine hasn't polled for (minutes)</label>
+              <input type="text" inputmode="numeric" id="{{ row.name }}-silent-alert" name="silent_alert_minutes" value="{{ row.silent_alert_minutes }}" placeholder="15">
+              <p class="field-hint">10 to 1440. The alerts channel hears of it, once for all machines that stop together. Not for one that the partner uses, or outside the site's hours. Blank: 15.</p>
+              {% if row.errors.silent_alert_minutes %}<p class="field-error">{{ row.errors.silent_alert_minutes }}</p>{% endif %}
+            </div>
           {% endif %}
           {% if row.lends %}
             <div class="field">

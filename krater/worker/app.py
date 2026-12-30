@@ -208,10 +208,10 @@ def ops_watch(timestamp: int) -> None:
     now = max(datetime.now(UTC), datetime.fromtimestamp(timestamp, tz=UTC))
     session = get_sessionmaker()()
     try:
-        ops_alerts.check(session, settings, now=now)
+        ops_alerts.check(session, settings, now=now, up_since=STEADY_NETWORK.up_since(session, now=now))
         session.commit()
         channel = settings.slack_alerts_channel_id or None
-        ops_alerts.deliver(session, get_slack_client() if channel else None, channel, now=now)
+        ops_alerts.deliver(session, get_slack_client() if channel else None, channel, now=now, settings=settings)
         session.commit()
     except Exception:
         logger.exception("krater.ops_watch failed")
@@ -345,6 +345,8 @@ SEARCH_PACER = SearchPacer()
 #: Whether Krater's own network is up, asked before acting on a silent runner (`krater.services.network_watch`). One
 #: for the process: it remembers whether its outbound test has ever passed here.
 NETWORK_CHECK = network_watch.LiveNetworkCheck(edge_ping_expected=get_settings().edge_ping_expected)
+#: Since when partners' machines could reach Krater, asked before `ops_watch` says that one went silent.
+STEADY_NETWORK = network_watch.SteadyNetwork(NETWORK_CHECK)
 
 #: Whether each box's direct SSH port takes connections (`krater.compute.ssh_reach`). One for the process: it
 #: remembers each answer, so a box is tested once.

@@ -11,6 +11,8 @@ scheduler went unseen until someone read the logs. Two kinds of problem open an 
   background jobs ending in error, compute stopped (by the switch or a spending cap), charges for machines Krater
   never rented, the provider's credit running low or out, storage nearly full. It opens while the condition holds and
   clears when it doesn't.
+- **A partner's machine that stopped polling** (`krater.services.partner_silence`): one alert for each machine, posted
+  together.
 
 Each failure, and each condition opening, is also kept for `HISTORY_KEEP` (`OpsAlertFailure`) for the admin
 compute page: the alert row holds only the last message.
@@ -32,7 +34,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import net_errors
-from krater.config import Settings
+from krater.config import Settings, get_settings
 from krater.models import (
     AuditEvent,
     ComputeInstance,
@@ -608,9 +610,12 @@ def _image_registry(session: Session, settings: Settings, now: datetime) -> str 
     )
 
 
-def check(session: Session, settings: Settings, *, now: datetime) -> None:
+def check(session: Session, settings: Settings, *, now: datetime, up_since: datetime | None = None) -> None:
     """Open or clear every condition, and clear task alerts that have gone a whole window without a failure, except
-    those that only a run that works clears (`record_success`). The caller commits."""
+    those that only a run that works clears (`record_success`). `up_since`: since when machines could reach Krater
+    (`network_watch.SteadyNetwork`); without it nothing is said of silent ones. The caller commits."""
+    from krater.services import partner_silence
+
     _set_condition(session, "quilt_backlog", _quilt_backlog(session, settings, now), now=now)
     _set_condition(session, "stash_backlog", _stash_backlog(session, settings, now), now=now)
     _set_condition(session, "prices_stale", _prices_stale(session, now), now=now)
@@ -628,6 +633,7 @@ def check(session: Session, settings: Settings, *, now: datetime) -> None:
     _set_condition(session, "images_blocked", _images_blocked(session, settings, now), now=now)
     _set_condition(session, "image_registry", _image_registry(session, settings, now), now=now)
     _set_condition(session, "edge_ping_stale", _edge_ping_stale(session, settings, now), now=now)
+    partner_silence.check(session, settings, now=now, up_since=up_since)
     for key, rule in FAILURE_RULES.items():
         if rule.clears_on_success:
             continue
@@ -703,7 +709,36 @@ def recent(session: Session, *, now: datetime) -> list[RecentProblem]:
                 history_count=counts.get(row.key, 0),
             )
         )
-    return problems
+    return _machines_as_one(problems)
+
+
+def _machines_as_one(problems: list[RecentProblem]) -> list[RecentProblem]:
+    """`problems` with those of silent partner machines as one, in the place of the newest."""
+    from krater.services import partner_silence
+
+    machines = [each for each in problems if partner_silence.is_key(each.key)]
+    if not machines:
+        return problems
+    # Those that are silent now, or else the last ones that were.
+    shown = [each for each in machines if each.open] or machines
+    lines = [each.message for each in shown[:HISTORY_SHOWN]]
+    if len(shown) > HISTORY_SHOWN:
+        lines.append(f"And {len(shown) - HISTORY_SHOWN} more.")
+    history = sorted((failure for each in machines for failure in each.history), key=lambda each: each.at, reverse=True)
+    one = RecentProblem(
+        key=partner_silence.KEY,
+        title=partner_silence.TITLE,
+        open=any(each.open for each in machines),
+        failures=0,
+        first_failed_at=min(each.first_failed_at for each in shown),
+        last_failed_at=max(each.last_failed_at for each in shown),
+        message="\n".join(lines),
+        history=tuple(history[:HISTORY_SHOWN]),
+        history_count=sum(each.history_count for each in machines),
+    )
+    place = problems.index(machines[0])
+    rest = [each for each in problems if each not in machines]
+    return [*rest[:place], one, *rest[place:]]
 
 
 def _span(delta: timedelta) -> str:
@@ -749,19 +784,29 @@ def _open_text(row: OpsAlert, *, again: bool) -> str:
     return "\n".join(lines)
 
 
-def deliver(session: Session, slack_client: SlackClient | None, channel_id: str | None, *, now: datetime) -> list[str]:
+def deliver(
+    session: Session,
+    slack_client: SlackClient | None,
+    channel_id: str | None,
+    *,
+    now: datetime,
+    settings: Settings | None = None,
+) -> list[str]:
     """Post each alert that opened, is due a reminder or cleared, and return their keys. Without a channel the
     alerts go to the log instead. A Slack error leaves them for the next run. The caller commits."""
+    from krater.services import partner_silence
+
     rows = session.scalars(
         sa.select(OpsAlert)
         .where(
+            ~OpsAlert.key.startswith(f"{partner_silence.KEY}:", autoescape=True),
             sa.or_(
                 sa.and_(
                     OpsAlert.opened_at.is_not(None),
                     sa.or_(OpsAlert.notified_at.is_(None), OpsAlert.notified_at <= now - RENOTIFY),
                 ),
                 sa.and_(OpsAlert.opened_at.is_(None), OpsAlert.notified_at.is_not(None)),
-            )
+            ),
         )
         .order_by(OpsAlert.key)
         .with_for_update()
@@ -778,6 +823,12 @@ def deliver(session: Session, slack_client: SlackClient | None, channel_id: str 
             continue
         row.notified_at = None if cleared else now
         posted.append(row.key)
+    for post in partner_silence.posts(session, settings or get_settings(), now=now):
+        if not _post(slack_client, channel_id, post.text, cleared=post.cleared, key=partner_silence.KEY):
+            continue
+        for row in post.rows:
+            row.notified_at = None if post.cleared else now
+        posted.append(partner_silence.KEY)
     session.flush()
     return posted
 

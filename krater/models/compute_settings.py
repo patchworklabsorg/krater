@@ -213,6 +213,8 @@ class ComputeProviderSettings(Base):
     share_port: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     # On how many machines of a site a model stays that no job uses. Null: one.
     share_copies: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
+    # After how long without a poll admins hear of a machine (`krater.services.partner_silence`). Null: 15 minutes.
+    silent_alert_minutes: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     # Shells in running jobs (`krater.compute.job_shell`): on at all, and the limits of a session. Null: the
     # defaults there.
     shells: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())

@@ -67,6 +67,12 @@ SHELL_LIMITS = {
 UNCHANGED = object()
 
 LEND_MOST = 256
+
+#: After how many minutes without a poll admins hear of a machine: the default, the least and the most.
+SILENT_ALERT_MINUTES = 15
+SILENT_ALERT_LEAST = 10
+SILENT_ALERT_MOST = 24 * 60
+
 RELAY_SHARES_HINT = f"Enter 2 to {relays.MOST} whole numbers from 0 to 100, such as 70, 30, and not all 0."
 
 
@@ -90,6 +96,7 @@ class ProviderSettings:
     share_copies: int | None = None
     lend_most: int | None = None
     lend_keep: int | None = None
+    silent_alert_minutes: int | None = None
     shells: bool = False
     shell_minutes: int | None = None
     shell_idle_minutes: int | None = None
@@ -132,6 +139,7 @@ def get(session: Session, provider: str) -> ProviderSettings:
         share_copies=row.share_copies,
         lend_most=row.lend_most,
         lend_keep=row.lend_keep,
+        silent_alert_minutes=row.silent_alert_minutes,
         shells=row.shells,
         **{name: getattr(row, name) for name in SHELL_LIMITS},
         paused_at=row.paused_at,
@@ -176,6 +184,11 @@ def max_cluster_machines(session: Session | None, provider: str) -> int | None:
     if info is None or not info.clusters or session is None:
         return None
     return get(session, provider).max_cluster_machines
+
+
+def silent_alert_minutes(session: Session) -> int:
+    """After how many minutes without a poll admins hear of a partner's machine."""
+    return get(session, "partner").silent_alert_minutes or SILENT_ALERT_MINUTES
 
 
 def runtime_text(minutes: int) -> str:
@@ -252,6 +265,7 @@ def update(
     share_copies=UNCHANGED,
     lend_most=UNCHANGED,
     lend_keep=UNCHANGED,
+    silent_alert_minutes=UNCHANGED,
     shells=UNCHANGED,
     shell_limits: Mapping[str, int | None] | None = None,
 ) -> None:
@@ -260,9 +274,10 @@ def update(
     machines of one job (`None`: no cluster jobs), what Krater may do for a cluster (docs/compute/clusters.md "The
     queue"), each relay server's share of the jobs (`None`: all use the first), the port on which its machines pass
     models on to each other (`None`: they don't), how many of them keep a model that no job uses (`None`: one), how many
-    machines Krater lends to staging by itself (`None`: none) and keeps free here (`krater.partner.loans`), whether its
-    jobs may have a shell, and `SHELL_LIMITS` (`None`: the default). New rentals use them; machines already rented keep
-    the price and the multiplier they were rented at."""
+    machines Krater lends to staging by itself (`None`: none) and keeps free here (`krater.partner.loans`), after how
+    many minutes without a poll admins hear of a machine (`None`: `SILENT_ALERT_MINUTES`), whether its jobs may have a
+    shell, and `SHELL_LIMITS` (`None`: the default). New rentals use them; machines already rented keep the price and
+    the multiplier they were rented at."""
     info, reason = _require(actor, provider, reason)
     errors: dict[str, str] = {}
     if not (MULTIPLIER_MIN_BP <= price_multiplier_bp <= MULTIPLIER_MAX_BP):
@@ -311,6 +326,14 @@ def update(
             errors[name] = f"{info.title}'s machines can't be lent."
         elif not 0 <= value <= LEND_MOST:
             errors[name] = f"Enter a whole number from 0 to {LEND_MOST}, or leave it blank."
+    if silent_alert_minutes is not UNCHANGED and silent_alert_minutes is not None:
+        if not info.relay:
+            errors["silent_alert_minutes"] = f"{info.title}'s machines don't poll Krater."
+        elif not SILENT_ALERT_LEAST <= silent_alert_minutes <= SILENT_ALERT_MOST:
+            errors["silent_alert_minutes"] = (
+                f"Enter {SILENT_ALERT_LEAST} to {SILENT_ALERT_MOST} minutes, or leave it blank for "
+                f"{SILENT_ALERT_MINUTES}."
+            )
     if shells is not UNCHANGED and shells and not info.shells:
         errors["shells"] = f"{info.title}'s jobs can't have a shell."
     shell_limits = dict(shell_limits or {})
@@ -337,6 +360,7 @@ def update(
         "share_copies": share_copies,
         "lend_most": lend_most,
         "lend_keep": lend_keep,
+        "silent_alert_minutes": silent_alert_minutes,
         "shells": shells,
         **shell_limits,
     }

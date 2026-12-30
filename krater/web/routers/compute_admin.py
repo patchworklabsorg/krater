@@ -224,6 +224,9 @@ def _providers_view(db_session: Session, *, errors=None, posted=None) -> list[di
                 "relay_shares": mine.get("relay_shares", "") if mine else ", ".join(map(str, own.relay_shares or [])),
                 "share_port": mine.get("share_port", "") if mine else str(own.share_port or ""),
                 "share_copies": mine.get("share_copies", "") if mine else str(own.share_copies or ""),
+                "silent_alert_minutes": mine.get("silent_alert_minutes", "")
+                if mine
+                else str(own.silent_alert_minutes or ""),
                 **{
                     name: mine.get(name, "")
                     if mine
@@ -602,6 +605,7 @@ def partner_compute_page(
             "now": now,
             "enabled": "partner" in get_settings().compute_provider_names,
             "machine_rate": provider_settings.machine_rate(db_session, "partner"),
+            "silent_alert_minutes": provider_settings.silent_alert_minutes(db_session),
         },
     )
 
@@ -1075,6 +1079,7 @@ def update_provider_settings(
         "relay_shares",
         "share_port",
         "share_copies",
+        "silent_alert_minutes",
         *LOAN_FIELDS,
     ):
         if field in form:
@@ -1100,7 +1105,7 @@ def update_provider_settings(
             clusters["share_port"] = _whole_or_none(posted["share_port"], "share_port")
         if "share_copies" in posted:
             clusters["share_copies"] = _whole_or_none(posted["share_copies"], "share_copies")
-        for field in LOAN_FIELDS:
+        for field in ("silent_alert_minutes", *LOAN_FIELDS):
             if field in posted:
                 clusters[field] = _whole_or_none(posted[field], field)
         if "shells" in posted:
