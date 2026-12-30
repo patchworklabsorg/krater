@@ -208,6 +208,29 @@ func TestAMachineThatHangsWithAnImageIsLeft(t *testing.T) {
 	}
 }
 
+func TestAMachineThatSendsTooMuchFillsNoDisk(t *testing.T) {
+	s := newImageSite(t, 1, 1<<20, 0)
+	endless := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		for block := make([]byte, 1<<20); ; {
+			if _, err := w.Write(block); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(endless.Close)
+	at := endless.Listener.Addr().(*net.TCPAddr).Port
+	m := s.machine[0]
+	must(t, s.get(t.Context(), m, func(failed []string) *peerFile {
+		if len(failed) > 0 {
+			return nil
+		}
+		return &peerFile{Machine: "m-9", Address: "127.0.0.1", Port: at, Cert: hexSum(endless.Certificate().Raw), Ticket: "x"}
+	}))
+	if s.stored.Load() != 1<<20 || len(m.asked) != 2 {
+		t.Errorf("%d bytes from storage; Krater was asked %v", s.stored.Load(), m.asked)
+	}
+}
+
 func TestWithoutAnAnswerAnImageComesFromStorage(t *testing.T) {
 	s := newImageSite(t, 1, 1<<20, 0)
 	c := s.machine[0].cache

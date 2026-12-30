@@ -28,9 +28,9 @@ import (
 	"time"
 )
 
-// The machines of a site pass public models and job images on to each other, whatever job or project they are for, so that a model comes
-// from Krater's storage about once for each site (docs/compute/models.md "Between the machines of a site"). This file is
-// the agent's part, which gives files, and sitefetch.go gets them.
+// The machines of a site pass public models and job images on to each other, whatever job or project they are for, so
+// that each comes from Krater's storage about once for each site (docs/compute/models.md "Between the machines of a
+// site"). This file is the agent's part, which gives files. sitefetch.go gets models, and imageshare.go images.
 //
 // The agent listens on the machine's private addresses only, and only while Krater says so and may use the machine. It
 // gives one thing: the kept file with the id in the request, whole or as far as it came. The request needs a ticket for

@@ -89,13 +89,13 @@ func (c *imageCache) fromPeer(ctx context.Context, from *peerFile, sif SIF, f *o
 	patience := sharePatience
 	late := time.AfterFunc(patience, func() { body.Close() })
 	defer late.Stop()
-	n, err := io.Copy(f, readerFunc(func(b []byte) (int, error) {
+	n, err := io.Copy(f, io.LimitReader(readerFunc(func(b []byte) (int, error) { // no more than was asked for
 		n, err := body.Read(b)
 		if n > 0 {
 			late.Reset(patience)
 		}
 		return n, err
-	}))
+	}), sif.Bytes-have))
 	switch {
 	case errors.Is(err, syscall.ENOSPC):
 		return err
