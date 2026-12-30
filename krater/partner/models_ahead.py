@@ -1,26 +1,25 @@
 """A waiting job's model comes to a partner machine before the job does (docs/compute/models.md, "While a job waits").
 
-One machine gets it, not each that the job could run on: a model is large, and all machines share one way to the
-storage. That is the machine with free GPUs first, going by the longest that its jobs may still run. The scheduler then
-prefers it (`job_models.machines_that_kept`), but no job waits for it.
+One machine gets it (`krater.partner.ahead`), and the scheduler then prefers that one (`job_models.machines_that_kept`).
 """
 
 from __future__ import annotations
 
 import logging
-import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
+from functools import partial
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.models import ComputeInstance, ComputeJob, ComputeJobState, PartnerAssignment, PartnerMachine
+from krater.models import ComputeJob, ComputeJobState, PartnerMachine
 from krater.models.stored_model import MODEL_READY, StoredModel
 from krater.partner import model_sharing
-from krater.partner.client import AGENT_FRESH, could_run
-from krater.services import job_models, provider_settings, queue_priority, smoke
+from krater.partner.ahead import Machines, note
+from krater.partner.client import could_run
+from krater.services import job_models, provider_settings, queue_priority
 from krater.storage import ObjectStore
 
 logger = logging.getLogger(__name__)
@@ -51,12 +50,14 @@ def for_machine(
         .limit(JOBS)
     )
     info = providers.registered()["partner"]
+    machines = Machines(session, now=now)
     for job in session.scalars(waiting):
         if job.model.in_parts and not in_parts:
             continue
         if not could_run(machine, job) or not provider_settings.allows(session, job.project, info):
             continue
-        if not _is_for(session, job, machine, now):
+        kept = partial(job_models.machines_that_kept, session, job, now=now)
+        if not machines.model_goes_to(job, machine, kept=kept) or not note(session, job, "model_ahead_on", machine):
             continue
         try:
             links = job_models.links(store, job.model)
@@ -71,61 +72,6 @@ def for_machine(
             **links,
         }
     return None
-
-
-def _is_for(session: Session, job: ComputeJob, machine: PartnerMachine, now: datetime) -> bool:
-    if job.model_ahead_on == machine.name:
-        return True
-    machines = [
-        each
-        for each in session.scalars(
-            sa.select(PartnerMachine).where(
-                PartnerMachine.available,
-                PartnerMachine.lend_kind.is_(None),
-                PartnerMachine.trusted,
-                PartnerMachine.last_seen_at >= now - AGENT_FRESH,
-            )
-        )
-        if could_run(each, job)
-    ]
-    names = {each.name for each in machines}
-    if job.model_ahead_on in names or names & job_models.machines_that_kept(session, job, now=now):
-        return False
-    ends = _ends(session, [each.id for each in machines], now)
-    first = min(machines, key=lambda each: (_free_at(each, job.num_gpus, ends.get(each.id, []), now), each.name))
-    if first.id != machine.id:
-        return False
-    # Never waits for a lock: a pass that holds the job may be waiting for this machine's row.
-    free = sa.select(ComputeJob.id).where(ComputeJob.id == job.id).with_for_update(skip_locked=True)
-    if session.scalar(free) is None:
-        return False
-    job.model_ahead_on = machine.name
-    return True
-
-
-def _ends(session: Session, machine_ids: list[uuid.UUID], now: datetime) -> dict[uuid.UUID, list[tuple[datetime, int]]]:
-    """When the jobs on the machines end at the latest, and how many GPUs each has."""
-    rows = session.execute(
-        sa.select(PartnerAssignment.machine_id, PartnerAssignment.gpu_indexes, ComputeInstance)
-        .outerjoin(ComputeInstance, ComputeInstance.label == PartnerAssignment.label)
-        .where(PartnerAssignment.machine_id.in_(machine_ids), PartnerAssignment.released_at.is_(None))
-    )
-    found: dict[uuid.UUID, list[tuple[datetime, int]]] = {}
-    for machine_id, indexes, instance in rows:
-        left = timedelta()
-        if instance is not None:
-            left = timedelta(minutes=smoke.runtime_cap_minutes(instance.job), seconds=-instance.run_seconds)
-        found.setdefault(machine_id, []).append((now + max(left, timedelta()), len(indexes or ())))
-    return found
-
-
-def _free_at(machine: PartnerMachine, gpus: int, ends: list[tuple[datetime, int]], now: datetime) -> datetime:
-    free, at = machine.num_gpus - sum(count for _, count in ends), now
-    for end, count in sorted(ends):
-        if free >= gpus:
-            break
-        free, at = free + count, end
-    return at
 
 
 __all__ = ["for_machine"]

@@ -33,7 +33,6 @@ import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from krater import providers
 from krater.compute import clusters, machine_use, model_parts, moves, relays, sif
 from krater.models import (
     ComputeCluster,
@@ -44,11 +43,11 @@ from krater.models import (
     PartnerMachine,
 )
 from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
-from krater.partner import loans, machine_tokens, model_sharing, models_ahead
-from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST, could_run
+from krater.partner import ahead, images_ahead, loans, machine_tokens, model_sharing, models_ahead
+from krater.partner.client import AGENT_FRESH, AGENT_PHASES, ENDING_PHASES, LOST
 from krater.partner.sites import BusyTimes, Site, Sites
 from krater.providers import gpus
-from krater.services import provider_settings, queue_priority
+from krater.services import provider_settings
 from krater.services.errors import NotAllowed, ValidationFailed
 from krater.storage import ObjectStore
 
@@ -65,9 +64,6 @@ HURRY_SECONDS = 5
 LOST_AFTER = timedelta(seconds=2 * POLL_SECONDS)
 #: How long a link to a SIF starts downloads: ten polls. A download that has started goes on after it.
 SIF_URL_SECONDS = 300
-#: Of the queue, a machine gets the images of this many jobs in advance, and looks at this many.
-AHEAD_IMAGES = 2
-AHEAD_JOBS = 50
 #: The furthest `stop_by` while Krater doesn't know when the partner is busy (its portal just started, say). Each poll
 #: moves it on, so running jobs carry on; if Krater goes away too, they stop soon and not at the window's end.
 UNKNOWN_STOP = timedelta(minutes=30)
@@ -413,7 +409,8 @@ def poll(
         machine.busy_at = now
     lend = loans.answer(machine, empty=not live and not stopping and not reported, now=now)
     stays = takes_jobs and closes is not None and machine.lend_kind is None
-    ahead = _prefetch(session, machine, store) if report.images is not None and stays else []
+    machine.gets_ahead = _gets_ahead(report) if stays else []
+    prefetch = _prefetch(session, machine, store, now) if report.images is not None and stays else []
     model = (
         models_ahead.for_machine(session, store, machine, now=now, in_parts=report.model_parts)
         if report.fetches_models and stays
@@ -437,7 +434,7 @@ def poll(
         "stop_by": (closes or now).isoformat(),
         "jobs": jobs,
         "stop": stop,
-        "prefetch": ahead,
+        "prefetch": prefetch,
         "prefetch_model": model,
         "lend": lend,
         "relays": relays.order(shares, report.relays),
@@ -522,46 +519,18 @@ def _sif(row: PartnerAssignment, store: ObjectStore, now: datetime, *, link: boo
     }
 
 
-def _clusters_off(session: Session, job: ComputeJob) -> bool:
-    if job.cluster is None:
-        return False
-    most = provider_settings.max_cluster_machines(session, job.provider)
-    return most is None or job.cluster.machines > most
+def _gets_ahead(report: Poll) -> list[str]:
+    """What this agent can download before a job needs it."""
+    can = {ahead.IMAGE: report.images is not None, ahead.MODEL: report.fetches_models}
+    return [kind for kind, yes in can.items() if yes]
 
 
-def _next_jobs(session: Session, machine: PartnerMachine) -> list[ComputeJob]:
-    """The queued jobs that `machine` may get next, first in line first: one for each image, `AHEAD_IMAGES` at most. A
-    job that waits for something else than a machine, such as budget, counts too: that may end sooner than a download.
-    """
-    info = providers.registered()["partner"]
-    stmt = (
-        sa.select(ComputeJob)
-        .where(
-            ComputeJob.state == ComputeJobState.QUEUED,
-            ComputeJob.provider == "partner",
-            ComputeJob.num_gpus <= machine.num_gpus,
-        )
-        .order_by(*queue_priority.order())
-        .limit(AHEAD_JOBS)
-    )
-    found: dict[str, ComputeJob] = {}
-    for job in session.scalars(stmt):
-        if len(found) == AHEAD_IMAGES:
-            break
-        image = sif.for_job(job)
-        if image is None or image.sha256 in found or not could_run(machine, job):
-            continue
-        if provider_settings.allows(session, job.project, info) and not _clusters_off(session, job):
-            found[image.sha256] = job
-    return list(found.values())
-
-
-def _prefetch(session: Session, machine: PartnerMachine, store: ObjectStore) -> list[dict[str, Any]]:
+def _prefetch(session: Session, machine: PartnerMachine, store: ObjectStore, now: datetime) -> list[dict[str, Any]]:
     """The images that the machine should have before it gets a job with them. First those of the jobs that move to it
-    (`krater.compute.moves`), then those of the running clusters that
-    would turn to it if they lost a machine (`cluster_schedule.name_spares`), then those of the next queued jobs that it
-    could run. Until it has one, each answer has a new link."""
-    ahead = []
+    (`krater.compute.moves`), then those of the running clusters that would turn to it if they lost a machine
+    (`cluster_schedule.name_spares`), then those of queued jobs that go to this machine only (`images_ahead`). Until it
+    has one, each answer has a new link."""
+    found = []
     clusters_jobs = [
         cluster.members[0]
         for cluster in session.scalars(
@@ -574,17 +543,17 @@ def _prefetch(session: Session, machine: PartnerMachine, store: ObjectStore) -> 
             .order_by(ComputeCluster.created_at)
         )
     ]
-    for job in [*moves.coming_to(session, machine.name), *clusters_jobs, *_next_jobs(session, machine)]:
-        image = sif.for_job(job)
-        if image is None or image.sha256 in machine.images or any(each["sha256"] == image.sha256 for each in ahead):
+    promised = [sif.for_job(job) for job in [*moves.coming_to(session, machine.name), *clusters_jobs]]
+    for image in [*promised, *images_ahead.for_machine(session, machine, now=now)]:
+        if image is None or image.sha256 in machine.images or any(each["sha256"] == image.sha256 for each in found):
             continue
         try:
             url = store.presign_download(image.key, expires=SIF_URL_SECONDS)
         except Exception as exc:  # noqa: BLE001 - as in `_sif`
             logger.error("krater.partner: %s: no link to an image in advance (%s)", machine.name, type(exc).__name__)
             continue
-        ahead.append({"sha256": image.sha256, "bytes": image.bytes, "url": url})
-    return ahead
+        found.append({"sha256": image.sha256, "bytes": image.bytes, "url": url})
+    return found
 
 
 def _machine(session: Session, code: str, report: Poll, now: datetime) -> PartnerMachine:

@@ -501,6 +501,11 @@ class PartnerClient:
             )
             return sha256 in (images or ())
 
+    def machines_with_image(self, sha256: str) -> set[str]:
+        with self._db() as session:
+            found = session.scalars(sa.select(PartnerMachine).where(PartnerMachine.images.contains([sha256])))
+            return {machine.name for machine in found}
+
     def change_bid(self, instance_id: str, price: Decimal) -> None:
         raise PartnerRequestFailedError("partner compute takes no bids", status_code=400)
 

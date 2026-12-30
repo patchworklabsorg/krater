@@ -105,6 +105,9 @@ class PartnerMachine(UUIDPrimaryKeyMixin, Base):
     cluster_cleared_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     #: The images that are whole on its disk, by the sha256 of the file, as the agent said.
     images: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
+    #: What it can download before a job needs it (`krater.partner.ahead`), by its last poll: nothing from an older
+    #: agent, and while it takes no jobs. Null: it hasn't polled since Krater notes this.
+    gets_ahead: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     #: The clusters whose checkpoint copies are on it, by id, as the agent said.
     clusters: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list, server_default="[]")
     #: How the site's other machines get models from it, and which files it has (`krater.partner.model_sharing`). It has
