@@ -629,6 +629,10 @@ served publicly.
 - **Files of another job** (added Dec 25, 2026; [compute/runner.md](compute/runner.md)). A finished job's outputs and
   checkpoints can be inputs of a later job, and a job on one machine can start from another one's checkpoints. Both only
   within one project. The earlier job's files stay as they are, and use no storage quota a second time.
+- **Deleting a job's files** (added Dec 30, 2026; [guides/compute-jobs.md](guides/compute-jobs.md#delete-job-files)).
+  The team, or an admin, can delete a finished job's outputs, checkpoints and logs, all or by kind, while the project
+  goes on: never while a job still to finish reads them, and not once the project has finished (its files then go on
+  their date, after the result archive). Each delete is in the audit log.
 - **Partner machines' use** (decided Dec 23, 2026). A partner machine's agent reports the machine's own CPU, memory,
   disk, network and GPU use, and nothing while the partner uses the machine or outside the site's hours. Admins see the newest figures and charts of
   the last 24 hours, one reading per 5 minutes, deleted with job metrics. Admins also see on a cluster job's page how

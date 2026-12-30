@@ -20,7 +20,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -897,6 +897,28 @@ def job_files(job_id: uuid.UUID, actor: Me, db_session: Db):
         }
     except StorageError:
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
+
+
+@router.delete("/jobs/{job_id}/files")
+def delete_job_files(job_id: uuid.UUID, actor: Me, db_session: Db, area: Annotated[list[str] | None, Query()] = None):
+    """Delete a finished job's stored `area`s (outputs, checkpoints, logs; all of them when none is given), unless a
+    job still to finish uses them (`krater delete-files`)."""
+    job = _job(db_session, actor, job_id)
+    try:
+        gone = compute_files.delete_files(
+            db_session, get_compute_store(), actor, job=job, areas=area, now=datetime.now(UTC)
+        )
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _error(422, "Check which files to delete.", fields=exc.errors)
+    except InvalidState as exc:
+        db_session.rollback()
+        return _error(409, exc.message)
+    except StorageError:
+        db_session.rollback()
+        return _error(503, "Krater's storage didn't answer; try again in a minute.")
+    db_session.commit()
+    return {"deleted": gone.files, "bytes": gone.bytes, "areas": compute_files.check_areas(area)}
 
 
 # -- Stored files and workspaces (`project_files`, `workspaces`) ---------------------------------------------------

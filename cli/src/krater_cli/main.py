@@ -10,6 +10,7 @@
     krater wait <job>                            (until it's done; exits with its exit code)
     krater download <job> results/               (its outputs, checkpoints and logs)
     krater files <project>                       (everything the project stores, against its quota)
+    krater delete-files <job>                    (a finished job's outputs, checkpoints and logs, for good)
     krater workspaces download <project> <workspace> ws/   (a box's saved /workspace, as it was)
     krater ssh <job> -- -L 8888:localhost:8888
     krater open <job|project>                    (the web page)
@@ -468,6 +469,18 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="leave alone a local file that has the same size (default: fetch everything again)",
     )
+    delete_files = commands.add_parser(
+        "delete-files", help="delete a finished job's outputs, checkpoints and logs for good, to free storage"
+    )
+    delete_files.add_argument("job", help=job_help)
+    delete_files.add_argument("--machine", type=int, metavar="N", help=machine_help)
+    delete_files.add_argument(
+        "--only",
+        action="append",
+        choices=("outputs", "checkpoints", "logs"),
+        help="just this kind (give it again for another; default: all three)",
+    )
+    delete_files.add_argument("--yes", action="store_true", help="don't ask first")
     for action, text in (
         ("cancel", "cancel a job, or end a box now (its machine is destroyed without a last save of /workspace)"),
         ("end", "end a running box: save /workspace, then destroy its machine (its workspace stays)"),
@@ -1879,6 +1892,9 @@ def run(
     elif args.command == "download":
         job_id = _of_machine(krater, resolve.resolve_job(krater, args.job), args.machine)
         return _download(krater, http, job_id, args, say)
+    elif args.command == "delete-files":
+        job_id = _of_machine(krater, resolve.resolve_job(krater, args.job), args.machine)
+        return _delete_files(krater, job_id, args, say, out, prompt)
     elif args.command == "compare":
         refs = list(args.jobs)
         if args.sweep:
@@ -2213,6 +2229,37 @@ def _say_updates(data: dict, say: Callable[[str], None]) -> None:
         say("")
     if data.get("can_post"):
         say(f"Ask for more budget on the web: {data['topup_url']}")
+
+
+def _delete_files(
+    krater: Krater,
+    job_id: str,
+    args: argparse.Namespace,
+    say: Callable[[str], None],
+    out: Callable[..., None],
+    prompt: Callable[[str], str],
+) -> int:
+    """`krater delete-files`: say what goes, ask, then delete. Krater refuses while the job runs, or while a job still
+    to finish reads them."""
+    areas = [area for area in ("outputs", "checkpoints", "logs") if not args.only or area in args.only]
+    files = [f for f in krater.get(f"/jobs/{job_id}/files")["files"] if f["area"] in areas]
+    if not files:
+        say(f"Job {short(job_id)} has no {' or '.join(areas)} stored. Nothing deleted.")
+        return 0
+    counts = []
+    for area in areas:
+        mine = [f for f in files if f["area"] == area]
+        if mine:
+            counts.append(f"{len(mine):,} {area} ({_size(sum(f['size_bytes'] for f in mine))})")
+    if not args.yes and prompt(
+        f"Delete {', '.join(counts)} of job {short(job_id)} for good? Krater keeps no other copy. [y/N] "
+    ).strip().lower() not in ("y", "yes"):
+        say("Nothing deleted.")
+        return 1
+    query = "&".join(f"area={area}" for area in areas)
+    data = krater.delete(f"/jobs/{job_id}/files?{query}")
+    out(data, lambda: say(f"Deleted {data['deleted']:,} stored files ({_size(data['bytes'])})."))
+    return 0
 
 
 def _say_files(data: dict, say: Callable[[str], None]) -> None:

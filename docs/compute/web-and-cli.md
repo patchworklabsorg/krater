@@ -63,6 +63,8 @@ file (`krater.services.job_files`). Their tests run the command's own code on th
 | `copy`, `copy --reason`, `copy --machines`, `copy --disk`, `copy --max-runtime`, `copy --command`, `copy --command-for`, `copy --from-checkpoints`, `copy --yes` | For admins, **Start a changed copy** on a job's page: `GET /projects/{project_id}/compute/{job_id}/copy` |
 | `download`, `download --only`, `download --machine` | **Download as a ZIP file** on the job's page, or on the machine's own: `GET /projects/{project_id}/compute/{job_id}/downloads` |
 | `download --skip-existing` | Terminal only: a page can't look into the folder. Single files can be downloaded one by one |
+| `delete-files`, `delete-files --only`, `delete-files --machine` | **Delete files** on the job's page, or on the machine's own: `POST /projects/{project_id}/compute/{job_id}/files/delete` |
+| `delete-files --yes` | Terminal only: it answers a question ahead for a script. The page has a tick box |
 | `cancel`, `end`, `stop`, `resume`, `move`, `cancel --reason`, `end --reason`, `stop --reason`, `resume --reason`, `move --reason` | `POST /projects/{project_id}/compute/{job_id}/{action}` |
 | `move --wait`, `move --machine`, `move --yes`, `move --stop` | **Move to another machine** and **Stop the move** on a running job's page: `POST /projects/{project_id}/compute/{job_id}/{action}` |
 | `ssh` | Terminal only: a box, or a running job that can have a shell, is a place to log in to with the member's own SSH key. The page of a box shows the command to copy, which needs no `krater`. The page of a job says whether one can open, and who has one open, and can end it |

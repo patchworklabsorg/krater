@@ -229,7 +229,7 @@
   </p>
   <p class="muted">
     Work since the last good save ({{ box.saved_at | when if box.saved_at else "none yet" }})
-    is only on the machine's disk until a save works. A full storage quota is the usual cause: delete old files or
+    is only on the machine's disk until a save works. A full storage quota is the usual cause: delete finished jobs' files or
     workspaces on the <a href="/projects/{{ project.id }}/files">project's Files page</a>. The box's log below says more.
   </p>
 </section>
@@ -414,6 +414,45 @@
     <p class="muted">{{ "Krater has none of its files." if own_trouble else "It left none." if job.state.value in ("succeeded", "failed", "cancelled") else "None yet." }}</p>
   {% endif %}
 </section>
+
+{% if can_delete_files %}
+<section class="card" id="delete-files" aria-labelledby="delete-files-head">
+  <h2 id="delete-files-head">Delete {% if cluster %}machine {{ job.cluster_number }}'s{% else %}its{% endif %} files</h2>
+  {% if delete_blocked %}
+    <p class="muted">{{ delete_blocked }}</p>
+  {% else %}
+    <p class="muted">Deletes them from Krater's storage for good, which frees the project's storage. Krater keeps no
+      other copy: download anything you want to keep first.{% if job.final_run_at %} This job is marked as a final run,
+      so what you delete isn't in the copy of the project's results that Krater's admins keep.{% endif %}</p>
+    {% if started_from_this %}
+      <p class="notice notice--warn">{{ started_from_this | length }} finished {{ "job" if started_from_this | length == 1 else "jobs" }}
+        started from these checkpoints ({% for other in started_from_this[:3] %}<a href="/projects/{{ project.id }}/compute/{{ other.id }}">{{ other.whole.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% if started_from_this | length > 3 %} and more{% endif %}).
+        Each stored only what it changed, so a job that starts from one of them later gets only that part once these
+        checkpoints are gone.</p>
+    {% endif %}
+    <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/files/delete" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="field">
+      <fieldset class="choice-list choice-list--stacked">
+        <legend class="field-label">Which files</legend>
+        {% for area in download_kinds %}
+          {% set in_files = files | selectattr("area", "equalto", area) | list %}
+          {% set users = files_in_use.get(area, []) %}
+          <label class="choice">
+            <input type="checkbox" name="areas" value="{{ area }}"{% if users %} disabled{% else %} checked{% endif %}>
+            {{ area | capitalize }}: {{ "{:,}".format(in_files | length) }} {{ "file" if in_files | length == 1 else "files" }}, {{ in_files | sum(attribute="size_bytes") | filesize }}
+            {% if users %}<span class="muted">(used by {% for other in users[:3] %}<a href="/projects/{{ project.id }}/compute/{{ other.id }}">{{ other.whole.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% if users | length > 3 %} and more{% endif %}, which hasn't finished)</span>{% endif %}
+          </label>
+        {% endfor %}
+      </fieldset>
+      </div>
+      <label class="choice"><input type="checkbox" name="confirm" required> I understand these files can't be brought back</label>
+      <button type="submit" class="button button--danger">Delete files</button>
+    </form>
+    <p class="muted">From a terminal: <code>krater delete-files {{ job.id }}</code>.</p>
+  {% endif %}
+</section>
+{% endif %}
 {% endif %}
 
 {% if not estimate.fixed and costs.split_known and (job.spend_cents or costs.charged) %}

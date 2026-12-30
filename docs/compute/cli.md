@@ -33,6 +33,7 @@ krater submit <project> --name notebook --image ubuntu:24.04 --box --gpu "RTX 30
 krater ssh <job> -- -L 8888:localhost:8888
 krater ssh <job>                       # a terminal in your own running job; --machine 2 for another one of several
 krater download <job> results/         # outputs, checkpoints and logs, under results/<kind>/ (--skip-existing)
+krater delete-files <job>              # delete a finished job's stored files for good (--only checkpoints)
 krater open <job|project>              # the web page, in your browser
 krater secrets set <project> HF_TOKEN
 krater models fetch <project> Qwen/Qwen3-8B   # before a job needs it; `models list` shows how far it is
@@ -328,6 +329,12 @@ and `DELETE /projects/{id}/workspaces/{ws}`. `download` makes folders, then file
 fetching fresh URLs when they run out), then symlinks, and gives folders their modes last. A path with `..`, an
 absolute one, or one that would land outside the folder through an existing symlink is skipped. Where a symlink
 can't be made (Windows without developer mode) it writes `NAME.symlink` saying where it pointed.
+
+`krater delete-files <job>` lists the job's files (`GET /jobs/{id}/files`), says how many of each kind go and asks
+(`--yes` doesn't), then calls `DELETE /jobs/{id}/files?area=outputs&area=checkpoints&area=logs`, with only the
+`--only` kinds when given; `--machine N` picks one machine of a job on several. Krater answers 409 while the job hasn't
+finished, while a job still to finish reads the kinds asked for (`--checkpoints-from`, a `job:ID/...` input), and once
+the project has finished (`krater.services.compute_files.delete_files`).
 
 ### Progress updates
 

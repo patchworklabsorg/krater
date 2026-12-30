@@ -99,6 +99,7 @@ from krater.web.money import InvalidDollarAmount, parse_dollars
 from krater.web.routers import inputs as input_pages
 from krater.web.routers import sifs
 from krater.web.templates import templates
+from krater.web.textfmt import format_size
 from krater.worker.app import after_copy, after_override, kick_compute, kick_model_fetch
 
 #: A job, or a cluster, in one of these states changes no more: its page needn't update itself.
@@ -1412,6 +1413,7 @@ def job_page(
             "download_name": _file_name(job.name, job.id),
             "download_kinds": [area for area in compute_files.AREAS if any(file.area == area for file in files)],
             "files_error": files_error,
+            **(_delete_context(db_session, actor, job) if files and not files_error else {}),
             # Of an ended job whose last files aren't all stored: what there is to go on from.
             "stored_checkpoint_at": max(
                 (f.modified for f in files if f.area == "checkpoints" and f.modified is not None), default=None
@@ -1427,6 +1429,57 @@ def job_page(
             "machine_use": _machine_use(db_session, job, now=now) if can_read_files else None,
         },
     )
+
+
+def _delete_context(session: Session, actor: Actor, job: ComputeJob) -> dict:
+    """For the job page's "Delete files": whether to offer it, why it can't be now, which kinds of files a job still
+    to finish reads, and the finished jobs that started from its checkpoints."""
+    if not compute_files.can_delete(actor, job.project):
+        return {}
+    blocked = compute_files.not_yet(job)
+    return {
+        "can_delete_files": True,
+        "delete_blocked": blocked,
+        "files_in_use": {}
+        if blocked
+        else {area: jobs for area, jobs in compute_files.in_use(session, job).items() if jobs},
+        "started_from_this": compute_files.started_from(session, job) if job.kind is ComputeJobKind.JOB else [],
+    }
+
+
+@router.post("/projects/{project_id}/compute/{job_id}/files/delete", dependencies=[Depends(verify_csrf_token)])
+def delete_job_files(
+    request: Request,
+    project_id: uuid.UUID,
+    job_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    areas: Annotated[list[str], Form()] = [],  # noqa: B006 - FastAPI copies a form default
+    confirm: Annotated[str, Form()] = "",
+):
+    """Delete some or all of a finished job's outputs, checkpoints and logs (`compute_files.delete_files`)."""
+    _require_compute()
+    project = _project(db_session, actor, project_id)
+    job = _job(db_session, project, job_id)
+    back = f"/projects/{project.id}/compute/{job.id}#files"
+    if not areas:
+        flash(request, "Choose which of its files to delete.", "error")
+        return RedirectResponse(back, status_code=303)
+    if confirm != "on":
+        flash(request, "Tick the box to confirm, then delete.", "error")
+        return RedirectResponse(back, status_code=303)
+    try:
+        gone = compute_files.delete_files(
+            db_session, get_compute_store(), actor, job=job, areas=areas, now=datetime.now(UTC)
+        )
+    except (InvalidState, ValidationFailed) as exc:
+        db_session.rollback()
+        message = exc.message if isinstance(exc, InvalidState) else "; ".join(exc.errors.values())
+        flash(request, message, "error")
+        return RedirectResponse(back, status_code=303)
+    db_session.commit()
+    flash(request, f"Deleted {gone.files:,} stored files ({format_size(gone.bytes)}) of {job.whole.name}.", "success")
+    return RedirectResponse(back, status_code=303)
 
 
 @router.get("/projects/{project_id}/compute/{job_id}/metrics.csv")

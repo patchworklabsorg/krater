@@ -1,4 +1,5 @@
-"""`krater submit --workspace`, `krater end`, `krater files` and `krater workspaces` against the fake Krater."""
+"""`krater submit --workspace`, `krater end`, `krater files`, `krater workspaces` and `krater delete-files` against the
+fake Krater."""
 
 from __future__ import annotations
 
@@ -71,9 +72,13 @@ class WorkspaceFake(Fake):
             },
         ]
         self.deleted: list[str] = []
+        self.deleted_job_files: list[str] = []  # the query of each `DELETE /jobs/JOB/files`
 
     def api(self, request: httpx.Request, path: str) -> httpx.Response:
         base = f"/projects/{PROJECT}/workspaces"
+        if path.partition("?")[0] == f"/jobs/{JOB}/files" and request.method == "DELETE":
+            self.deleted_job_files.append(request.url.query.decode())
+            return httpx.Response(200, json={"deleted": 1, "bytes": 4, "areas": ["checkpoints"]})
         if path == base:
             return httpx.Response(200, json={"workspaces": self.workspaces})
         if path == f"{base}/{WS}/files":
@@ -263,3 +268,38 @@ def test_an_unknown_workspace_says_how_to_list_them(http, fake) -> None:
         run(["workspaces", "download", PROJECT, "nope"], http=http, say=lambda _: None)
 
     assert "krater workspaces list" in str(caught.value)
+
+
+def test_delete_files_says_what_goes_asks_and_deletes_only_the_kinds_given(http, fake) -> None:
+    fake.files_listed = [
+        {"area": "outputs", "name": "score.txt", "size_bytes": 5, "url": "https://store.test/s"},
+        {"area": "checkpoints", "name": "step-1.pt", "size_bytes": 4, "url": "https://store.test/c"},
+    ]
+    _login(http, [])
+    said: list[str] = []
+    asked: list[str] = []
+
+    declined = run(["delete-files", JOB, "--only", "checkpoints"], http=http, say=said.append, prompt=lambda q: "n")
+    done = run(
+        ["delete-files", JOB, "--only", "checkpoints"],
+        http=http,
+        say=said.append,
+        prompt=lambda q: asked.append(q) or "y",
+    )
+
+    assert declined == 1 and said[0] == "Nothing deleted."
+    assert done == 0
+    assert asked[0].startswith("Delete 1 checkpoints (4 B) of job ")
+    assert fake.deleted_job_files == ["area=checkpoints"]
+    assert said[-1] == "Deleted 1 stored files (4 B)."
+
+
+def test_delete_files_with_nothing_stored_deletes_nothing(http, fake) -> None:
+    fake.files_listed = [{"area": "outputs", "name": "score.txt", "size_bytes": 5, "url": "https://store.test/s"}]
+    _login(http, [])
+    said: list[str] = []
+
+    assert run(["delete-files", JOB, "--only", "logs", "--yes"], http=http, say=said.append) == 0
+
+    assert "Nothing deleted" in said[-1]
+    assert fake.deleted_job_files == []

@@ -3,7 +3,9 @@
 The runner uploads them through presigned URLs (`krater.compute.runner_api`), under
 `projects/<project>/jobs/<job>/<area>/`: the command's output to `logs/attempt-<n>.log` every minute and when it
 exits, `$KRATER_OUTPUT_DIR` to `outputs/` when it exits, `$KRATER_CHECKPOINT_DIR` to `checkpoints/` every 10 minutes
-and when it exits. This module lists them, shows the end of a log, and hands out short-lived download URLs.
+and when it exits. This module lists them, shows the end of a log, and hands out short-lived download URLs. Its team
+can also delete them (`delete_files`), once the job has finished and no job still to run uses them, to free the
+project's storage.
 
 Only the project's team and admins may read them: outputs and logs can hold anything the job printed or wrote.
 Framework-free; the job page, the API and the `krater` CLI call it.
@@ -16,10 +18,16 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 
-from krater.models import ComputeJob, Project
-from krater.services import teams
+import sqlalchemy as sa
+from sqlalchemy.orm import Session
+
+from krater.compute import job_refs, stored_usage
+from krater.models import ComputeCluster, ComputeJob, Project
+from krater.models.compute_cluster import FINAL_CLUSTER_STATES
+from krater.models.compute_job import FINISHED_JOB_STATES
+from krater.services import audit, teams
 from krater.services.actor import Actor
-from krater.services.errors import NotAllowed, NotFound
+from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 from krater.storage import ObjectStore
 
 #: The areas a member can read here. A box's workspace is read through `krater.services.workspaces`.
@@ -157,3 +165,153 @@ def checkpoint_freshness(
     overdue = since is not None and (now - since).total_seconds() > OVERDUE_INTERVALS * every_minutes * 60 + grace
     minutes = int((now - newest).total_seconds() // 60) if newest else None
     return {"newest": newest, "minutes_ago": minutes, "overdue": overdue}
+
+
+# -- Deleting them ---------------------------------------------------------------------------------------------------
+
+AUDIT_JOB_FILES_DELETED = "compute_job_files_deleted"
+
+
+def can_delete(actor: Actor, project: Project) -> bool:
+    """Its team and admins, while the project goes on. Once it has finished, its files are deleted on its date
+    anyway, and the result archive copies what is there then (docs/compute/result-archive.md)."""
+    return can_read(actor, project) and project.finished_at is None
+
+
+def not_yet(job: ComputeJob) -> str | None:
+    """Why the job's files can't be deleted now, whoever asks; None when they can."""
+    if job.state not in FINISHED_JOB_STATES or (job.cluster is not None and job.cluster.saving):
+        # A running job uploads them again, and one that stopped needs them to go on.
+        return "The job hasn't finished. Delete its files once it has."
+    if job.cluster is not None and not job.cluster.is_final:
+        return "The job is still running on its other machines. Delete this machine's files once it has finished."
+    return None
+
+
+def _unfinished(session: Session, project_id) -> list[ComputeJob]:
+    """The project's jobs that may still read files: not finished, or a machine of a cluster that isn't over."""
+    return list(
+        session.scalars(
+            sa.select(ComputeJob)
+            .outerjoin(ComputeCluster, ComputeJob.cluster_id == ComputeCluster.id)
+            .where(
+                ComputeJob.project_id == project_id,
+                sa.or_(
+                    ComputeJob.state.not_in(FINISHED_JOB_STATES),
+                    sa.and_(ComputeJob.cluster_id.is_not(None), ComputeCluster.state.not_in(FINAL_CLUSTER_STATES)),
+                ),
+            )
+            .order_by(ComputeJob.created_at)
+        )
+    )
+
+
+def _uses(other: ComputeJob, job: ComputeJob, areas: tuple[str, ...]) -> bool:
+    """Whether `other` names any of `job`'s `areas` as an input, or starts from its checkpoints."""
+    if other.id == job.id:
+        return False
+    if "checkpoints" in areas and str(job.id) in (other.checkpoint_sources or ()):
+        return True
+    for name in other.input_names or ():
+        ref = job_refs.parse(name)
+        if ref is not None and ref.area in areas and ref.job == str(job.id):
+            return True
+    return False
+
+
+def used_by(session: Session, job: ComputeJob, areas: tuple[str, ...] = AREAS) -> list[ComputeJob]:
+    """The project's jobs still to run, or running, that read some of `job`'s `areas`: while there is one, they
+    can't be deleted. A job queued with them names them by its whole id (`compute_inputs.resolve_jobs`)."""
+    return [other for other in _unfinished(session, job.project_id) if _uses(other, job, areas)]
+
+
+def in_use(session: Session, job: ComputeJob) -> dict[str, list[ComputeJob]]:
+    """`used_by` for each area on its own, from one query: what the job page offers to delete."""
+    unfinished = _unfinished(session, job.project_id)
+    return {area: [other for other in unfinished if _uses(other, job, (area,))] for area in AREAS}
+
+
+def started_from(session: Session, job: ComputeJob) -> list[ComputeJob]:
+    """The finished jobs that started from `job`'s checkpoints. Each stored only what it changed, so a job that starts
+    from one of them later gets the rest from `job`: without its checkpoints, it gets only that part."""
+    return [
+        other
+        for other in session.scalars(
+            sa.select(ComputeJob)
+            .where(
+                ComputeJob.project_id == job.project_id,
+                ComputeJob.id != job.id,
+                ComputeJob.checkpoint_sources.is_not(None),
+                ComputeJob.checkpoint_sources.contains([str(job.id)]),
+            )
+            .order_by(ComputeJob.created_at)
+        )
+    ]
+
+
+def check_areas(areas: list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
+    """The areas asked for, in `AREAS`' order; all of them when none is given."""
+    if not areas:
+        return AREAS
+    unknown = [area for area in areas if area not in AREAS]
+    if unknown:
+        raise ValidationFailed(
+            {"areas": f"No such kind of file: {', '.join(unknown)}. Choose from {', '.join(AREAS)}."}
+        )
+    return tuple(area for area in AREAS if area in areas)
+
+
+@dataclass(frozen=True)
+class Deleted:
+    files: int
+    bytes: int
+
+
+def delete_files(
+    session: Session,
+    store: ObjectStore,
+    actor: Actor,
+    *,
+    job: ComputeJob,
+    areas: list[str] | tuple[str, ...] | None = None,
+    now: datetime,
+) -> Deleted:
+    """Delete the job's stored `areas` (all of outputs, checkpoints and logs when none is given), by its team or an
+    admin, once it has finished and while its project goes on. Refused while a job still to run reads them. They are
+    gone for good: Krater keeps no other copy. Writes an `AuditEvent`; the caller commits."""
+    project = job.project
+    if not can_read(actor, project):
+        raise NotAllowed("Only the project's team and admins can delete a job's files.")
+    if project.finished_at is not None:
+        raise InvalidState("The project has finished: its files are deleted on the date its page gives.")
+    chosen = check_areas(areas)
+    # As `workspaces.delete` does. A job queued from now on finds the files gone at submit (`compute_inputs.resolve`);
+    # one whose submit read them just before fails when it starts, as with a deleted input.
+    session.refresh(job, with_for_update=True)
+    if (why := not_yet(job)) is not None:
+        raise InvalidState(why)
+    if users := used_by(session, job, chosen):
+        named = ", ".join(f"{other.whole.name} ({other.whole.state.value})" for other in users[:3])
+        more = f" and {len(users) - 3} more" if len(users) > 3 else ""
+        raise InvalidState(f"Jobs still to finish use these files: {named}{more}. Delete them once those have ended.")
+    objects = [item for area in chosen for item in store.list_prefix(prefix(job, area))]
+    for item in objects:
+        store.delete(item.key)
+    stored_usage.forget_stored(store, project.id, [item.key for item in objects])
+    gone = Deleted(len(objects), sum(item.size_bytes for item in objects))
+    audit.record(
+        session,
+        actor,
+        AUDIT_JOB_FILES_DELETED,
+        project=project,
+        payload={
+            "job_id": str(job.id),
+            "name": job.whole.name,
+            "areas": list(chosen),
+            "objects": gone.files,
+            "bytes": gone.bytes,
+            "at": now.isoformat(),
+        },
+    )
+    session.flush()
+    return gone
