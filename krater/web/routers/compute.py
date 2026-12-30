@@ -57,6 +57,7 @@ from krater.services import (
     job_files,
     job_moves,
     live_prices,
+    machine_fit,
     model_requests,
     partner_usage,
     people,
@@ -76,7 +77,14 @@ from krater.services import projects as project_service
 from krater.services import starter as starter_job
 from krater.services.actor import Actor
 from krater.services.compute_jobs import JobSpec
-from krater.services.errors import ConfirmationRequired, InvalidState, NotAllowed, NotFound, ValidationFailed
+from krater.services.errors import (
+    ConfirmationRequired,
+    InvalidState,
+    NotAllowed,
+    NotFound,
+    TooFewMachines,
+    ValidationFailed,
+)
 from krater.services.launch_rules import LAUNCHABLE_STATUSES, hourly_cap_cents
 from krater.storage import StorageError, get_compute_store
 from krater.weave import WeaveClient, get_weave_client
@@ -450,6 +458,9 @@ def _form_page(
     posted=None,
     status_code=200,
     transfer_warning: str | None = None,
+    fit: machine_fit.Fit | None = None,
+    fit_ask: machine_fit.Fit | None = None,
+    fit_names: bool = False,
     estimate=None,
     source: ComputeJob | None = None,
     quote: dict | None = None,
@@ -499,6 +510,9 @@ def _form_page(
                 compute_settings.FIELDS_BY_NAME["transfer_cap_microusd_per_gb"], policy.transfer_cap_microusd_per_gb
             ),
             "transfer_warning": transfer_warning,
+            "fit": fit,
+            "fit_ask": fit_ask,
+            "fit_names": fit_names,
             "estimate": estimate,
             "quote": quote,
             "live_table": live_table,
@@ -1014,12 +1028,18 @@ def submit_job(
             )
             spec = replace(spec, min_cuda_major=report.min_cuda_major)
             policy = compute_settings.effective_policy(db_session, project)
+            files_bytes = compute_jobs.inputs_size(store, project, spec)
+            queued = 1 if spec.smoke_minutes else sweep.jobs
+            now = datetime.now(UTC)
+            fit = compute_jobs.machine_fit_of(
+                db_session, project, spec, report, files_bytes=files_bytes, jobs=queued, now=now
+            )
             estimate = job_costs.estimate(
                 db_session,
                 spec,
                 transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb,
                 now=datetime.now(UTC),
-                inputs_bytes=compute_jobs.inputs_size(store, project, spec),
+                inputs_bytes=files_bytes,
             )
             quote = None if estimate.fixed else live_quote.start(db_session, project, spec)
             live_table = live_quote.start_table(db_session)
@@ -1033,7 +1053,9 @@ def submit_job(
                 quote=quote,
                 live_table=live_table,
                 image_warnings=report.warnings,
-                estimate_jobs=1 if spec.smoke_minutes else sweep.jobs,
+                estimate_jobs=queued,
+                fit=fit,
+                fit_names=actor.is_admin,
             )
         jobs = compute_jobs.submit_jobs(
             db_session,
@@ -1045,8 +1067,14 @@ def submit_job(
             now=datetime.now(UTC),
             weave_client=weave_client,
             confirm_transfer_cost=posted.get("confirm_transfer_cost") == "on",
+            ask_fit=posted.get("confirm_fit") != "on",
             store=store,
             registry=registry,
+        )
+    except TooFewMachines as exc:
+        db_session.rollback()
+        return _form_page(
+            request, db_session, project, weave_client, posted=posted, fit_ask=exc.fit, fit_names=actor.is_admin
         )
     except ConfirmationRequired as exc:
         db_session.rollback()
@@ -1252,6 +1280,7 @@ def job_page(
     charged = [row.transfer_charged_microusd for row in job.instances if row.transfer_charged_microusd is not None]
     is_team = _is_team(actor, project)
     policy = compute_settings.effective_policy(db_session, project)
+    fit = machine_fit.of_waiting(db_session, job, now=now)
     estimate = job_costs.estimate(
         db_session, job, transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb, now=now
     )
@@ -1308,8 +1337,11 @@ def job_page(
             and job.provider == partner_usage.PROVIDER
             and job.cluster.state in (ComputeClusterState.QUEUED, ComputeClusterState.REPLACING)
             else 0,
+            "fit": fit,
+            "fit_names": actor.is_admin,
             "without_disk": partner_usage.without_disk(db_session, job, now=now)
             if actor.is_admin
+            and fit is None  # which says that too
             and job.provider == partner_usage.PROVIDER
             and (
                 job.cluster.state in (ComputeClusterState.QUEUED, ComputeClusterState.REPLACING)
@@ -1605,10 +1637,17 @@ def delete_workspace(
 
 
 def _copy_page(
-    request: Request, job: ComputeJob, *, posted: dict, errors: dict[str, str], ask: str | None = None, code: int = 200
+    request: Request,
+    job: ComputeJob,
+    *,
+    posted: dict,
+    errors: dict[str, str],
+    ask: str | None = None,
+    fit_ask: machine_fit.Fit | None = None,
+    code: int = 200,
 ):
     """The form of an admin's changed copy (`krater.services.job_copies`), filled in from the job or as it was sent.
-    `ask`: what a costly data transfer needs a tick for."""
+    `ask`, `fit_ask`: what a costly data transfer, or too few machines, needs a tick for."""
     return templates.TemplateResponse(
         request,
         "compute/copy.html",
@@ -1620,6 +1659,7 @@ def _copy_page(
             "ran_before": job_copies.ran_before(job),
             "waits": job.whole.state.value == "queued",
             "transfer_warning": ask,
+            "fit_ask": fit_ask,
         },
         status_code=code,
     )
@@ -1677,7 +1717,7 @@ def copy_job(
         # Sent twice, or from an old page: the job that it would have replaced is over, and this would be one more copy.
         flash(request, "The job changed since you opened that page, so nothing was queued. Look at it again.", "error")
         return RedirectResponse(f"/projects/{project_id}/compute/{source}", status_code=303)
-    errors, ask, code = {}, None, 422
+    errors, ask, fit_ask, code = {}, None, None, 422
     try:
         changes = job_copies.Changes(
             machines=_int(posted.get("machines") or str(job.machines), "machines", "machines"),
@@ -1699,11 +1739,14 @@ def copy_job(
             weave_client=weave_client,
             confirm_restart=posted.get("confirm_restart") == "on",
             confirm_transfer_cost=posted.get("confirm_transfer_cost") == "on",
+            ask_fit=posted.get("confirm_fit") != "on",
             store=get_compute_store() if job_copies.needs_store(job, changes) else None,
             registry=registry,
         )
     except job_copies.RestartRequired as exc:
         errors = {"confirm_restart": exc.message}
+    except TooFewMachines as exc:
+        fit_ask, code = exc.fit, 200
     except ConfirmationRequired as exc:
         ask, code = exc.message, 200
     except ValidationFailed as exc:
@@ -1720,7 +1763,8 @@ def copy_job(
         flash(request, f"{summary} The team is told.", "success")
         return RedirectResponse(f"/projects/{project_id}/compute/{new.id}", status_code=303)
     db_session.rollback()
-    return _copy_page(request, db_session.get(ComputeJob, source), posted=posted, errors=errors, ask=ask, code=code)
+    job = db_session.get(ComputeJob, source)
+    return _copy_page(request, job, posted=posted, errors=errors, ask=ask, fit_ask=fit_ask, code=code)
 
 
 _ACTIONS = {

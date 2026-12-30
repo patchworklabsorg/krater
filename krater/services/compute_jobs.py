@@ -55,6 +55,7 @@ from krater.services import (
     funding_holds,
     image_checks,
     job_models,
+    machine_fit,
     private_keys,
     provider_settings,
     smoke,
@@ -63,7 +64,7 @@ from krater.services import (
     workspaces,
 )
 from krater.services.actor import Actor
-from krater.services.errors import ConfirmationRequired, InvalidState, NotAllowed, ValidationFailed
+from krater.services.errors import ConfirmationRequired, InvalidState, NotAllowed, TooFewMachines, ValidationFailed
 from krater.services.launch_rules import LAUNCHABLE_STATUSES
 from krater.storage import ObjectStore
 from krater.weave import WeaveClient
@@ -449,6 +450,23 @@ def validate_spec(
     return _image_report(registry, spec, own, session=session, now=datetime.now(UTC))
 
 
+def machine_fit_of(
+    session: Session,
+    project: Project,
+    spec: JobSpec,
+    report: image_checks.ImageReport,
+    *,
+    files_bytes: int,
+    jobs: int = 1,
+    now: datetime,
+) -> machine_fit.Fit | None:
+    """How many machines can run a prepared and validated `spec`. `None` where Krater doesn't know its machines."""
+    own = _own_sif(session, project, spec)
+    return machine_fit.of_spec(
+        session, project, spec, own=own, digest=report.digest, files_bytes=files_bytes, jobs=jobs, now=now
+    )
+
+
 #: A program's file in a command. The look-behind keeps a long run of letters from being tried from each of them.
 _PROGRAM = re.compile(r"(?<![\w.-])([\w.-]{1,200})\.(?:py|sh|ipynb|jl|R|js)\b")
 
@@ -705,12 +723,15 @@ def submit_jobs(
     now: datetime,
     weave_client: WeaveClient,
     confirm_transfer_cost: bool = False,
+    ask_fit: bool = False,
     store: ObjectStore | None = None,
     registry: Registry | None = None,
 ) -> list[ComputeJob]:
     """Queue each job of `sweep` over `spec`, all of them or none, by the rules of `submit_job`. The jobs differ only
     in their names and commands, so the rest is checked once, and the data transfer is one question for all of them. A
-    smoke test queues only the first: one job that starts and runs shows that for all of them."""
+    smoke test queues only the first: one job that starts and runs shows that for all of them. With `ask_fit`, raises
+    `TooFewMachines` for a job that needs more machines than can run it: a page asks, and a program is only told
+    (`machine_fit` on the jobs)."""
     if not can_launch_for(actor, project):
         raise NotAllowed("Only the project's team can run jobs on its budget.")
     return queue_jobs(
@@ -724,6 +745,7 @@ def submit_jobs(
         now=now,
         weave_client=weave_client,
         confirm_transfer_cost=confirm_transfer_cost,
+        ask_fit=ask_fit,
         store=store,
         registry=registry,
     )
@@ -741,6 +763,7 @@ def queue_jobs(
     now: datetime,
     weave_client: WeaveClient,
     confirm_transfer_cost: bool = False,
+    ask_fit: bool = False,
     store: ObjectStore | None = None,
     registry: Registry | None = None,
 ) -> list[ComputeJob]:
@@ -770,6 +793,9 @@ def queue_jobs(
     estimate = None if fixed else transfer_estimate(session, project, spec, inputs_bytes=inputs_bytes, jobs=len(runs))
     if estimate is not None and estimate.needs_confirmation and not confirm_transfer_cost:
         raise ConfirmationRequired(estimate.message())
+    fit = machine_fit_of(session, project, spec, report, files_bytes=inputs_bytes, jobs=len(runs), now=now)
+    if ask_fit and fit is not None and fit.short:
+        raise TooFewMachines(fit)
     imported, copied = _own_image(session, project, spec, report, now=now)
     if get_settings().compute_image_scans and (used := own or imported or copied) is not None:
         image_scan.try_again(session, used)
@@ -841,8 +867,9 @@ def queue_jobs(
         session.add(ComputeEvent(job_id=job.id, kind="queued", message="Queued.", payload=payload, at=now))
         for warning in report.warnings:
             session.add(ComputeEvent(job_id=job.id, kind=IMAGE_WARNING, message=warning, payload={}, at=now))
-        # Not stored on the job: what the API's submit answers with (the events above keep them).
+        # Not stored on the job: what the API's submit answers with (the events above keep the warnings).
         job.image_warnings = report.warnings
+        job.machine_fit = fit
     if spec.kind is ComputeJobKind.BOX:
         [box] = jobs  # a sweep has none
         if spec.workspace_id is not None:
@@ -1045,6 +1072,19 @@ def machines_in_use(session: Session, project: Project) -> int:
             IN_USE,
         )
     )
+
+
+def jobs_at_once(session: Session, project_id: uuid.UUID, provider: str, *, but: ComputeJob | None = None) -> int:
+    """How many of the project's jobs run on `provider` now, for its limit on them (`max_concurrent_per_project`)."""
+    one_job = sa.func.coalesce(ComputeJob.cluster_id, ComputeJob.id)  # a cluster is one, whatever its machines
+    stmt = sa.select(sa.func.count(sa.distinct(one_job))).where(
+        ComputeJob.project_id == project_id,
+        ComputeJob.provider == provider,
+        ComputeJob.state.in_(ACTIVE_JOB_STATES),
+    )
+    if but is not None:
+        stmt = stmt.where(one_job != (but.cluster_id or but.id))
+    return session.scalar(stmt) or 0
 
 
 def _lock_job(session: Session, job: ComputeJob) -> None:

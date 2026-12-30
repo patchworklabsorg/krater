@@ -54,12 +54,17 @@ def for_job(job: ComputeJob) -> Sif | None:
 
 def on_disk(query: OfferQuery, job: ComputeJob) -> OfferQuery:
     """`query` with what `job` needs on a machine's disk beside its own files."""
-    image = for_job(job)
+    found = source(job)
+    return with_image(query, job.project_id, found if found is not None and found.ready else None)
+
+
+def with_image(query: OfferQuery, project_id: uuid.UUID, image: OwnSif | ImageImport | None) -> OfferQuery:
+    """`query` for a job of the project that runs `image`, a ready SIF. `None`: not known yet, so the most counts."""
     return replace(
         query,
-        project_id=str(job.project_id),
-        sif_sha256=image.sha256 if image else None,
-        sif_bytes=image.bytes if image else None,
+        project_id=str(project_id),
+        sif_sha256=image.sif_sha256 if image else None,
+        sif_bytes=image.sif_bytes if image else None,
     )
 
 

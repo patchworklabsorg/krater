@@ -3223,15 +3223,7 @@ class Scheduler:
         cap = self.provider_settings.max_concurrent_per_project
         if cap is None:
             return None
-        one_job = sa.func.coalesce(ComputeJob.cluster_id, ComputeJob.id)  # a cluster is one, whatever its machines
-        running = self.session.scalar(
-            sa.select(sa.func.count(sa.distinct(one_job))).where(
-                ComputeJob.project_id == job.project_id,
-                ComputeJob.provider == self.provider.name,
-                ComputeJob.state.in_(ACTIVE_JOB_STATES),
-                one_job != (job.cluster_id or job.id),
-            )
-        )
+        running = compute_jobs.jobs_at_once(self.session, job.project_id, self.provider.name, but=job)
         running += moves.places_kept(self.session, job)
         if running < cap:
             return None

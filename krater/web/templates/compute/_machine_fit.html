@@ -1,0 +1,25 @@
+{# How many machines can run a job (`krater.services.machine_fit`). `admin`: also which machines, whose names say the site. #}
+{% macro line(fit, admin) %}
+<p id="machine-fit"><strong>Machines.</strong> {{ fit.text }}</p>
+{% if admin %}{{ which(fit) }}{% endif %}
+{% endmacro %}
+
+{% macro which(fit) %}
+<details>
+  <summary>Which machines (admins only see this)</summary>
+  <ul>
+    {% for where, words in [("ready", "Free now"), ("busy", "Busy, or on the way back from staging"), ("resting", "Not open to jobs right now"), ("disk", "Too little free disk"), ("closed", "Takes no such jobs for now"), ("offline", "Offline"), ("unsuited", "Hasn't the GPUs")] if fit.names[where] %}
+      <li>{{ words }}: {% for name in fit.names[where] %}<code class="break">{{ name }}</code>{{ ", " if not loop.last }}{% endfor %}</li>
+    {% endfor %}
+  </ul>
+</details>
+{% endmacro %}
+
+{% macro ask(fit, admin, what) %}
+<div class="notice notice--warn" role="alert" id="fit-warning">
+  <p><strong>Too few machines can run it.</strong> {{ fit.text }}</p>
+  {% if admin %}{{ which(fit) }}{% endif %}
+  <p>You can queue it all the same: it waits until enough machines are back or have more free disk.</p>
+  <label class="choice"><input type="checkbox" name="confirm_fit"> Queue {{ what }} anyway</label>
+</div>
+{% endmacro %}

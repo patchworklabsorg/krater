@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% import "_image_scan.html" as scan_view %}
+{% import "compute/_machine_fit.html" as machine_fit %}
 {% import "compute/_unsaved.html" as unsaved %}
 
 {% block title %}{{ job.whole.name }} ({{ job.whole.state.value }}){% endblock %}
@@ -45,6 +46,11 @@
       {% endif %}
     {% endif %}
   </p>
+</div>
+{% endif %}
+{% if fit %}
+<div class="notice{% if fit.short %} notice--warn{% endif %}" role="note">
+  {{ machine_fit.line(fit, fit_names) }}
 </div>
 {% endif %}
 {% if without_disk %}

@@ -56,6 +56,15 @@ class ConfirmationRequired(DomainError):
     caller shows the message and asks again with the confirmation set."""
 
 
+class TooFewMachines(ConfirmationRequired):
+    """Fewer machines can run the job than it needs. It may be queued all the same: machines come back. `fit` says what
+    keeps the others out (`krater.partner.fit.Fit`)."""
+
+    def __init__(self, fit) -> None:
+        self.fit = fit
+        super().__init__(fit.text)
+
+
 class VerificationRequired(InvalidState):
     """A project's compute is held: a team member isn't cleared in Weave (their ID verification hasn't passed, or
     Weave's directory doesn't return them).
