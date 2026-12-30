@@ -95,6 +95,7 @@ def test_the_box_records_where_to_ssh_and_gets_its_owners_keys(db_session, membe
     assert (row.ssh_host, row.ssh_port) == ("198.51.100.7", 41022)
     info = runner_api.start(db_session, row, now=NOW + timedelta(minutes=3), settings=get_settings())
     assert info.ssh_keys == (text,)
+    assert info.stop_grace_seconds == 0  # one machine: the runner's own 30 seconds
 
 
 def test_an_idle_box_saves_its_workspace_then_stops(db_session, member, project, client, fake) -> None:  # noqa: F811

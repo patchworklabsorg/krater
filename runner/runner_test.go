@@ -64,6 +64,8 @@ type fakeKrater struct {
 	inputsGone bool
 	// A smoke test of this many seconds (0: an ordinary job).
 	smokeSeconds int
+	// The job's stop grace /start gives, in seconds (0: none).
+	stopGraceSeconds int
 	// Storage answers 503 to GETs of this key, as when it's briefly unreachable.
 	unreadable string
 	// The checkpoint (and workspace) and log sync intervals /start gives, in seconds (0: an hour, and the default).
@@ -183,7 +185,7 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		answer := map[string]any{"job_id": "j1", "attempt": 1, "resumed": f.resumed, "command": f.command,
 			"kind": kind, "ssh_keys": f.sshKeys, "heartbeat_seconds": 1, "checkpoint_sync_seconds": syncSeconds,
 			"log_sync_seconds": f.logSyncSeconds, "secrets": f.secrets, "inputs": f.inputs,
-			"smoke_seconds": f.smokeSeconds, "lifecycle": f.lifecycle}
+			"smoke_seconds": f.smokeSeconds, "lifecycle": f.lifecycle, "stop_grace_seconds": f.stopGraceSeconds}
 		if f.model != nil {
 			answer["model"] = f.model
 		}

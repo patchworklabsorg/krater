@@ -647,7 +647,7 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 		go func() {
 			defer wg.Done()
 			heartbeatLoop(loops, api, seconds(info.HeartbeatSeconds, 60), gpu,
-				func() { stop("Krater asked to stop the job") },
+				func() { stop(kraterAskedWhy) },
 				func() { saveCheckpoints(loops, api, checkpoints) })
 		}()
 		go func() {
@@ -721,15 +721,25 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 				if stoppedForLimit(why) {
 					limitStopped.Store(true)
 				}
+				first := time.Now().Add(stopWait)
+				end := first
+				if grace := min(seconds(info.StopGraceSeconds, 0), maxStopGrace); grace > stopWait &&
+					(why == kraterAskedWhy || stops.graceAsked()) {
+					end = time.Now().Add(grace)
+				}
 				logf("%s", why)
+				if end.After(first) {
+					logf("the command has up to %s to save and end before it is stopped for good",
+						time.Until(stops.killBy(first, end)).Round(time.Second))
+				}
 				api.Shell.notice("The job is being stopped, and this shell ends with it.")
 				terminate()
 				go func() {
-					for end := time.Now().Add(30 * time.Second); time.Now().Before(stops.killBy(end)); {
+					for time.Now().Before(stops.killBy(first, end)) {
 						select {
 						case <-done:
 							return
-						case <-time.After(min(time.Second, max(time.Until(stops.killBy(end)), 0))):
+						case <-time.After(min(time.Second, max(time.Until(stops.killBy(first, end)), 0))):
 						}
 					}
 					if !ended() {
@@ -943,7 +953,19 @@ var interruptedPushWindow = 2 * time.Minute
 var (
 	uploadMargin = 20 * time.Second
 	killMargin   = 10 * time.Second
+	// stopWait is how long a command that was asked to end has before it is killed...
+	stopWait = 30 * time.Second
+	// ...unless Krater gave the job a longer grace (StartInfo.StopGraceSeconds) and asked to stop it, or the agent
+	// did with no machine deadline sooner (StopRequest.Grace). Then the last uploads keep uploadReserve before the
+	// machine must be clear: the agent's stopLead holds the grace, these and some room.
+	uploadReserve = 90 * time.Second
 )
+
+// maxStopGrace is the most a job's grace may be, whatever Krater says.
+const maxStopGrace = 10 * time.Minute
+
+// kraterAskedWhy is why a job stops that Krater ended: its team cancelled it, or it reached a limit.
+const kraterAskedWhy = "Krater asked to stop the job"
 
 // stopWatch turns stop requests into the end of the setup or, once the command runs, into a stop of the command. A
 // request after the command ended changes nothing of the job's outcome, only how long its uploads may take.
@@ -996,13 +1018,31 @@ func (w *stopWatch) take(req StopRequest) {
 }
 
 // killBy is when a command that was asked to end is killed: at `end`, or sooner when the machine must be clear.
-func (w *stopWatch) killBy(end time.Time) time.Time {
+// `first` is when it would be without a grace (stopWait after the stop): a grace past it ends where the last uploads
+// still have uploadReserve, but never before `first`.
+func (w *stopWatch) killBy(first, end time.Time) time.Time {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if at := w.by.Add(-uploadMargin - killMargin); !w.by.IsZero() && at.Before(end) {
+	if w.by.IsZero() {
+		return end
+	}
+	if keep := w.by.Add(-uploadReserve); end.After(first) && keep.Before(end) {
+		end = first
+		if keep.After(first) {
+			end = keep
+		}
+	}
+	if at := w.by.Add(-uploadMargin - killMargin); at.Before(end) {
 		return at
 	}
 	return end
+}
+
+// graceAsked says whether the request that stops the job lets it have its grace.
+func (w *stopWatch) graceAsked() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.req != nil && w.req.Grace
 }
 
 // running says how to stop the command now that it runs, and stops it if a request came just before.

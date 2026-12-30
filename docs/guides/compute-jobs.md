@@ -1509,6 +1509,10 @@ everything.** The example already does this right. If you write your own, these 
 
 Don't keep checkpoints only in `$KRATER_SHARED_DIR`: a new machine doesn't have those files.
 
+When the job is cancelled or reaches a limit, each machine's command gets SIGTERM and then **2 minutes** to finish the
+step under way and write a last checkpoint, before it is killed. One that needs longer loses the work since its last
+saved step. A machine that its partner needs back at short notice gives only 30 seconds, so save often anyway.
+
 #### When something goes wrong
 
 | What you see | What to do |
