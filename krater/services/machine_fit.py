@@ -25,8 +25,7 @@ from krater.models import (
     Project,
 )
 from krater.models.compute_cluster import ACTIVE_CLUSTER_STATES
-from krater.partner import fit
-from krater.partner.fit import Fit
+from krater.partner.fit import Fit, check
 from krater.partner.sites import SitesError, current
 from krater.providers.types import SEARCH_RESULT_CAP, OfferQuery
 from krater.services import compute_settings, provider_settings
@@ -107,7 +106,7 @@ def _check(
         return None
     least = max(SMALLEST_DISK_GB, math.ceil(files_bytes / GB) + SPARE_DISK_GB if files_bytes else 0)
     least = max(least, *(math.ceil(size / GB) for size in (image_bytes or 0, image.sif_bytes if image else 0)))
-    return fit.check(
+    return check(
         session,
         sites,
         _query(session, project, job, image),
