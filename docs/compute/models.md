@@ -148,6 +148,26 @@ machines.
   Krater tells the asker. Each file needs a ticket that Krater makes with a key that the agent changes every 30 minutes. It
   gives nothing while the partner uses the machine or outside the site's hours.
 
+### Images
+
+With agents from 1.9.0 job images go the same way (`runner/imageshare.go`), over the same port, with the same
+certificates and kind of ticket. So machines that start with one image at once, such as a cluster's, bring it from
+Krater's storage about once. Machines without shared folders pass images on too.
+
+- **Only a machine that may have the image gets a ticket.** An image can be private to a project. Krater makes a ticket
+  for exactly those machines that it would send the same image from storage now (`_may_have` in
+  `krater/partner/agent.py`): one with a live job that still needs it, or one that gets it in advance
+  ([clusters.md](clusters.md#the-image-in-advance)). It names the machine that has the image or began earlier, else
+  storage. A ticket is for one image and is none for a model's file.
+- **On both sides only the agent has it.** It serves its own image cache, whole images and what has come so far. The
+  files stay readable for its account only, and are in no sandbox.
+- **Checked as a whole.** The receiver reads all of the file and compares its sha256 with Krater's before any use, as
+  always, so stored images need no sums of blocks. A copy with a wrong sum is deleted and comes again, not from a machine
+  that gave a part of it.
+- **When a machine goes away,** the next one that Krater names goes on from the byte where it was, in the end storage. An
+  agent that stops its own download ends what it passes on at once, so nobody waits for it.
+- Older agents get their images from storage and pass none on, and so do all without a port.
+
 A model from before this gets its sums when a job uses it (`model_fetch.add_sums`): the worker reads it once from storage,
 one file at a time, no faster than `KRATER_COMPUTE_MODEL_FETCH_MBYTES_PER_SECOND`, and only while sharing is on. A split
 model's pieces still go the way below. A machine that keeps no files (no shared folders) can get them, but passes none on.

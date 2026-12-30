@@ -113,7 +113,7 @@ class Poll:
     fetches_models: bool = False
     #: It can also get one that is stored in parts (from 1.6.0).
     model_parts: bool = False
-    #: Its agent can pass models on to the site's other machines, and how they reach it, once it does.
+    #: Its agent can pass files on to the site's other machines, and how they reach it, once it does.
     shares_models: bool = False
     share: dict[str, Any] | None = None
     #: How many servers of the relay its settings name.
@@ -446,16 +446,46 @@ def poll(
 
 def source(session: Session, sites: Sites, token: str, body: dict[str, Any], *, now: datetime) -> dict[str, Any]:
     """Where the agent of the machine with this `token` gets a file of a model that it downloads for a job that waits
-    (`model_sharing.source`). Raises `NotAllowed`. Commits."""
+    (`model_sharing.source`), or the image with the sha256 `image`. Raises `NotAllowed`. Commits."""
     signed = machine_tokens.machine_for(session, sites, token)
     if signed is None:
         raise NotAllowed("No live partner machine has this token.")
-    _, machine = signed
-    file_id = body.get("file")
-    model = model_sharing.model_ahead(session, machine, file_id) if isinstance(file_id, str) else None
-    answer = model_sharing.source(session, machine, model, body, now=now)
+    site, machine = signed
+    file_id, image = body.get("file"), body.get("image")
+    if image is not None:
+        # Before any lock: a busy source may be slow.
+        is_open = site.open_until(now, _busy.get(site, now)[0]) is not None
+        if isinstance(image, str) and is_open and _may_have(session, machine, image, now):
+            answer = model_sharing.image_source(session, machine, image, body, now=now)
+        else:
+            answer = {"from": None}
+    else:
+        model = model_sharing.model_ahead(session, machine, file_id) if isinstance(file_id, str) else None
+        answer = model_sharing.source(session, machine, model, body, now=now)
     session.commit()
     return answer
+
+
+def _may_have(session: Session, machine: PartnerMachine, sha256: str, now: datetime) -> bool:
+    """Whether a poll of `machine` now would get a link to this image: it has a live job that still needs it, or gets it
+    in advance. An image can be private, so nobody else gets a ticket for it."""
+    if not machine.available or not machine.trusted or not polling(machine, now):
+        return False
+    rows = session.scalars(
+        sa.select(PartnerAssignment).where(
+            PartnerAssignment.machine_id == machine.id,
+            PartnerAssignment.ended_at.is_(None),
+            PartnerAssignment.delivered_at.is_not(None),
+            PartnerAssignment.running_at.is_(None),
+            PartnerAssignment.launch["sif_sha256"].astext == sha256,
+        )
+    )
+    live = {row.id: row for row in rows if row.agent_phase not in ENDING_PHASES}
+    if live.keys() - _started(session, live):
+        return True
+    if machine.lend_kind is not None or ahead.IMAGE not in (machine.gets_ahead or ()):
+        return False
+    return any(image.sha256 == sha256 for image in _images_ahead(session, machine, now))
 
 
 def parts(session: Session, store: ObjectStore, sites: Sites, token: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -525,12 +555,10 @@ def _gets_ahead(report: Poll) -> list[str]:
     return [kind for kind, yes in can.items() if yes]
 
 
-def _prefetch(session: Session, machine: PartnerMachine, store: ObjectStore, now: datetime) -> list[dict[str, Any]]:
-    """The images that the machine should have before it gets a job with them. First those of the jobs that move to it
-    (`krater.compute.moves`), then those of the running clusters that would turn to it if they lost a machine
-    (`cluster_schedule.name_spares`), then those of queued jobs that go to this machine only (`images_ahead`). Until it
-    has one, each answer has a new link."""
-    found = []
+def _images_ahead(session: Session, machine: PartnerMachine, now: datetime) -> list[sif.Sif]:
+    """The images that the machine should have before it gets a job with them, and doesn't have. First those of the jobs
+    that move to it (`krater.compute.moves`), then those of the running clusters that would turn to it if they lost a
+    machine (`cluster_schedule.name_spares`), then those of queued jobs that go only here (`images_ahead`)."""
     clusters_jobs = [
         cluster.members[0]
         for cluster in session.scalars(
@@ -544,9 +572,17 @@ def _prefetch(session: Session, machine: PartnerMachine, store: ObjectStore, now
         )
     ]
     promised = [sif.for_job(job) for job in [*moves.coming_to(session, machine.name), *clusters_jobs]]
+    found: dict[str, sif.Sif] = {}
     for image in [*promised, *images_ahead.for_machine(session, machine, now=now)]:
-        if image is None or image.sha256 in machine.images or any(each["sha256"] == image.sha256 for each in found):
-            continue
+        if image is not None and image.sha256 not in machine.images:
+            found.setdefault(image.sha256, image)
+    return list(found.values())
+
+
+def _prefetch(session: Session, machine: PartnerMachine, store: ObjectStore, now: datetime) -> list[dict[str, Any]]:
+    """`_images_ahead` for the answer to a poll. Until the machine has one, each answer has a new link."""
+    found = []
+    for image in _images_ahead(session, machine, now):
         try:
             url = store.presign_download(image.key, expires=SIF_URL_SECONDS)
         except Exception as exc:  # noqa: BLE001 - as in `_sif`

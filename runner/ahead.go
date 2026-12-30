@@ -64,7 +64,7 @@ func (a *Agent) fetchAhead(m *machine, images []SIF, model *aheadModel) {
 		var items []aheadItem
 		for _, sif := range images[:min(len(images), maxImages)] {
 			if sha256Hex.MatchString(sif.SHA256) && sif.Bytes > 0 && sif.Bytes <= biggestImage {
-				items = append(items, aheadItem{key: sif.SHA256, what: "an image", sif: &sif})
+				items = append(items, aheadItem{key: sif.SHA256, what: "an image", sif: &sif, token: m.token})
 			}
 		}
 		if model != nil && uuidPattern.MatchString(model.ID) && uuidPattern.MatchString(model.Project) && a.Config.SharedGB > 0 {
@@ -120,7 +120,8 @@ func (a *Agent) getAhead(ctx context.Context, item aheadItem) {
 	var bytes int64
 	var err error
 	if item.sif != nil {
-		bytes, err = item.sif.Bytes, a.images.Ahead(ctx, *item.sif)
+		latest := func() SIF { return *a.latestAhead(item).sif }
+		bytes, err = item.sif.Bytes, a.images.Ahead(ctx, latest, a.askImage(item.token))
 	} else {
 		bytes, err = a.modelAhead(ctx, item)
 	}
@@ -156,6 +157,36 @@ func (a *Agent) getAhead(ctx context.Context, item aheadItem) {
 	}
 }
 
+// latestAhead is the item as Krater's latest answer has it, with fresh addresses.
+func (a *Agent) latestAhead(item aheadItem) aheadItem {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, items := range a.ahead.wanted {
+		for _, each := range items {
+			if each.key == item.key {
+				return each
+			}
+		}
+	}
+	return item
+}
+
+// askImage asks Krater where the machine with this token gets an image from. Nil while nobody here passes files on.
+func (a *Agent) askImage(token string) askImage {
+	if !a.share.on() {
+		return nil
+	}
+	return func(ctx context.Context, sha string, failed []string) (from siteAnswer, err error) {
+		err = a.ask(ctx, "source", token, imageAsk{Image: sha, Failed: failed}, &from)
+		return from, err
+	}
+}
+
+type imageAsk struct {
+	Image  string   `json:"image"`
+	Failed []string `json:"failed"`
+}
+
 // askSource asks Krater where this machine gets a model's file from.
 func (a *Agent) askSource(ctx context.Context, token string, q siteAsk) (from siteAnswer, err error) {
 	err = a.ask(ctx, "source", token, q, &from)
@@ -182,18 +213,6 @@ func (a *Agent) ask(ctx context.Context, path, token string, q, out any) error {
 // modelAhead brings the model's large files to the machine's store or the project's shared folder, where the job's runner looks for them
 // (keep_linux.go), and returns their size. The small ones come with the job.
 func (a *Agent) modelAhead(ctx context.Context, item aheadItem) (int64, error) {
-	latest := func() *aheadModel {
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		for _, items := range a.ahead.wanted {
-			for _, each := range items {
-				if each.key == item.key {
-					return each.model
-				}
-			}
-		}
-		return item.model
-	}
 	data, err := (&Syncer{Storage: a.HTTP, Area: "models"}).fetch(ctx, item.model.Manifest)
 	if err != nil {
 		return 0, err
@@ -221,7 +240,7 @@ func (a *Agent) modelAhead(ctx context.Context, item aheadItem) (int64, error) {
 		return 0, err
 	}
 	defer keep.Close()
-	urls := &storedURLs{ask: func(context.Context) (map[string]string, error) { return latest().Files, nil }}
+	urls := &storedURLs{ask: func(context.Context) (map[string]string, error) { return a.latestAhead(item).model.Files, nil }}
 	l := newLoader(a.HTTP, nil, keep, urls, "models")
 	if item.model.Shares {
 		l.site = &site{ask: func(ctx context.Context, q siteAsk) (siteAnswer, error) { return a.askSource(ctx, item.token, q) }}

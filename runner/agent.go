@@ -31,7 +31,7 @@ import (
 // --updates): a change that installed agents need must raise it, or they never get it. The Dockerfile reads this line.
 // Krater compares nothing with it: an agent that is too old for Krater's runner finds that out when the runner doesn't
 // take its job (Agent.misfit).
-const agentVersion = "1.8.0"
+const agentVersion = "1.9.0"
 
 // GPU is one GPU of the machine as nvidia-smi describes it.
 type GPU struct {
@@ -185,7 +185,7 @@ type pollRequest struct {
 	// It can download a model before the job comes (pollAnswer.PrefetchModel).
 	FetchesModels bool `json:"fetches_models"`
 	ModelParts    bool `json:"model_parts"` // also one that is stored in parts
-	// It can pass models on to the site's other machines, and how, once Krater said so (pollAnswer.Share).
+	// It can pass models and images on to the site's other machines, and how, once Krater said so (pollAnswer.Share).
 	SharesModels bool         `json:"shares_models"`
 	Share        *shareReport `json:"share,omitempty"`
 	// Where a machine is that Krater can lend to staging (lend.go); blank: it can't.
@@ -224,7 +224,7 @@ type pollAnswer struct {
 	Relays []int `json:"relays"`
 	// The same for one model.
 	PrefetchModel *aheadModel `json:"prefetch_model"`
-	// Pass models on to the site's other machines. nil: don't.
+	// Pass models and images on to the site's other machines. nil: don't.
 	Share *shareOrder `json:"share"`
 	// Lend the machine to staging, until an answer without it.
 	Lend bool `json:"lend"`
@@ -271,6 +271,7 @@ func (a *Agent) Setup() error {
 		defer a.mu.Unlock()
 		return a.busy == "" && a.open(time.Now())
 	})
+	a.share.images = a.images
 	if err := a.findMachines(); err != nil {
 		return err
 	}
@@ -640,14 +641,12 @@ func (a *Agent) request(m *machine) (pollRequest, []string) {
 	a.look()
 	jobs := a.held(m)
 	var share *shareReport // before the lock: it reads folders
-	if a.Config.SharedGB > 0 {
-		if share = a.share.report(a.addresses()); share != nil {
-			share.Idle = a.idleModels()
-		}
+	if share = a.share.report(a.addresses()); share != nil {
+		share.Idle = a.idleModels()
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	r := pollRequest{SharesModels: a.Config.SharedGB > 0, Share: share, Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, ShellProven: a.proven && a.shells.passed, Jobs: []pollJob{}, Available: a.available(m),
+	r := pollRequest{SharesModels: true, Share: share, Machine: m.ID, CUDA: a.cuda, AgentVersion: agentVersion, ShellProven: a.proven && a.shells.passed, Jobs: []pollJob{}, Available: a.available(m),
 		Clusters: a.clusters.Names(maxClusters), Images: a.images.Names(maxImages), FetchesModels: a.Config.SharedGB > 0, ModelParts: true}
 	if a.loan.here {
 		r.Loan = a.loan.state
@@ -802,8 +801,8 @@ func (a *Agent) poll(ctx context.Context, m *machine) time.Duration {
 	a.relays.order = answer.Relays
 	m.told = m.told || m.saying // and the jobs of this answer have their GPUs
 	a.mu.Unlock()
+	a.share.follow(m.ID, answer.Share, a.addresses())
 	if a.Config.SharedGB > 0 {
-		a.share.follow(m.ID, answer.Share, a.addresses())
 		a.forgetModels(answer.ForgetFiles)
 	}
 	a.fetchAhead(m, answer.Prefetch, answer.PrefetchModel)

@@ -118,19 +118,19 @@ func TestAnImageInAdvanceTakesNoRoomThatAJobNeeds(t *testing.T) {
 	c := f.cache(t)
 	free := int64(10_500)
 	c.Reserve, c.Free = func() int64 { return 10_000 }, func(string) (int64, error) { return free, nil }
-	if err := c.Ahead(t.Context(), f.sif()); !errors.Is(err, errNoRoom) || len(f.asked) != 0 {
+	if err := c.Ahead(t.Context(), f.sif, nil); !errors.Is(err, errNoRoom) || len(f.asked) != 0 {
 		t.Errorf("without room: %v, %d requests", err, len(f.asked))
 	}
 	free = 1 << 30
 	wrong := f.sif()
 	wrong.SHA256 = sumOf([]byte("another"))
-	if err := c.Ahead(t.Context(), wrong); !errors.Is(err, errMismatch) || len(c.Names(9)) != 0 {
+	if err := c.Ahead(t.Context(), func() SIF { return wrong }, nil); !errors.Is(err, errMismatch) || len(c.Names(9)) != 0 {
 		t.Errorf("a wrong file: %v, %v", err, c.Names(9))
 	}
 	if left, _ := filepath.Glob(filepath.Join(c.Dir, "*")); len(left) != 0 {
 		t.Errorf("a wrong file is still here: %v", left)
 	}
-	must(t, c.Ahead(t.Context(), f.sif()))
+	must(t, c.Ahead(t.Context(), f.sif, nil))
 	if len(c.Names(9)) != 1 || len(c.coming) != 0 {
 		t.Errorf("here are %v, coming %v", c.Names(9), c.coming)
 	}
