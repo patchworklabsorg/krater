@@ -6,7 +6,14 @@ import pytest
 import sqlalchemy as sa
 
 from krater.config import get_settings
-from krater.models import ProjectUpdate, RevisionKind, RevisionOutcome, StashArchiveState, StashOutputArchive
+from krater.models import (
+    ProjectStatus,
+    ProjectUpdate,
+    RevisionKind,
+    RevisionOutcome,
+    StashArchiveState,
+    StashOutputArchive,
+)
 from krater.services import budget
 from krater.slack import get_slack_client
 from krater.weave import StubWeaveClient
@@ -74,6 +81,7 @@ def test_the_team_requests_a_topup(client, db_session, project, deferred) -> Non
         project,
         topup="1",
         body="It trains.",
+        links="https://huggingface.co/someone/rover",
         amount="25",
         reason="Two more runs.",
         criteria_read="yes",
@@ -91,6 +99,7 @@ def test_the_team_requests_a_topup(client, db_session, project, deferred) -> Non
     page = client.get(f"/projects/{project.id}")
     assert "Top-up request (in review)" in page.text
     assert "Two more runs." in page.text
+    assert page.text.count('<a href="https://huggingface.co/someone/rover">') == 2  # what is decided, and the update
     assert "Request a top-up" not in page.text  # one at a time
 
 
@@ -263,6 +272,11 @@ def test_the_team_hears_about_published_work_stash_cant_copy(client, db_session,
     db_session.commit()
 
     assert "back up some of your published work" in client.get(f"/projects/{project.id}").text
+    project.status = ProjectStatus.COMPLETED  # no more updates, so no way to list it again
+    db_session.commit()
+    assert "back up some of your published work" not in client.get(f"/projects/{project.id}").text
+    project.status = ProjectStatus.APPROVED
+    db_session.commit()
     login_as(REVIEWER_SUB)
     assert "back up some of your published work" not in client.get(f"/projects/{project.id}").text
 

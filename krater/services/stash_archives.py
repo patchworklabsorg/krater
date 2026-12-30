@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
 import sqlalchemy as sa
@@ -230,7 +231,17 @@ def sync_update(session: Session, update: ProjectUpdate) -> int:
 
 
 def _insert_outputs(session: Session, update: ProjectUpdate) -> int:
-    if not update.links:
+    # A row Stash hasn't been asked about yet will copy the work as it is then, so it covers this update too.
+    waiting = set(
+        session.scalars(
+            sa.select(StashOutputArchive.url).where(
+                StashOutputArchive.project_id == update.project_id,
+                StashOutputArchive.state == StashArchiveState.PENDING,
+            )
+        )
+    )
+    urls = [url for url in update.links or [] if url not in waiting]
+    if not urls:
         return 0
     stmt = (
         insert(StashOutputArchive)
@@ -242,7 +253,7 @@ def _insert_outputs(session: Session, update: ProjectUpdate) -> int:
                     "url": url,
                     "state": StashArchiveState.PENDING,
                 }
-                for url in update.links
+                for url in urls
             ]
         )
         .on_conflict_do_nothing(constraint="uq_stash_output_archives_update_id_url")
@@ -410,13 +421,35 @@ _TEAM_HINTS = {
 }
 
 
+#: What the team reads for published work besides `_TEAM_HINTS`. The team can host the work elsewhere, or tell us.
+_OUTPUT_HINTS = {
+    "private_address": "This link leads to a private network. Send a public URL.",
+    "too_large": "This is larger than our backup takes. Keep it online, and tell a reviewer.",
+}
+_REFUSED_HINT = "We can't copy this address. Send a full public URL."
+
+#: How long the team hears of a link that couldn't be copied, from the update that listed it. A mistyped link that
+#: the team has replaced can't be taken back, so its notice must end by itself.
+OUTPUT_PROBLEM_WINDOW = timedelta(days=30)
+
+
 def output_problems_for_team(session: Session, project: Project) -> list[ArchiveDisplay]:
-    """The published work of the team's last update with links that Stash could not copy because of the link itself.
-    The next update with links replaces the list, so the team isn't told for ever about a link it has replaced."""
-    rows = outputs_for_project(session, project)
-    latest = [row for row in rows if row.update_id == rows[-1].update_id]
-    lines = [(row, display(row)) for row in latest]
-    return [replace(line, detail=_team_hint(row)) for row, line in lines if line.problem_code in _TEAM_HINTS]
+    """The published work Stash couldn't copy for a reason the team can act on: the newest archive of each URL its
+    updates list, for `OUTPUT_PROBLEM_WINDOW`. Listing the URL again replaces the notice with the new archive's."""
+    newest = {row.url: row for row in outputs_for_project(session, project)}
+    since = datetime.now(UTC) - OUTPUT_PROBLEM_WINDOW
+    shown = []
+    for row in newest.values():
+        if row.created_at < since:
+            continue
+        line = display(row)
+        if row.state is StashArchiveState.FAILED:
+            shown.append(replace(line, detail=_REFUSED_HINT))
+        elif line.problem_code in _TEAM_HINTS:
+            shown.append(replace(line, detail=_team_hint(row)))
+        elif line.problem_code in _OUTPUT_HINTS:
+            shown.append(replace(line, detail=_OUTPUT_HINTS[line.problem_code]))
+    return shown
 
 
 def problems_for_team(session: Session, project: Project) -> list[ArchiveDisplay]:

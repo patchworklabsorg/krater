@@ -236,6 +236,10 @@
       <h3>Progress so far</h3>
       <div class="write-up prose">{{ topup.body | markdown }}</div>
     {% endif %}
+    {% if topup.links %}
+      <h3>Published work</h3>
+      <ul class="link-list">{% for link in topup.links %}<li><a href="{{ link }}">{{ link }}</a></li>{% endfor %}</ul>
+    {% endif %}
     <p class="muted">The application below is the approved one, unchanged.</p>
   {% endif %}
   {% if rev %}
@@ -390,7 +394,7 @@
   {% endif %}
   {% if output_problems %}
     <div class="notice notice--warn" role="status">
-      <p><strong>We can't back up some of your published work.</strong> Fix the link{% if can_post_update %}, then list it again in a new update{% endif %}.</p>
+      <p><strong>We can't back up some of your published work.</strong> Fix the link, then list it again in a new update.</p>
       <ul class="archives">
         {% for problem in output_problems %}
           <li>

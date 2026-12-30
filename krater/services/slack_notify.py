@@ -414,6 +414,8 @@ def _review_excerpt(revision: ProjectRevision) -> str:
     text = f"*Why:* {_escape_mrkdwn(_write_up_excerpt(topup.topup_reason or ''))}"
     if topup.body:
         text += f"\n*Progress:* {_escape_mrkdwn(_write_up_excerpt(topup.body))}"
+    if topup.links:
+        text += f"\n*Published work:* {len(topup.links)} on the project page"
     return text
 
 
@@ -1446,6 +1448,20 @@ PROJECT_UPDATE_WINDOW = timedelta(days=3)
 _MAX_UPDATE_EXCERPT_LENGTH = 2500
 
 
+def _published_work(links: list[str]) -> str:
+    """The links of an update, one per line. A link is never cut: what doesn't fit is counted."""
+    lines, used = [], 0
+    for link in links:
+        line = f"• {_escape_mrkdwn(link)}"
+        used += len(line) + 1
+        if used > _MAX_UPDATE_EXCERPT_LENGTH:
+            break
+        lines.append(line)
+    if left := len(links) - len(lines):
+        lines.append(f"and {left} more on the project page")
+    return "\n".join(["*Published work:*", *lines])
+
+
 def _update_message(session: Session, slack_client: SlackClient, update: ProjectUpdate) -> tuple[list[dict], str]:
     project = session.get(Project, update.project_id)
     author = session.get(User, update.author_id)
@@ -1465,10 +1481,7 @@ def _update_message(session: Session, slack_client: SlackClient, update: Project
             body = body[:_MAX_UPDATE_EXCERPT_LENGTH].rstrip() + "…"
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": _escape_mrkdwn(body)}})
     if update.links:
-        published = "\n".join(f"• {_escape_mrkdwn(link)}" for link in update.links)
-        if len(published) > _MAX_UPDATE_EXCERPT_LENGTH:
-            published = published[:_MAX_UPDATE_EXCERPT_LENGTH].rstrip() + "…"
-        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": f"*Published work:*\n{published}"}})
+        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": _published_work(update.links)}})
     if update.is_topup:
         ask = (
             f"*Asks for {format_cents(update.topup_cents or 0)} more:* {_escape_mrkdwn(update.topup_reason or '')}\n"

@@ -144,4 +144,5 @@ def test_an_update_shows_the_published_work(db_session, member, reviewer, weave)
     [message] = slack.messages.values()
     [block] = [b for b in message["blocks"] if "Published work" in json.dumps(b)]
     assert "• https://huggingface.co/someone/rover" in block["text"]["text"]
+    assert block["text"]["text"].endswith("\nand 2 more on the project page")  # no link is cut
     assert len(block["text"]["text"]) < 3000  # Slack's limit for one section

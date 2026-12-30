@@ -118,8 +118,9 @@ Krater archives the project's links in a submission, and every link of a progres
 Published work changes while the project runs, so it has a table of its own (`stash_output_archives`), with one row for
 each update and URL. An update that lists a link again asks for a new archive (`reference.submission` is
 `<project id>/update/<update id>`). Stash shares the files that did not change. A link that is in the update's text too
-gets this row only. The team sees which published work of its last update with links is private or dead, on the project
-page under Progress updates.
+gets this row only, and a link that still waits to be sent gets no second one. Under Progress updates the project page
+tells the team which published work Stash couldn't copy for a reason it can act on (private, dead, on a private network,
+too large, or refused), for 30 days after the update that listed it.
 
 The fields (`repo_url`, `demo_url`, `links`) always count. A link with a user name or password in it
 (`https://user:token@host/`) is refused in a field and left out of text, so Stash never keeps the secret. Krater takes at most 25 links from the text of one

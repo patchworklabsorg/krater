@@ -215,8 +215,8 @@ terminal: `krater update <project> -m "..."` (or `-f notes.md`), and `krater upd
 **Published a dataset, a model or a demo?** Put its link in **Published work** on the update, one per line (`--link`
 in the terminal), as soon as it's online: don't wait for the completion. It stays on your own account, on Hugging Face
 for example, and Patchwork keeps a private backup copy. The link must be public, with no access gate. When the work
-changes, list it again in your next update, and we copy it again. If we can't copy it because the link is private or
-dead, the project page tells you.
+changes, list it again in your next update, and we copy it again. If we can't copy it (a private or dead link, or a
+very large repository), the project page tells you for 30 days.
 
 When you need more budget, choose **Request a top-up**. Say what you've done so far (reviewers read that first, and
 a top-up without it is hard to approve), how much more you need, and what it's for, then tick the Submission
