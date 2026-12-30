@@ -20,7 +20,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
@@ -899,14 +899,26 @@ def job_files(job_id: uuid.UUID, actor: Me, db_session: Db):
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
 
 
-@router.delete("/jobs/{job_id}/files")
-def delete_job_files(job_id: uuid.UUID, actor: Me, db_session: Db, area: Annotated[list[str] | None, Query()] = None):
-    """Delete a finished job's stored `area`s (outputs, checkpoints, logs; all of them when none is given), unless a
-    job still to finish uses them (`krater delete-files`)."""
+def _strings(body: dict, key: str) -> list[str] | None:
+    value = body.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(each, str) for each in value):
+        raise ValidationFailed({key: f"Give {key} as a list of strings."})
+    return value
+
+
+@router.post("/jobs/{job_id}/files/delete")
+def delete_job_files(job_id: uuid.UUID, actor: Me, db_session: Db, body: ApiBody):
+    """Delete some of a finished job's stored files (`krater delete-files`): `{"paths": ["outputs/model.bin",
+    "checkpoints/step-100/"]}` (a folder ends in /), or `{"areas": ["checkpoints"]}`, or `{}` for all of them. Refused
+    while a job still to finish reads any of them (`compute_files.delete_files`)."""
     job = _job(db_session, actor, job_id)
     try:
+        body = body or {}
+        areas, paths = _strings(body, "areas"), _strings(body, "paths")
         gone = compute_files.delete_files(
-            db_session, get_compute_store(), actor, job=job, areas=area, now=datetime.now(UTC)
+            db_session, get_compute_store(), actor, job=job, areas=areas, paths=paths, now=datetime.now(UTC)
         )
     except ValidationFailed as exc:
         db_session.rollback()
@@ -918,7 +930,7 @@ def delete_job_files(job_id: uuid.UUID, actor: Me, db_session: Db, area: Annotat
         db_session.rollback()
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
     db_session.commit()
-    return {"deleted": gone.files, "bytes": gone.bytes, "areas": compute_files.check_areas(area)}
+    return {"deleted": gone.files, "bytes": gone.bytes}
 
 
 # -- Stored files and workspaces (`project_files`, `workspaces`) ---------------------------------------------------

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from datetime import UTC, datetime
 
 import pytest
@@ -280,7 +281,55 @@ def test_the_audit_log_says_what_was_deleted(db_session, login_as, store, done):
     compute_files.delete_files(db_session, store, member, job=done, areas=["logs"], now=NOW)
     compute_files.delete_files(db_session, store, member, job=done, areas=["outputs"], now=NOW)
 
-    assert compute_files.deletion(db_session, done).areas == ("outputs", "logs")
+    assert compute_files.deletion(db_session, done).whole == ("outputs", "logs")
+
+
+def test_files_and_folders_can_be_picked_one_by_one(db_session, project, login_as, store, done):
+    _put(store, done, "checkpoints", "step-3/model.pt", b"333")
+    _put(store, done, "checkpoints", "step-3/optim.pt", b"33")
+    member = actor_for(login_as(MEMBER_SUB))
+
+    gone = compute_files.delete_files(
+        db_session, store, member, job=done, paths=["checkpoints/step-3/", "outputs/model.bin"], now=NOW
+    )
+
+    assert gone == compute_files.Deleted(files=3, bytes=3 + 2 + 4)
+    assert _left(store, done) == {("checkpoints", "step-1.pt"), ("checkpoints", "step-2.pt"), ("logs", "attempt-1.log")}
+    event = db_session.scalars(
+        sa.select(AuditEvent).where(AuditEvent.action == compute_files.AUDIT_JOB_FILES_DELETED)
+    ).one()
+    assert event.payload["areas"] == ["outputs", "checkpoints"] and event.payload["whole_areas"] == ["outputs"]
+    assert event.payload["paths"] == ["outputs/model.bin", "checkpoints/step-3/model.pt", "checkpoints/step-3/optim.pt"]
+    shown = compute_files.deletion(db_session, done)
+    assert shown.whole == ("outputs",) and shown.some
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [["outputs/nope.bin"], ["checkpoints/step-9/"], ["../other/outputs/x"], ["outputs"], []],
+)
+def test_a_path_that_names_nothing_deletes_nothing(db_session, login_as, store, done, paths):
+    with pytest.raises(ValidationFailed) as caught:
+        compute_files.delete_files(db_session, store, actor_for(login_as(MEMBER_SUB)), job=done, paths=paths, now=NOW)
+
+    assert "paths" in caught.value.errors
+    assert len(_left(store, done)) == 4
+
+
+def test_only_the_files_a_queued_job_reads_are_kept_from_a_delete(db_session, project, login_as, store, done):
+    later = _submit(db_session, project, login_as, "eval")
+    later.input_names = [f"job:{done.id}/checkpoints/step-2.pt"]
+    db_session.flush()
+    member = actor_for(login_as(MEMBER_SUB))
+
+    with pytest.raises(InvalidState, match="checkpoints/step-2.pt"):
+        compute_files.delete_files(db_session, store, member, job=done, paths=["checkpoints/"], now=NOW)
+    files = compute_files.list_files(store, member, job=done)
+    assert list(compute_files.readers(db_session, done, files)) == [("checkpoints", "step-2.pt")]
+    gone = compute_files.delete_files(db_session, store, member, job=done, paths=["checkpoints/step-1.pt"], now=NOW)
+
+    assert gone.files == 1
+    assert ("checkpoints", "step-2.pt") in _left(store, done)
 
 
 # -- The job page ----------------------------------------------------------------------------------------------------
@@ -304,7 +353,7 @@ def test_the_job_page_deletes_the_files_ticked(client: TestClient, db_session, p
     assert deleted.status_code == 200
     assert "Deleted 3 stored files" in deleted.text
     assert _left(store, done) == {("outputs", "model.bin")}
-    assert "Its checkpoints, logs were deleted from Krater" in deleted.text
+    assert "Its checkpoints, logs were deleted\n" in deleted.text
     assert "Its logs were deleted from Krater" in deleted.text  # the Output card, not "the command printed nothing"
 
 
@@ -357,16 +406,19 @@ def test_reviewers_see_no_delete_card(client: TestClient, db_session, project, l
 # -- The API (`krater delete-files`) ---------------------------------------------------------------------------------
 
 
-def test_the_api_deletes_some_kinds_or_all(client: TestClient, db_session, project, login_as, store, done):
+def test_the_api_deletes_files_kinds_or_all(client: TestClient, db_session, project, login_as, store, done):
     login_as(MEMBER_SUB)
     db_session.commit()
+    url = f"/api/v1/jobs/{done.id}/files/delete"
 
-    some = client.delete(f"/api/v1/jobs/{done.id}/files?area=logs", headers=_as(MEMBER_SUB))
-    rest = client.delete(f"/api/v1/jobs/{done.id}/files", headers=_as(MEMBER_SUB))
+    one = client.post(url, json={"paths": ["checkpoints/step-1.pt"]}, headers=_as(MEMBER_SUB))
+    kind = client.post(url, json={"areas": ["logs"]}, headers=_as(MEMBER_SUB))
+    rest = client.post(url, json={}, headers=_as(MEMBER_SUB))
 
-    assert some.status_code == 200, some.text
-    assert some.json() == {"deleted": 1, "bytes": 6, "areas": ["logs"]}
-    assert rest.json() == {"deleted": 3, "bytes": 8, "areas": ["outputs", "checkpoints", "logs"]}
+    assert one.status_code == 200, one.text
+    assert one.json() == {"deleted": 1, "bytes": 2}
+    assert kind.json() == {"deleted": 1, "bytes": 6}
+    assert rest.json() == {"deleted": 2, "bytes": 6}
     assert _left(store, done) == set()
 
 
@@ -374,15 +426,98 @@ def test_the_api_refuses_what_it_must(client: TestClient, db_session, project, l
     login_as(MEMBER_SUB)
     login_as(REVIEWER_SUB)
     db_session.commit()
-    base = f"/api/v1/jobs/{done.id}/files"
+    url = f"/api/v1/jobs/{done.id}/files/delete"
 
-    reviewer = client.delete(base, headers=_as(REVIEWER_SUB))
-    unknown = client.delete(f"{base}?area=workspace", headers=_as(MEMBER_SUB))
+    reviewer = client.post(url, json={}, headers=_as(REVIEWER_SUB))
+    unknown = client.post(url, json={"areas": ["workspace"]}, headers=_as(MEMBER_SUB))
+    nothing_there = client.post(url, json={"paths": ["outputs/nope.bin"]}, headers=_as(MEMBER_SUB))
+    not_a_list = client.post(url, json={"paths": "outputs/model.bin"}, headers=_as(MEMBER_SUB))
     done.state = ComputeJobState.RUNNING
     db_session.commit()
-    running = client.delete(base, headers=_as(MEMBER_SUB))
+    running = client.post(url, json={}, headers=_as(MEMBER_SUB))
 
     assert reviewer.status_code == 403
     assert unknown.status_code == 422 and "areas" in unknown.json()["fields"]
+    assert nothing_there.status_code == 422 and "outputs/nope.bin" in nothing_there.json()["fields"]["paths"]
+    assert not_a_list.status_code == 422 and "paths" in not_a_list.json()["fields"]
     assert running.status_code == 409 and "hasn't finished" in running.json()["error"]
     assert len(_left(store, done)) == 4
+
+
+# -- The files page --------------------------------------------------------------------------------------------------
+
+
+def test_the_files_page_opens_folders_and_deletes_what_is_ticked(
+    client: TestClient, db_session, project, login_as, store, done
+):
+    _put(store, done, "checkpoints", "step-3/model.pt", b"333")
+    login_as(MEMBER_SUB)
+    db_session.commit()
+    base = f"/projects/{project.id}/compute/{done.id}/files"
+
+    top = client.get(base)
+    folder = client.get(f"{base}?path=checkpoints")
+    deleted = client.post(
+        f"{base}/delete",
+        data={
+            "csrf_token": get_csrf_token(folder.text),
+            "folder": "checkpoints",
+            "paths": ["checkpoints/step-1.pt", "checkpoints/step-3/"],
+            "confirm": "on",
+        },
+        follow_redirects=False,
+    )
+
+    assert top.status_code == 200
+    assert [value for value in ('value="outputs/"', 'value="checkpoints/"', 'value="logs/"') if value in top.text] == [
+        'value="outputs/"',
+        'value="checkpoints/"',
+        'value="logs/"',
+    ]
+    assert 'value="checkpoints/step-3/"' in folder.text and 'value="checkpoints/step-2.pt"' in folder.text
+    assert "?path=checkpoints/step-3" in folder.text  # a folder opens
+    assert f"/compute/{done.id}/files/checkpoints/step-2.pt" in folder.text  # a file downloads
+    assert deleted.status_code == 303 and deleted.headers["location"] == f"{base}?path=checkpoints"
+    assert _left(store, done) == {("outputs", "model.bin"), ("checkpoints", "step-2.pt"), ("logs", "attempt-1.log")}
+    after = client.get(deleted.headers["location"])
+    assert "Deleted 2 stored files" in after.text and "Some of its files were deleted" in after.text
+
+
+def test_the_files_page_greys_out_what_a_queued_job_reads(
+    client: TestClient, db_session, project, login_as, store, done
+):
+    later = _submit(db_session, project, login_as, "eval")
+    later.input_names = [f"job:{done.id}/checkpoints/step-2.pt"]
+    login_as(MEMBER_SUB)
+    db_session.commit()
+    base = f"/projects/{project.id}/compute/{done.id}/files"
+
+    top = html.unescape(client.get(base).text)
+    folder = html.unescape(client.get(f"{base}?path=checkpoints").text)
+
+    assert "disabled" in _box(top, "checkpoints/") and "Some of it is read by" in top
+    assert "disabled" not in _box(top, "outputs/")
+    assert "disabled" in _box(folder, "checkpoints/step-2.pt") and "It is read by" in folder
+    assert "disabled" not in _box(folder, "checkpoints/step-1.pt")
+
+
+def _box(page: str, path: str) -> str:
+    """The tick box's tag of `path` on a files page."""
+    return re.search(rf'<input type="checkbox" name="paths" value="{re.escape(path)}"[^>]*>', page)[0]
+
+
+def test_the_files_page_has_no_boxes_for_a_running_job_or_a_reviewer(
+    client: TestClient, db_session, project, login_as, store, done
+):
+    done.state = ComputeJobState.RUNNING
+    login_as(MEMBER_SUB)
+    db_session.commit()
+    base = f"/projects/{project.id}/compute/{done.id}/files"
+
+    running = html.unescape(client.get(base).text)
+    login_as(REVIEWER_SUB)
+    reviewer = client.get(base)
+
+    assert "hasn't finished" in running and 'name="paths"' not in running
+    assert 'value="outputs/"' not in running and "outputs/</a>" in running
+    assert reviewer.status_code == 403

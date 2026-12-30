@@ -272,7 +272,7 @@
     <p class="muted">Boxes have no command output; SSH in to see what's running. The runner's own log (saves and
       restores of <code>/workspace</code>) appears here within a minute of it starting.</p>
   {% else %}
-    <p class="muted">{% if files_deleted and "logs" in files_deleted.areas %}Its logs were deleted from Krater's storage.{% elif job.state.value in ("succeeded", "failed", "cancelled") and own_trouble %}Nothing: no log of it reached Krater.{% elif job.state.value in ("succeeded", "failed", "cancelled") %}Nothing: the command printed nothing that reached Krater.{% else %}Nothing yet. {% if preparing %}{{ preparing }} {% endif %}The output appears here within a minute of the command starting.{% endif %}</p>
+    <p class="muted">{% if files_deleted and "logs" in files_deleted.whole %}Its logs were deleted from Krater's storage.{% elif job.state.value in ("succeeded", "failed", "cancelled") and own_trouble %}Nothing: no log of it reached Krater.{% elif job.state.value in ("succeeded", "failed", "cancelled") %}Nothing: the command printed nothing that reached Krater.{% else %}Nothing yet. {% if preparing %}{{ preparing }} {% endif %}The output appears here within a minute of the command starting.{% endif %}</p>
   {% endif %}
 </section>
 
@@ -389,6 +389,7 @@
     <code>$KRATER_CHECKPOINT_DIR</code> (every {{ job.checkpoint_upload_minutes or checkpoint_upload_default }} minutes and at exit),
     and its output logs. A link works for 15 minutes after you click it.
     From a terminal: <code>krater download {{ job.id }}</code>.
+    {% if files %}<a href="/projects/{{ project.id }}/compute/{{ job.id }}/files">Open them by folder{% if can_delete_files and not delete_blocked %}, and delete some{% endif %}</a>.{% endif %}
   </p>
   {% if own_trouble %}<p><span class="badge badge--warn">{{ own_trouble.label }}</span> {{ own_trouble.text }}</p>{% endif %}
   {% if files %}
@@ -414,8 +415,9 @@
     <p class="muted">{{ "Krater has none of its files." if own_trouble else "It left none." if job.state.value in ("succeeded", "failed", "cancelled") else "None yet." }}</p>
   {% endif %}
   {% if files_deleted %}
-    <p class="muted">Its {{ files_deleted.areas | join(", ") }} were deleted from Krater's storage
-      ({{ files_deleted.last_at | when }}).</p>
+    <p class="muted">
+      {% if files_deleted.whole %}Its {{ files_deleted.whole | join(", ") }} were deleted{% if files_deleted.some %}, and some of its other files{% endif %}{% else %}Some of its files were deleted{% endif %}
+      from Krater's storage ({{ files_deleted.last_at | when }}).</p>
   {% endif %}
 </section>
 
@@ -453,7 +455,9 @@
       <label class="choice"><input type="checkbox" name="confirm" required> I understand these files can't be brought back</label>
       <button type="submit" class="button button--danger">Delete files</button>
     </form>
-    <p class="muted">From a terminal: <code>krater delete-files {{ job.id }}</code>.</p>
+    <p class="muted">To delete only some files or folders, such as older checkpoints, tick them on
+      <a href="/projects/{{ project.id }}/compute/{{ job.id }}/files">its files page</a>. From a terminal:
+      <code>krater delete-files {{ job.id }}</code>, or <code>krater delete-files {{ job.id }} checkpoints/step-*</code>.</p>
   {% endif %}
 </section>
 {% endif %}

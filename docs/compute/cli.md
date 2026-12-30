@@ -34,6 +34,7 @@ krater ssh <job> -- -L 8888:localhost:8888
 krater ssh <job>                       # a terminal in your own running job; --machine 2 for another one of several
 krater download <job> results/         # outputs, checkpoints and logs, under results/<kind>/ (--skip-existing)
 krater delete-files <job>              # delete a finished job's stored files for good (--only checkpoints)
+krater delete-files <job> 'checkpoints/step-[1-4]*' outputs/tmp/   # or only some files and folders
 krater open <job|project>              # the web page, in your browser
 krater secrets set <project> HF_TOKEN
 krater models fetch <project> Qwen/Qwen3-8B   # before a job needs it; `models list` shows how far it is
@@ -330,9 +331,13 @@ fetching fresh URLs when they run out), then symlinks, and gives folders their m
 absolute one, or one that would land outside the folder through an existing symlink is skipped. Where a symlink
 can't be made (Windows without developer mode) it writes `NAME.symlink` saying where it pointed.
 
-`krater delete-files <job>` lists the job's files (`GET /jobs/{id}/files`), says how many of each kind go and asks
-(`--yes` doesn't), then calls `DELETE /jobs/{id}/files?area=outputs&area=checkpoints&area=logs`, with only the
-`--only` kinds when given; `--machine N` picks one machine of a job on several. Krater answers 409 while the job hasn't
+`krater delete-files <job> [PATH ...]` lists the job's files (`GET /jobs/{id}/files`), says how many of each kind go
+and asks (`--yes` doesn't), then calls `POST /jobs/{id}/files/delete`: `{"areas": [...]}` for whole kinds (the
+`--only` ones, all three by default), or `{"paths": [...]}` with each file that the PATHs matched. A PATH is laid out as
+`krater download` writes them: `outputs/model.bin`, a folder ending in / (`checkpoints/step-100/`), or a shell-style
+pattern, matched on the terminal, whose `*` also crosses folders (`checkpoints/step-*`). One that matches nothing stops
+it before anything is deleted. The server takes up to 10,000 paths, each a file or a folder ending in /, and answers
+422 for one that names nothing. `--machine N` picks one machine of a job on several. Krater answers 409 while the job hasn't
 finished or its machine hasn't been given back, while a job still to finish reads the kinds asked for
 (`--checkpoints-from`, a `job:ID/...` input), and once the project has finished
 (`krater.services.compute_files.delete_files`). For a job on several machines, it deletes one machine's files: machine

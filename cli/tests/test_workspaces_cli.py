@@ -3,6 +3,7 @@ fake Krater."""
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 
@@ -72,13 +73,13 @@ class WorkspaceFake(Fake):
             },
         ]
         self.deleted: list[str] = []
-        self.deleted_job_files: list[str] = []  # the query of each `DELETE /jobs/JOB/files`
+        self.deleted_job_files: list[dict] = []  # the body of each `POST /jobs/JOB/files/delete`
 
     def api(self, request: httpx.Request, path: str) -> httpx.Response:
         base = f"/projects/{PROJECT}/workspaces"
-        if path.partition("?")[0] == f"/jobs/{JOB}/files" and request.method == "DELETE":
-            self.deleted_job_files.append(request.url.query.decode())
-            return httpx.Response(200, json={"deleted": 1, "bytes": 4, "areas": ["checkpoints"]})
+        if path == f"/jobs/{JOB}/files/delete" and request.method == "POST":
+            self.deleted_job_files.append(json.loads(request.content))
+            return httpx.Response(200, json={"deleted": 1, "bytes": 4})
         if path == base:
             return httpx.Response(200, json={"workspaces": self.workspaces})
         if path == f"{base}/{WS}/files":
@@ -290,8 +291,8 @@ def test_delete_files_says_what_goes_asks_and_deletes_only_the_kinds_given(http,
     assert declined == 1 and said[0] == "Nothing deleted."
     assert done == 0
     assert asked[0].startswith("Delete 1 checkpoints (4 B) of job ")
-    assert fake.deleted_job_files == ["area=checkpoints"]
-    assert said[-1] == "Deleted 1 stored files (4 B)."
+    assert fake.deleted_job_files == [{"areas": ["checkpoints"]}]
+    assert said[-1] == "Deleted 1 stored file (4 B)."
 
 
 def test_delete_files_with_nothing_stored_deletes_nothing(http, fake) -> None:
@@ -314,3 +315,39 @@ def test_delete_files_of_a_job_on_several_machines_names_the_machine(http, fake)
     run(["delete-files", JOB], http=http, say=lambda _: None, prompt=lambda q: asked.append(q) or "n")
 
     assert "of machine 1 of job" in asked[0] and "the other machines' files stay" in asked[0]
+
+
+def _checkpoints(fake) -> None:
+    fake.files_listed = [
+        {"area": "checkpoints", "name": f"step-{n}/model.pt", "size_bytes": n, "url": f"https://store.test/{n}"}
+        for n in (100, 200, 300)
+    ] + [{"area": "outputs", "name": "model.bin", "size_bytes": 5, "url": "https://store.test/m"}]
+
+
+@pytest.mark.parametrize(
+    ("paths", "sent"),
+    [
+        (["outputs/model.bin"], ["outputs/model.bin"]),
+        (["checkpoints/step-100/"], ["checkpoints/step-100/model.pt"]),
+        (["checkpoints/step-[12]*"], ["checkpoints/step-100/model.pt", "checkpoints/step-200/model.pt"]),
+        (["checkpoints/step-1*/", "outputs/model.bin"], ["checkpoints/step-100/model.pt", "outputs/model.bin"]),
+    ],
+)
+def test_delete_files_takes_files_folders_and_patterns(http, fake, paths, sent) -> None:
+    _checkpoints(fake)
+    _login(http, [])
+
+    assert run(["delete-files", JOB, *paths, "--yes"], http=http, say=lambda _: None) == 0
+
+    assert sorted(fake.deleted_job_files[0]["paths"]) == sent
+
+
+def test_delete_files_says_when_a_path_names_nothing(http, fake) -> None:
+    _checkpoints(fake)
+    _login(http, [])
+    said: list[str] = []
+
+    assert run(["delete-files", JOB, "checkpoints/step-9*", "--yes"], http=http, say=said.append) == 2
+
+    assert "nothing stored at checkpoints/step-9*" in said[-1]
+    assert fake.deleted_job_files == []

@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+
+{% block title %}Files: {{ job.whole.name }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/projects/{{ project.id }}/compute/{{ job.id }}">&larr; {{ job.whole.name }}</a>
+    <h1>Its files{% if job.cluster %} on machine {{ job.cluster_number }}{% endif %}</h1>
+    <p class="page-subtitle">
+      What the job stored in Krater: its outputs, checkpoints and logs. Open a folder to see what is in it, click a file
+      to download it (the link works for 15 minutes){% if can_delete and not delete_blocked %}, or tick files and
+      folders to delete them{% endif %}.
+      <a href="/projects/{{ project.id }}/files">All of the project's stored files</a>.
+    </p>
+  </div>
+</div>
+
+<dl class="stats stats--compact">
+  <div class="stat"><dt>Files</dt><dd>{{ "{:,}".format(file_count) }}</dd></div>
+  <div class="stat"><dt>Stored</dt><dd>{{ stored_bytes | filesize }}</dd></div>
+</dl>
+
+{% if files_deleted %}
+  <p class="muted">
+    {% if files_deleted.whole %}Its {{ files_deleted.whole | join(", ") }} were deleted{% if files_deleted.some %}, and some of its other files{% endif %}{% else %}Some of its files were deleted{% endif %}
+    from Krater's storage ({{ files_deleted.last_at | when }}).
+  </p>
+{% endif %}
+
+<section class="card" id="files">
+  <div class="card-head">
+    <h2>
+      <nav aria-label="Folder" class="breadcrumbs">
+        {% if crumbs %}<a href="?">Files</a>{% else %}Files{% endif %}
+        {% for crumb in crumbs %} / {% if loop.last %}<span aria-current="page">{{ crumb.name }}</span>{% else %}<a href="?path={{ crumb.path | urlencode }}">{{ crumb.name }}</a>{% endif %}{% endfor %}
+      </nav>
+    </h2>
+  </div>
+  {% if file_count and not crumbs %}{% include "compute/_download_all.html" %}{% endif %}
+  {% if delete_blocked %}<p class="muted">{{ delete_blocked }}</p>{% endif %}
+
+  {% if rows %}
+    {% set selectable = can_delete and not delete_blocked %}
+    {% if selectable %}
+    <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/files/delete" class="form" data-file-select>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="folder" value="{{ folder }}">
+    {% endif %}
+    <div class="table-scroll">
+      <table class="table">
+        <thead>
+          <tr>
+            {% if selectable %}
+              <th scope="col" class="cell-check">
+                <input type="checkbox" data-role="all" aria-label="Select everything in this folder" hidden>
+              </th>
+            {% endif %}
+            <th scope="col">Name</th>
+            <th scope="col" class="num">Size</th>
+            <th scope="col">Modified</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            <tr>
+              {% if selectable %}
+                <td class="cell-check">
+                  <input type="checkbox" name="paths" value="{{ row.path }}" data-bytes="{{ row.size_bytes }}"
+                         data-files="{{ row.files }}" aria-label="Select {{ row.name }}"{% if row.readers %} disabled{% endif %}>
+                </td>
+              {% endif %}
+              <td class="cell-title">
+                {% if row.kind == "dir" %}
+                  <a href="?path={{ row.path.rstrip('/') | urlencode }}">{{ row.name }}/</a>
+                  <span class="cell-sub">{{ "{:,}".format(row.files) }} {{ "file" if row.files == 1 else "files" }}</span>
+                {% else %}
+                  <a href="/projects/{{ project.id }}/compute/{{ job.id }}/files/{{ row.area }}/{{ row.file | urlencode }}" rel="nofollow">{{ row.name }}</a>
+                {% endif %}
+                {% if row.readers %}
+                  <span class="cell-sub">{% if row.kind == "dir" %}Some of it is{% else %}It is{% endif %} read by
+                    {% for other in row.readers[:3] %}<a href="/projects/{{ project.id }}/compute/{{ other.id }}">{{ other.whole.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% if row.readers | length > 3 %} and more{% endif %},
+                    which hasn't finished{% if row.kind == "dir" %}: open it to choose the rest{% endif %}.</span>
+                {% endif %}
+              </td>
+              <td class="num">{{ row.size_bytes | filesize }}</td>
+              <td class="nowrap">{{ row.modified | when if row.modified else "" }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if more %}<p class="muted">Showing the first {{ rows | length }} of {{ "{:,}".format(more + rows | length) }}. <code>krater delete-files</code> takes patterns such as <code>checkpoints/step-*</code>.</p>{% endif %}
+    {% if selectable %}
+      <div class="selection-bar">
+        <span data-role="summary" role="status">Tick files or folders to delete them.</span>
+        <label class="choice"><input type="checkbox" name="confirm" required> I understand these files can't be brought back</label>
+        <button type="submit" class="button button--danger" data-role="delete">Delete selected</button>
+      </div>
+      <p class="muted">Krater keeps no other copy: download anything you want to keep first. Shift-click a second box
+        to tick everything between. From a terminal: <code>krater delete-files {{ job.id }} checkpoints/step-*</code>.</p>
+    </form>
+    {% endif %}
+  {% elif files_error %}
+    <p class="notice notice--warn" role="alert">Storage didn't answer; reload in a minute.</p>
+  {% else %}
+    <p class="muted">{% if crumbs %}Nothing in this folder. <a href="?">Back to the top</a>.{% else %}Krater has none of its files.{% endif %}</p>
+  {% endif %}
+</section>
+{% endblock %}
+
+{% block scripts %}{% if file_count %}<script src="/static/js/download-all.js" defer></script>{% endif %}{% if can_delete and not delete_blocked and rows %}<script src="/static/js/file-select.js" defer></script>{% endif %}{% endblock %}

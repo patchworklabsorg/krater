@@ -14,6 +14,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Annotated
+from urllib.parse import quote as url_quote
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
@@ -1450,6 +1451,111 @@ def _delete_context(session: Session, actor: Actor, job: ComputeJob) -> dict:
     }
 
 
+#: The most rows a folder of a job's files shows on its page; `krater download` gets everything.
+JOB_FILE_ROWS_SHOWN = 2000
+
+
+def _job_file_rows(
+    files: list[compute_files.JobFile], folder: str, readers: dict[tuple[str, str], list[ComputeJob]]
+) -> list[dict]:
+    """What is directly in `folder` of a job's files ("" is the top, with a folder for each kind): subfolders with how
+    many files and bytes are under each, then files. Each row has the jobs still to finish that read it or something
+    under it: those can't be deleted now."""
+    prefix = f"{folder}/" if folder else ""
+    dirs: dict[str, dict] = {}
+    others = []
+    for f in files:
+        path = compute_files.path_of(f)
+        if not path.startswith(prefix):
+            continue
+        name, sep, _ = path[len(prefix) :].partition("/")
+        users = readers.get((f.area, f.name), [])
+        if sep:
+            row = dirs.setdefault(
+                name,
+                {
+                    "kind": "dir",
+                    "name": name,
+                    "path": prefix + name + "/",
+                    "files": 0,
+                    "size_bytes": 0,
+                    "modified": None,
+                    "readers": [],
+                },
+            )
+            row["files"] += 1
+            row["size_bytes"] += f.size_bytes
+            if f.modified and (row["modified"] is None or f.modified > row["modified"]):
+                row["modified"] = f.modified
+            row["readers"] += [job for job in users if job not in row["readers"]]
+            continue
+        others.append(
+            {
+                "kind": "file",
+                "name": name,
+                "path": path,
+                "area": f.area,
+                "file": f.name,
+                "files": 1,
+                "size_bytes": f.size_bytes,
+                "modified": f.modified,
+                "readers": users,
+            }
+        )
+    by_name = lambda row: row["name"].casefold()  # noqa: E731
+    top = [dirs[area] for area in compute_files.AREAS if area in dirs] if not folder else []
+    return top or sorted(dirs.values(), key=by_name) + sorted(others, key=by_name)
+
+
+@router.get("/projects/{project_id}/compute/{job_id}/files")
+def job_files_page(
+    request: Request,
+    project_id: uuid.UUID,
+    job_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],  # it shows and signs the job's files
+    path: str = "",
+):
+    """A job's stored files a folder at a time (`?path=checkpoints/step-100`), to download, or to tick and delete."""
+    _require_compute()
+    project = _project(db_session, actor, project_id)
+    job = _job(db_session, project, job_id)
+    compute_files.require_read(actor, project)
+    folder = path.strip("/")
+    files, files_error = [], False
+    try:
+        files = compute_files.list_files(get_compute_store(), actor, job=job)
+    except StorageError:
+        files_error = True
+    can_delete = compute_files.can_delete(actor, project) and bool(files)
+    blocked = compute_files.not_yet(job) if can_delete else None
+    readers = compute_files.readers(db_session, job, files) if can_delete and blocked is None else {}
+    rows = _job_file_rows(files, folder, readers)
+    parts = folder.split("/") if folder else []
+    crumbs = [{"name": part, "path": "/".join(parts[: i + 1])} for i, part in enumerate(parts)]
+    return templates.TemplateResponse(
+        request,
+        "compute/job_files.html",
+        {
+            "project": project,
+            "job": job,
+            "folder": folder,
+            "crumbs": crumbs,
+            "rows": rows[:JOB_FILE_ROWS_SHOWN],
+            "more": max(0, len(rows) - JOB_FILE_ROWS_SHOWN),
+            "file_count": len(files),
+            "stored_bytes": sum(f.size_bytes for f in files),
+            "files_error": files_error,
+            "can_delete": can_delete,
+            "delete_blocked": blocked,
+            "files_deleted": compute_files.deletion(db_session, job),
+            "download_url": f"/projects/{project.id}/compute/{job.id}/downloads",
+            "download_name": _file_name(job.name, job.id),
+            "download_kinds": [area for area in compute_files.AREAS if any(f.area == area for f in files)],
+        },
+    )
+
+
 @router.post("/projects/{project_id}/compute/{job_id}/files/delete", dependencies=[Depends(verify_csrf_token)])
 def delete_job_files(
     request: Request,
@@ -1458,14 +1564,22 @@ def delete_job_files(
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
     areas: Annotated[list[str], Form()] = [],  # noqa: B006 - FastAPI copies a form default
+    paths: Annotated[list[str], Form()] = [],  # noqa: B006
+    folder: Annotated[str | None, Form()] = None,  # posted from the files page: go back to that folder
     confirm: Annotated[str, Form()] = "",
 ):
-    """Delete some or all of a finished job's outputs, checkpoints and logs (`compute_files.delete_files`)."""
+    """Delete a finished job's outputs, checkpoints and logs: whole kinds from the job page (`areas`), or the files and
+    folders ticked on its files page (`paths`). `compute_files.delete_files` has the rules."""
     _require_compute()
     project = _project(db_session, actor, project_id)
     job = _job(db_session, project, job_id)
-    back = f"/projects/{project.id}/compute/{job.id}#files"
-    if not areas:
+    if folder is None:
+        back = f"/projects/{project.id}/compute/{job.id}#files"
+    else:
+        back = f"/projects/{project.id}/compute/{job.id}/files" + (
+            f"?path={url_quote(folder.strip('/'))}" if folder else ""
+        )
+    if not areas and not paths:
         flash(request, "Choose which of its files to delete.", "error")
         return RedirectResponse(back, status_code=303)
     if confirm != "on":
@@ -1473,7 +1587,13 @@ def delete_job_files(
         return RedirectResponse(back, status_code=303)
     try:
         gone = compute_files.delete_files(
-            db_session, get_compute_store(), actor, job=job, areas=areas, now=datetime.now(UTC)
+            db_session,
+            get_compute_store(),
+            actor,
+            job=job,
+            areas=areas or None,
+            paths=paths or None,
+            now=datetime.now(UTC),
         )
     except (InvalidState, ValidationFailed) as exc:
         db_session.rollback()
@@ -1481,7 +1601,8 @@ def delete_job_files(
         flash(request, message, "error")
         return RedirectResponse(back, status_code=303)
     db_session.commit()
-    flash(request, f"Deleted {gone.files:,} stored files ({format_size(gone.bytes)}) of {job.whole.name}.", "success")
+    noun = "file" if gone.files == 1 else "files"
+    flash(request, f"Deleted {gone.files:,} stored {noun} ({format_size(gone.bytes)}) of {job.whole.name}.", "success")
     return RedirectResponse(back, status_code=303)
 
 

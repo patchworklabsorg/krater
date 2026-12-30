@@ -276,6 +276,60 @@ def check_areas(areas: list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
     return tuple(area for area in AREAS if area in areas)
 
 
+#: The most paths one delete names: a page posts what is ticked in one folder, `krater delete-files` what it matched.
+MAX_PATHS = 10_000
+
+
+def _reads(other: ComputeJob, job: ComputeJob, area: str, name: str) -> bool:
+    """Whether `other` reads `job`'s file `name` of `area`: as an input, or among the checkpoints it starts from."""
+    if other.id == job.id:
+        return False
+    if area == "checkpoints" and str(job.id) in (other.checkpoint_sources or ()):
+        return True
+    for each in other.input_names or ():
+        ref = job_refs.parse(each)
+        if ref is not None and ref.job == str(job.id) and ref.area == area and ref.picks(name):
+            return True
+    return False
+
+
+def readers(session: Session, job: ComputeJob, files: list[JobFile]) -> dict[tuple[str, str], list[ComputeJob]]:
+    """For each of `files` that a job still to finish reads, those jobs (once each): what can't be deleted now."""
+    unfinished = _unfinished(session, job.project_id)
+    found = {}
+    for f in files:
+        if users := _one_each([other for other in unfinished if _reads(other, job, f.area, f.name)]):
+            found[(f.area, f.name)] = users
+    return found
+
+
+def path_of(f: JobFile) -> str:
+    """How a page and `krater delete-files` name a file: its area, then its name (`checkpoints/step-100/model.pt`)."""
+    return f"{f.area}/{f.name}"
+
+
+def pick(files: list[JobFile], paths: list[str] | tuple[str, ...]) -> list[JobFile]:
+    """The files that `paths` name: a file's path, a folder's ending in "/" (`checkpoints/step-100/`), or a whole area
+    (`logs/`). Raises `ValidationFailed` for a path that names nothing, so a typo deletes nothing."""
+    if not paths:
+        raise ValidationFailed({"paths": "Choose the files to delete."})
+    if len(paths) > MAX_PATHS:
+        raise ValidationFailed({"paths": f"Choose at most {MAX_PATHS:,} at once."})
+    chosen: dict[str, JobFile] = {}
+    missing = []
+    for path in paths:
+        if not isinstance(path, str) or not path:
+            raise ValidationFailed({"paths": "Name each file as a string, such as outputs/model.bin."})
+        hits = [f for f in files if path_of(f) == path or (path.endswith("/") and path_of(f).startswith(path))]
+        if not hits:
+            missing.append(path)
+        chosen.update((path_of(f), f) for f in hits)
+    if missing:
+        shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+        raise ValidationFailed({"paths": f"The job has nothing stored at {shown}."})
+    return sorted(chosen.values(), key=lambda f: (AREAS.index(f.area), f.name))
+
+
 @dataclass(frozen=True)
 class Deleted:
     files: int
@@ -286,12 +340,13 @@ class Deleted:
 class Deletion:
     """What the team deleted of the job, from the audit log: what its page says instead of "it left none"."""
 
-    areas: tuple[str, ...]  # in `AREAS`' order
+    whole: tuple[str, ...]  # the kinds deleted entirely, in `AREAS`' order
+    some: bool  # and some files of other kinds
     last_at: datetime
 
 
 def deletion(session: Session, job: ComputeJob) -> Deletion | None:
-    """The kinds of the job's files that were deleted (`delete_files`), and when last; None if none were."""
+    """What of the job's files was deleted (`delete_files`), and when last; None if nothing was."""
     rows = session.execute(
         sa.select(AuditEvent.payload, AuditEvent.created_at).where(
             AuditEvent.project_id == job.project_id,
@@ -301,8 +356,9 @@ def deletion(session: Session, job: ComputeJob) -> Deletion | None:
     ).all()
     if not rows:
         return None
-    areas = {area for payload, _ in rows for area in payload.get("areas", ())}
-    return Deletion(tuple(area for area in AREAS if area in areas), max(at for _, at in rows))
+    whole = {area for payload, _ in rows for area in payload.get("whole_areas", ())}
+    some = any(set(payload.get("areas", ())) - whole for payload, _ in rows)
+    return Deletion(tuple(area for area in AREAS if area in whole), some, max(at for _, at in rows))
 
 
 def delete_files(
@@ -312,11 +368,13 @@ def delete_files(
     *,
     job: ComputeJob,
     areas: list[str] | tuple[str, ...] | None = None,
+    paths: list[str] | tuple[str, ...] | None = None,
     now: datetime,
 ) -> Deleted:
-    """Delete the job's stored `areas` (all of outputs, checkpoints and logs when none is given), by its team or an
-    admin, once it has finished and while its project goes on. Refused while a job still to run reads them. They are
-    gone for good: Krater keeps no other copy. Writes an `AuditEvent`; the caller commits."""
+    """Delete some of the job's stored files: those `paths` names (`pick`), else all of `areas` (all of outputs,
+    checkpoints and logs when neither is given). By its team or an admin, once it has finished and while its project
+    goes on. Refused, and nothing deleted, while a job still to finish reads any of them. They are gone for good:
+    Krater keeps no other copy. Writes an `AuditEvent`; the caller commits."""
     project = job.project
     if not can_read(actor, project):
         raise NotAllowed("Only the project's team and admins can delete a job's files.")
@@ -324,21 +382,33 @@ def delete_files(
         on = project.files_delete_on
         until = f" until Krater deletes them on {on:%B} {on.day}, {on.year}" if on else ""
         raise InvalidState(f"The project has finished, so its files stay as they are{until}.")
-    chosen = check_areas(areas)
+    if paths is not None and areas:
+        raise ValidationFailed({"paths": "Name either files or kinds of files, not both."})
+    kinds = check_areas(areas) if paths is None else AREAS
     # As `workspaces.delete` does. A job queued from now on finds the files gone at submit (`compute_inputs.resolve`);
     # one whose submit read them just before fails when it starts, as with a deleted input.
     session.refresh(job, with_for_update=True)
     if (why := not_yet(job)) is not None:
         raise InvalidState(why)
-    if users := used_by(session, job, chosen):
+    # The keys come from the listing, never from the request: a path can only reach a file this job has.
+    stored = [f for f in list_files(store, actor, job=job) if f.area in kinds]
+    chosen = pick(stored, paths) if paths is not None else stored
+    if read := readers(session, job, chosen):
+        users = _one_each([other for jobs in read.values() for other in jobs])
         named = ", ".join(f"{other.whole.name} ({other.whole.state.value})" for other in users[:3])
         more = f" and {len(users) - 3} more" if len(users) > 3 else ""
-        raise InvalidState(f"Jobs still to finish use these files: {named}{more}. Delete them once those have ended.")
-    objects = [item for area in chosen for item in store.list_prefix(prefix(job, area))]
-    for item in objects:
-        store.delete(item.key)
-    stored_usage.forget_stored(store, project.id, [item.key for item in objects])
-    gone = Deleted(len(objects), sum(item.size_bytes for item in objects))
+        files = ", ".join(f"{area}/{name}" for area, name in list(read)[:3]) + (" ..." if len(read) > 3 else "")
+        raise InvalidState(
+            f"Jobs still to finish read some of these files ({files}): {named}{more}. Delete them once those have "
+            "ended, or leave those files out."
+        )
+    keys = [prefix(job, f.area) + f.name for f in chosen]
+    for key in keys:
+        store.delete(key)
+    stored_usage.forget_stored(store, project.id, keys)
+    gone = Deleted(len(chosen), sum(f.size_bytes for f in chosen))
+    touched = [area for area in AREAS if any(f.area == area for f in chosen)]
+    left = {f.area for f in stored if f not in chosen}
     audit.record(
         session,
         actor,
@@ -347,7 +417,11 @@ def delete_files(
         payload={
             "job_id": str(job.id),
             "name": job.whole.name,
-            "areas": list(chosen),
+            "areas": touched,
+            # Kinds of which nothing is left: the job page says these were deleted.
+            "whole_areas": [area for area in touched if area not in left],
+            # The first ones, for whoever reads the log: a folder can hold thousands.
+            "paths": [path_of(f) for f in chosen[:100]],
             "objects": gone.files,
             "bytes": gone.bytes,
             "at": now.isoformat(),

@@ -935,15 +935,26 @@ jobs' uploads fail: delete workspaces, inputs and finished jobs' files you no lo
 definition files count for new builds and for inputs you upload, and never stop a running job's uploads.
 
 <a id="delete-job-files"></a>
-**Deleting a job's files.** Once a job has finished, its team can delete its outputs, checkpoints and logs, all of them
-or only some kinds: **Delete files** on the job's page, or `krater delete-files <job>` (`--only checkpoints` for just
-those; give `--only` again for another kind). They are gone for good, and the project's storage is free at once. Krater
-refuses:
+**Deleting a job's files.** Once a job has finished, its team can delete its outputs, checkpoints and logs. They are
+gone for good, and the project's storage is free at once.
+
+- **Whole kinds:** **Delete files** on the job's page, or `krater delete-files <job>` (`--only checkpoints` for just
+  those; give `--only` again for another kind).
+- **Some files or folders**, such as all but the newest checkpoints: open **its files page** from the job's page. Open
+  folders to see what is in them, tick files and folders (the box at the top ticks the whole folder, and shift-click
+  ticks every box between two), then **Delete selected**. From a terminal, name them as `krater download` lays them
+  out, a folder ending in `/`, or a pattern in quotes:
+
+```bash
+krater delete-files <job> outputs/tmp/ 'checkpoints/step-[1-4]*'
+```
+
+Krater refuses, and deletes nothing of what you chose:
 
 - while the job is queued, running or stopped: it still uploads them, or needs them to go on. Also for a few minutes
   after it ends, until its machine is given back;
-- while a job still to finish reads them, through `--checkpoints-from` or an input such as `job:ID/outputs/`. Delete
-  them once that job has ended, or delete only the kinds it doesn't read;
+- while a job still to finish reads any of them, through `--checkpoints-from` or an input such as `job:ID/outputs/`.
+  The files page greys those out and names the job. Delete them once that job has ended, or leave them out;
 - once the project has finished: its files stay as they are until the date its **Stored files** page gives, if it
   gives one.
 

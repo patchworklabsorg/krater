@@ -630,7 +630,8 @@ served publicly.
   checkpoints can be inputs of a later job, and a job on one machine can start from another one's checkpoints. Both only
   within one project. The earlier job's files stay as they are, and use no storage quota a second time.
 - **Deleting a job's files** (added Dec 30, 2026; [guides/compute-jobs.md](guides/compute-jobs.md#delete-job-files)).
-  The team, or an admin, can delete a finished job's outputs, checkpoints and logs, all or by kind, while the project
+  The team, or an admin, can delete a finished job's outputs, checkpoints and logs, all, by kind, or file by file and
+  folder by folder, while the project
   goes on: never while a job still to finish reads them or its machine may still upload, and not once the project has
   finished (its files then stay until their deletion date, if there is one). Each delete is in the audit log.
 - **Partner machines' use** (decided Dec 23, 2026). A partner machine's agent reports the machine's own CPU, memory,
