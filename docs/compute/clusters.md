@@ -17,6 +17,10 @@ machines and every job runs on one.
 - **Cancelling, limits, a priority and "Mark as final run"** count for all its machines. A spend cap is for all of them
   together; the max runtime is each machine's. Krater stops all machines a little before either limit, by the longest
   of their estimates (`save_seconds`), so that each saves its files in time.
+- **A stop gives each command 2 minutes** after its SIGTERM, not 30 seconds (`runner_api.CLUSTER_STOP_GRACE_SECONDS`,
+  `stop_grace_seconds` in `start`): a cancel, a limit, or the partner using a machine. The machines can only stop a
+  step under way together, after what is in flight between them, and then write a last step. A machine that must be
+  clear sooner (`stop-by`) gets the usual 30 seconds ([runner](runner.md)).
 - **The price** is the provider's price of a machine, times the machines.
 - **The project's channel** hears when a machine is lost, when the job runs again, and when it ends.
 

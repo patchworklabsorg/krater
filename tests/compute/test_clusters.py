@@ -209,6 +209,14 @@ def _running(db_session, member, project, fleet, machines: int, spares: int, **o
     return site, cluster
 
 
+def test_a_clusters_machines_have_time_to_save_when_they_are_stopped(db_session, member, project, fleet) -> None:
+    site, _ = _running(db_session, member, project, fleet, 2, 0)
+    for number in (1, 2):
+        info = site.runner(number).info
+        assert info.stop_grace_seconds == runner_api.CLUSTER_STOP_GRACE_SECONDS == 120
+        assert info.wire()["stop_grace_seconds"] == 120
+
+
 def test_a_lost_machine_is_replaced_and_the_others_keep_theirs(db_session, member, project, fleet) -> None:
     site, cluster = _running(db_session, member, project, fleet, 3, 1)
     before = {job.cluster_number: site.where(job) for job in cluster.members}
