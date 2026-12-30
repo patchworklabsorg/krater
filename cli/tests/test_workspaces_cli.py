@@ -351,3 +351,19 @@ def test_delete_files_says_when_a_path_names_nothing(http, fake) -> None:
 
     assert "nothing stored at checkpoints/step-9*" in said[-1]
     assert fake.deleted_job_files == []
+
+
+def test_delete_files_sends_an_admins_reason(http, fake) -> None:
+    _checkpoints(fake)
+    _login(http, [])
+
+    assert (
+        run(
+            ["delete-files", JOB, "--only", "outputs", "--yes", "--reason", "the team asked"],
+            http=http,
+            say=lambda _: None,
+        )
+        == 0
+    )
+
+    assert fake.deleted_job_files == [{"areas": ["outputs"], "reason": "the team asked"}]

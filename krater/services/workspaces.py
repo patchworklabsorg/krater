@@ -248,19 +248,41 @@ def record_save(job: ComputeJob, saved_at: datetime, files: int | None, size: in
             workspace.bytes = size
 
 
-def delete(session: Session, store: ObjectStore, actor: Actor, *, workspace: ComputeWorkspace, now: datetime) -> int:
+#: The longest reason an admin gives, as `compute_jobs.MAX_REASON` (which imports this module).
+MAX_REASON = 1000
+
+
+def delete(
+    session: Session,
+    store: ObjectStore,
+    actor: Actor,
+    *,
+    workspace: ComputeWorkspace,
+    now: datetime,
+    reason: str | None = None,
+) -> int:
     """Delete `workspace` and its stored files, by its team or an admin, unless a box holds it. Returns how many
-    files went. Writes an `AuditEvent`."""
+    files went. Writes an `AuditEvent`.
+
+    An admin who gives a `reason` deletes it even while a box holds it (admins are all powerful): the box's machine
+    may no longer save to it (`runner_api._writable`), so the box loses what it hasn't saved."""
     project = session.get(Project, workspace.project_id)
     _require_team(actor, project)
+    reason = (reason or "").strip() or None
+    if reason is not None and not actor.is_admin:
+        raise NotAllowed("Only Krater's admins can delete a workspace that a box uses.")
+    if reason is not None and len(reason) > MAX_REASON:
+        raise ValidationFailed({"reason": f"Give a reason of up to {MAX_REASON:,} characters."})
     # As `attach` does: a box queued while the files go would continue an empty workspace.
     session.refresh(workspace, with_for_update=True)
     if workspace.deleted_at is not None:
         raise NotFound("No such workspace.")
     held_by = holder(session, workspace)
-    if held_by is not None:
+    if held_by is not None and reason is None:
+        admin = " As an admin you can delete it anyway: give a reason (krater: --reason)." if actor.is_admin else ""
         raise InvalidState(
             f"The box {held_by.name!r} ({held_by.state.value}) uses this workspace. End it first, then delete it."
+            + admin
         )
     objects = store.list_prefix(workspace.prefix)
     for item in objects:
@@ -278,7 +300,9 @@ def delete(session: Session, store: ObjectStore, actor: Actor, *, workspace: Com
             "name": workspace.name,
             "objects": len(objects),
             "bytes": sum(item.size_bytes for item in objects),
+            **({"overrode": ["held_by_box"], "box_id": str(held_by.id)} if held_by is not None else {}),
         },
+        reason=reason,
     )
     session.flush()
     return len(objects)

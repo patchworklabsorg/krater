@@ -1438,17 +1438,41 @@ def _delete_context(session: Session, actor: Actor, job: ComputeJob) -> dict:
     to finish reads, and the finished jobs that started from its checkpoints."""
     if not compute_files.can_delete(actor, job.project):
         return {}
-    blocked = compute_files.not_yet(job)
+    blocked = compute_files.not_yet(job) or compute_files.finished_note(job.project)
+    # An admin may delete whatever the rules say, with a reason: they see what would stop the team, as warnings.
+    show = blocked is None or actor.is_admin
     return {
         "can_delete_files": True,
         "delete_blocked": blocked,
-        "files_in_use": {}
-        if blocked
-        else {area: jobs for area, jobs in compute_files.in_use(session, job).items() if jobs},
-        "started_from_this": compute_files.started_from(session, job) if job.kind is ComputeJobKind.JOB else [],
-        # Only a project still going gets here: it is archived when it is completed, if the archive is on then.
-        "archive_on": result_archive.enabled() and job.kind is ComputeJobKind.JOB and not job.smoke_minutes,
+        "can_override": actor.is_admin,
+        "files_in_use": {area: jobs for area, jobs in compute_files.in_use(session, job).items() if jobs}
+        if show
+        else {},
+        "started_from_this": compute_files.started_from(session, job)
+        if show and job.kind is ComputeJobKind.JOB
+        else [],
+        "archive_note": _archive_note(session, job),
     }
+
+
+def _archive_note(session: Session, job: ComputeJob) -> str | None:
+    """What deleting a job's files means for the result archive, where it would copy them."""
+    if job.kind is not ComputeJobKind.JOB or job.smoke_minutes:
+        return None
+    project = job.project
+    if project.finished_at is None:
+        if not result_archive.enabled():
+            return None
+        return (
+            "When the project is completed, Krater's admins keep a copy of its jobs' results: what you delete now "
+            "isn't in it."
+        )
+    if result_archive.is_kept(session, project):
+        return (
+            "Krater's admins keep a copy of this project's results, made on its file deletion date: what you delete "
+            "before then isn't in it."
+        )
+    return None
 
 
 #: The most rows a folder of a job's files shows on its page; `krater download` gets everything. A form posts at most
@@ -1530,8 +1554,10 @@ def job_files_page(
     except StorageError:
         files_error = True
     can_delete = compute_files.can_delete(actor, project) and bool(files)
-    blocked = compute_files.not_yet(job) if can_delete else None
-    readers = compute_files.readers(db_session, job, files) if can_delete and blocked is None else {}
+    blocked = (compute_files.not_yet(job) or compute_files.finished_note(project)) if can_delete else None
+    # An admin may tick anything, with a reason; the team only what no rule keeps.
+    selectable = can_delete and (blocked is None or actor.is_admin)
+    readers = compute_files.readers(db_session, job, files) if selectable else {}
     rows = _job_file_rows(files, folder, readers)
     parts = folder.split("/") if folder else []
     crumbs = [{"name": part, "path": "/".join(parts[: i + 1])} for i, part in enumerate(parts)]
@@ -1549,12 +1575,14 @@ def job_files_page(
             "stored_bytes": sum(f.size_bytes for f in files),
             "files_error": files_error,
             "can_delete": can_delete,
+            "selectable": selectable,
+            "can_override": actor.is_admin,
             "delete_blocked": blocked,
             "files_deleted": compute_files.deletion(db_session, job),
             "started_from_this": compute_files.started_from(db_session, job)
-            if can_delete and blocked is None and job.kind is ComputeJobKind.JOB
+            if selectable and job.kind is ComputeJobKind.JOB
             else [],
-            "archive_on": result_archive.enabled() and job.kind is ComputeJobKind.JOB and not job.smoke_minutes,
+            "archive_note": _archive_note(db_session, job),
             "download_url": f"/projects/{project.id}/compute/{job.id}/downloads",
             "download_name": _file_name(job.name, job.id),
             "download_kinds": [area for area in compute_files.AREAS if any(f.area == area for f in files)],
@@ -1573,6 +1601,7 @@ def delete_job_files(
     paths: Annotated[list[str], Form()] = [],  # noqa: B006
     folder: Annotated[str | None, Form()] = None,  # posted from the files page: go back to that folder
     confirm: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",  # an admin's, to delete whatever the rules say
 ):
     """Delete a finished job's outputs, checkpoints and logs: whole kinds from the job page (`areas`), or the files and
     folders ticked on its files page (`paths`). `compute_files.delete_files` has the rules."""
@@ -1599,6 +1628,7 @@ def delete_job_files(
             job=job,
             areas=areas or None,
             paths=paths or None,
+            reason=reason if actor.is_admin else None,
             now=datetime.now(UTC),
         )
     except (InvalidState, ValidationFailed) as exc:
@@ -1675,6 +1705,7 @@ def project_files_page(
             "project": project,
             "files": files,
             "is_team": _is_team(actor, project),
+            "is_admin": actor.is_admin,
             "areas": project_files.JOB_AREAS,
             "finished_files_days": compute_settings.org_limits(db_session).finished_files_days,
             # The notice for a project still going, and for one that finished: only a completed one is archived.
@@ -1734,6 +1765,7 @@ def workspace_page(
             "files_error": files_error,
             "can_continue": _is_team(actor, project) and actor.is_member,
             "can_delete": _is_team(actor, project) or actor.is_admin,
+            "is_admin": actor.is_admin,
             "download_url": f"/projects/{project.id}/files/workspaces/{workspace.id}/downloads",
             "download_name": _file_name(workspace.name, workspace.id),
         },
@@ -1801,6 +1833,7 @@ def delete_workspace(
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
     confirm: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",  # an admin's, to delete one that a box holds
 ):
     _require_compute()
     project, workspace = _workspace(db_session, actor, project_id, workspace_id)
@@ -1809,10 +1842,17 @@ def delete_workspace(
         flash(request, "Tick the box to confirm, then delete.", "error")
         return RedirectResponse(back, status_code=303)
     try:
-        count = workspaces.delete(db_session, get_compute_store(), actor, workspace=workspace, now=datetime.now(UTC))
-    except InvalidState as exc:
+        count = workspaces.delete(
+            db_session,
+            get_compute_store(),
+            actor,
+            workspace=workspace,
+            now=datetime.now(UTC),
+            reason=reason if actor.is_admin else None,
+        )
+    except (InvalidState, ValidationFailed) as exc:
         db_session.rollback()
-        flash(request, exc.message, "error")
+        flash(request, exc.message if isinstance(exc, InvalidState) else "; ".join(exc.errors.values()), "error")
         return RedirectResponse(back, status_code=303)
     db_session.commit()
     flash(request, f"Deleted the workspace {workspace.name} ({count:,} stored files).", "success")

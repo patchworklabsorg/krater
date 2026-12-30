@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from krater.compute import job_refs, runner_api
 from krater.models import ComputeJob, ComputeJobKind, Project
 from krater.models.compute_job import FINISHED_JOB_STATES
-from krater.services import compute_settings, teams
+from krater.services import audit, compute_settings, teams
 from krater.services.actor import Actor
 from krater.services.errors import NotAllowed, ValidationFailed
 from krater.storage import ObjectStore
@@ -245,10 +245,20 @@ def ensure_starter(store: ObjectStore, actor: Actor, *, project: Project) -> str
     return STARTER_INPUT
 
 
-def delete_input(store: ObjectStore, actor: Actor, *, project: Project, name: str) -> int:
+#: An admin's delete of a team's inputs (`delete_input`).
+AUDIT_INPUT_DELETED = "compute_input_deleted"
+
+
+def can_delete(actor: Actor, project: Project) -> bool:
+    """Its team, and admins: they may delete any project's files (the rest of the inputs stays the team's)."""
+    return actor.is_admin or (actor.is_member and teams.on_team(project, actor.user.id))
+
+
+def delete_input(session: Session, store: ObjectStore, actor: Actor, *, project: Project, name: str) -> int:
     """Delete input `name`, or everything under it when it ends in /. Returns how many files went. Jobs already
-    queued that asked for it fail to start."""
-    _team_only(actor, project)
+    queued that asked for it fail to start. An admin off the team writes an `AuditEvent`; the caller commits."""
+    if not can_delete(actor, project):
+        raise NotAllowed("Only the project's team and admins can delete its inputs.")
     prefix = runner_api.inputs_prefix(project.id)
     stored = [f.name for f in list_inputs(store, project.id)]
     gone = runner_api.selected(stored, [name])
@@ -257,4 +267,12 @@ def delete_input(store: ObjectStore, actor: Actor, *, project: Project, name: st
     for each in gone:
         store.delete(prefix + each)
     runner_api.forget_stored(store, project.id, [prefix + each for each in gone])
+    if not teams.on_team(project, actor.user.id):
+        audit.record(
+            session,
+            actor,
+            AUDIT_INPUT_DELETED,
+            project=project,
+            payload={"name": name, "objects": len(gone), "paths": gone[:100]},
+        )
     return len(gone)

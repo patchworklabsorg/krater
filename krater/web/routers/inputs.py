@@ -88,6 +88,7 @@ def list_inputs(request: Request, project_id: uuid.UUID, db_session: Db, actor: 
             "more": max(0, len(rows) - ROWS_SHOWN),
             "total_bytes": sum(file.size_bytes for file in files or []),
             "can_change": can_change(actor, project),
+            "can_delete": compute_inputs.can_delete(actor, project),
             **upload_widget(project),
         },
     )
@@ -165,12 +166,14 @@ def delete(
     """Delete one input, or a folder of them (its name ends in /)."""
     project = _project(db_session, actor, project_id)
     try:
-        count = compute_inputs.delete_input(get_compute_store(), actor, project=project, name=name)
+        count = compute_inputs.delete_input(db_session, get_compute_store(), actor, project=project, name=name)
     except ValidationFailed as exc:
         flash(request, " ".join(exc.errors.values()), "error")
     except StorageError:
+        db_session.rollback()
         flash(request, NO_ANSWER, "error")
     else:
+        db_session.commit()
         flash(
             request,
             f"Deleted {name}" + (f" ({count:,} {'file' if count == 1 else 'files'})." if name.endswith("/") else "."),

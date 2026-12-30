@@ -92,6 +92,7 @@ def list_uploads(request: Request, project_id: uuid.UUID, db_session: Db, actor:
             "scans_on": settings.compute_image_scans,
             "off": sif_upload.why_off(db_session, project.id, settings),
             "on_team": actor.is_member and teams.on_team(project, actor.user.id),
+            "is_admin": actor.is_admin,
             "sif_max_bytes": sif_upload.MAX_BYTES,
         },
     )
@@ -158,17 +159,25 @@ def delete(
     db_session: Db,
     actor: Fresh,
     unfinished: Annotated[bool, Form()] = False,
+    reason: Annotated[str, Form()] = "",  # an admin's, to delete one that a job uses
 ):
     """The page's button, or with `unfinished` its script after a failure, which gets what the upload is now."""
     project = _project(db_session, actor, project_id)
     upload = sif_upload.get(db_session, project, upload_id)
     try:
-        sif_upload.delete(db_session, actor, upload=upload, now=datetime.now(UTC), unfinished=unfinished)
-    except InvalidState as exc:
+        sif_upload.delete(
+            db_session,
+            actor,
+            upload=upload,
+            now=datetime.now(UTC),
+            unfinished=unfinished,
+            reason=reason if actor.is_admin else None,
+        )
+    except (InvalidState, ValidationFailed) as exc:
         if unfinished:
             return _refused(db_session, exc)
         db_session.rollback()
-        flash(request, exc.message, "error")
+        flash(request, exc.message if isinstance(exc, InvalidState) else "; ".join(exc.errors.values()), "error")
     else:
         db_session.commit()
         if unfinished:

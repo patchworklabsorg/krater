@@ -961,6 +961,10 @@ Krater refuses, and deletes nothing of what you chose:
 - once the project has finished: its files stay as they are until the date its **Stored files** page gives, if it
   gives one.
 
+Krater's admins can delete any project's files whatever these rules say, with a reason that goes in Krater's audit
+log: a job's files, inputs, workspaces (even one a box uses, which then can't save it) and uploaded SIFs (even one a
+job uses). A job that reads what they delete fails, and a running job may lose its progress.
+
 A job that started from another one's checkpoints stored only what it changed. So if you delete the first job's
 checkpoints, a job that later starts from the second one gets only the second one's part. The job's page says when
 that is so. On a job on one machine, deleting a file inside the running job doesn't free storage: the stored copy

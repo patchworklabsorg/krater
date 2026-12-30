@@ -1,0 +1,4 @@
+{# For an admin, on a job's delete card and its files page: the rule that keeps the team from deleting its files,
+   which an admin may set aside with a reason (`compute_files.delete_files`). #}
+<p class="notice notice--warn">{{ delete_blocked }} As an admin you can delete them anyway, with a reason. A job still
+  running may store them again, or lose its progress if it restarts.</p>

@@ -341,7 +341,9 @@ it before anything is deleted. The server takes up to 10,000 paths, each a file 
 422 for one that names nothing. `--machine N` picks one machine of a job on several. Krater answers 409 while the job hasn't
 finished or its machine hasn't been given back, while a job still to finish reads the kinds asked for
 (`--checkpoints-from`, a `job:ID/...` input), and once the project has finished
-(`krater.services.compute_files.delete_files`). For a job on several machines, it deletes one machine's files: machine
+(`krater.services.compute_files.delete_files`). An admin's `--reason` (`"reason"` in the body) sets those rules aside
+and goes in the audit log; `krater workspaces rm --reason` and `krater sifs rm --reason` do the same for a workspace a
+box uses and a SIF a job uses (`?reason=`). For a job on several machines, it deletes one machine's files: machine
 1's without `--machine`, and it says so.
 
 ### Progress updates

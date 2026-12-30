@@ -38,7 +38,7 @@ import time
 import webbrowser
 from collections.abc import Callable, Sequence
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -489,6 +489,11 @@ def _parser() -> argparse.ArgumentParser:
         help="just this kind (give it again for another; default: all three)",
     )
     delete_files.add_argument("--yes", action="store_true", help="don't ask first")
+    delete_files.add_argument(
+        "--reason",
+        help="admins: delete them whatever the rules say (a job still running, a finished project, jobs that read "
+        "them), and why, for Krater's audit log",
+    )
     for action, text in (
         ("cancel", "cancel a job, or end a box now (its machine is destroyed without a last save of /workspace)"),
         ("end", "end a running box: save /workspace, then destroy its machine (its workspace stays)"),
@@ -563,6 +568,7 @@ def _parser() -> argparse.ArgumentParser:
     sifs_rm = sif_commands.add_parser("rm", help="delete one that no job uses")
     sifs_rm.add_argument("project", help=project_help)
     sifs_rm.add_argument("sif", metavar="NAME", help="its name or id")
+    sifs_rm.add_argument("--reason", help="admins: delete it even while a job uses it, and why")
 
     inputs = commands.add_parser("inputs", help="a project's inputs: files its jobs can copy in before they start")
     input_commands = inputs.add_subparsers(dest="inputs_command", required=True)
@@ -616,6 +622,9 @@ def _parser() -> argparse.ArgumentParser:
     workspaces_rm.add_argument("project", help=project_help)
     workspaces_rm.add_argument("workspace", help=workspace_help)
     workspaces_rm.add_argument("--yes", action="store_true", help="don't ask first")
+    workspaces_rm.add_argument(
+        "--reason", help="admins: delete it even while a box uses it (the box can't save it any more), and why"
+    )
 
     prices = commands.add_parser("prices", help="what an hour cost at Krater's last hourly price check, per GPU model")
     prices.add_argument("--all", action="store_true", help="include models nobody is offering right now")
@@ -2106,7 +2115,8 @@ def run(
             out(data, lambda: say(f"{data['name']} is ready: krater submit ... --sif {data['name']}"))
         elif args.sifs_command == "rm":
             found = _find_sif(krater.get(base)["sifs"], args.sif)
-            data = krater.delete(f"{base}/{found['id']}")
+            query = f"?{urlencode({'reason': args.reason})}" if args.reason else ""
+            data = krater.delete(f"{base}/{found['id']}{query}")
             out(data, lambda: say(f"Deleted {found['name']}."))
         else:
             data = krater.get(base)
@@ -2175,7 +2185,7 @@ def run(
         workspace = _find_workspace(krater.get(base)["workspaces"], args.workspace)
         if args.workspaces_command == "download":
             return _download_workspace(krater, http, f"{base}/{workspace['id']}/files", workspace, args, say)
-        if workspace["holder"]:
+        if workspace["holder"] and not args.reason:
             say(f"The box {workspace['holder']['name']} uses {workspace['name']}. End it first.")
             return 1
         if not args.yes and prompt(
@@ -2183,7 +2193,8 @@ def run(
         ).strip().lower() not in ("y", "yes"):
             say("Nothing deleted.")
             return 1
-        data = krater.delete(f"{base}/{workspace['id']}")
+        query = f"?{urlencode({'reason': args.reason})}" if args.reason else ""
+        data = krater.delete(f"{base}/{workspace['id']}{query}")
         out(data, lambda: say(f"Deleted {workspace['name']} ({data['deleted']:,} stored files)."))
     elif args.command == "prices":
         data = krater.get("/prices")
@@ -2300,7 +2311,9 @@ def _delete_files(
     ).strip().lower() not in ("y", "yes"):
         say("Nothing deleted.")
         return 1
-    body = {"paths": [f"{f['area']}/{f['name']}" for f in files]} if args.paths else {"areas": areas}
+    body: dict = {"paths": [f"{f['area']}/{f['name']}" for f in files]} if args.paths else {"areas": areas}
+    if args.reason:
+        body["reason"] = args.reason
     data = krater.post(f"/jobs/{job_id}/files/delete", body)
     out(
         data,

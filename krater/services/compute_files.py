@@ -28,6 +28,7 @@ from krater.models.compute_cluster import FINAL_CLUSTER_STATES
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.services import audit, teams
 from krater.services.actor import Actor
+from krater.services.compute_jobs import MAX_REASON
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
 from krater.storage import ObjectStore
 
@@ -174,9 +175,19 @@ AUDIT_JOB_FILES_DELETED = "compute_job_files_deleted"
 
 
 def can_delete(actor: Actor, project: Project) -> bool:
-    """Its team and admins, while the project goes on. Once it has finished, its files are deleted on its date
-    anyway, and the result archive copies what is there then (docs/compute/result-archive.md)."""
-    return can_read(actor, project) and project.finished_at is None
+    """Its team while the project goes on, and admins always. Once it has finished, its files are deleted on its date
+    anyway, and the result archive copies what is there then (docs/compute/result-archive.md); an admin may still
+    delete them, with a reason (`delete_files`)."""
+    return actor.is_admin or (can_read(actor, project) and project.finished_at is None)
+
+
+def finished_note(project: Project) -> str | None:
+    """Why the team can't delete a finished project's files, or None while it goes on."""
+    if project.finished_at is None:
+        return None
+    on = project.files_delete_on
+    until = f" until Krater deletes them on {on:%B} {on.day}, {on.year}" if on else ""
+    return f"The project has finished, so its files stay as they are{until}."
 
 
 def not_yet(job: ComputeJob) -> str | None:
@@ -385,19 +396,37 @@ def delete_files(
     job: ComputeJob,
     areas: list[str] | tuple[str, ...] | None = None,
     paths: list[str] | tuple[str, ...] | None = None,
+    reason: str | None = None,
     now: datetime,
 ) -> Deleted:
     """Delete some of the job's stored files: those `paths` names (`pick`), else all of `areas` (all of outputs,
     checkpoints and logs when neither is given). By its team or an admin, once it has finished and while its project
     goes on. Refused, and nothing deleted, while a job still to finish reads any of them. They are gone for good:
-    Krater keeps no other copy. Writes an `AuditEvent`; the caller commits."""
+    Krater keeps no other copy. Writes an `AuditEvent`; the caller commits.
+
+    An admin who gives a `reason` deletes them whatever those rules say (admins are all powerful): from a job still
+    running, which may store them again or lose its progress, from a finished project, and while other jobs read them,
+    which then fail. The event records the reason and the rules it overrode."""
     project = job.project
     if not can_read(actor, project):
         raise NotAllowed("Only the project's team and admins can delete a job's files.")
-    if project.finished_at is not None:
-        on = project.files_delete_on
-        until = f" until Krater deletes them on {on:%B} {on.day}, {on.year}" if on else ""
-        raise InvalidState(f"The project has finished, so its files stay as they are{until}.")
+    reason = (reason or "").strip() or None
+    if reason is not None and not actor.is_admin:
+        raise NotAllowed("Only Krater's admins can delete files that the rules keep.")
+    if reason is not None and len(reason) > MAX_REASON:
+        raise ValidationFailed({"reason": f"Give a reason of up to {MAX_REASON:,} characters."})
+    overrode: list[str] = []
+
+    def refuse(rule: str, message: str) -> None:
+        if reason is not None:
+            overrode.append(rule)
+            return
+        if actor.is_admin:
+            message += " As an admin you can delete them anyway: give a reason (krater: --reason)."
+        raise InvalidState(message)
+
+    if (note := finished_note(project)) is not None:
+        refuse("project_finished", note)
     if paths is not None and areas is not None:
         raise ValidationFailed({"paths": "Name either files or kinds of files, not both."})
     kinds = check_areas(areas) if paths is None else AREAS
@@ -405,7 +434,7 @@ def delete_files(
     # one whose submit read them just before fails when it starts, as with a deleted input.
     session.refresh(job, with_for_update=True)
     if (why := not_yet(job)) is not None:
-        raise InvalidState(why)
+        refuse("not_finished", why)
     # The keys come from the listing, never from the request: a path can only reach a file this job has.
     stored = [f for f in list_files(store, actor, job=job) if f.area in kinds]
     chosen = pick(stored, paths) if paths is not None else stored
@@ -416,10 +445,14 @@ def delete_files(
         named = ", ".join(f"{other.whole.name} ({other.whole.state.value})" for other in users[:3])
         more = f" and {len(users) - 3} more" if len(users) > 3 else ""
         files = ", ".join(f"{area}/{name}" for area, name in list(read)[:3]) + (" ..." if len(read) > 3 else "")
-        raise InvalidState(
+        refuse(
+            "read_by_jobs",
             f"Jobs still to finish read some of these files ({files}): {named}{more}. Delete them once those have "
-            "ended, or leave those files out."
+            "ended, or leave those files out.",
         )
+        reading = [str(other.id) for other in users]
+    else:
+        reading = []
     keys = [prefix(job, f.area) + f.name for f in chosen]
     for key in keys:
         store.delete(key)
@@ -444,7 +477,10 @@ def delete_files(
             "objects": gone.files,
             "bytes": gone.bytes,
             "at": now.isoformat(),
+            # An admin's override: the rules it set aside, and the jobs that read what went.
+            **({"overrode": overrode, "read_by": reading} if overrode else {}),
         },
+        reason=reason,
     )
     session.flush()
     return gone

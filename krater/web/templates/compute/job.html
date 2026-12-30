@@ -424,12 +424,12 @@
 {% if can_delete_files %}
 <section class="card" id="delete-files" aria-labelledby="delete-files-head">
   <h2 id="delete-files-head">Delete {% if cluster %}machine {{ job.cluster_number }}'s{% else %}its{% endif %} files</h2>
-  {% if delete_blocked %}
+  {% if delete_blocked and not can_override %}
     <p class="muted">{{ delete_blocked }}</p>
   {% else %}
+    {% if delete_blocked %}{% include "compute/_admin_override.html" %}{% endif %}
     <p class="muted">Deletes them from Krater's storage for good, which frees the project's storage. Krater keeps no
-      other copy: download anything you want to keep first.{% if archive_on %} When the project is completed, Krater's
-      admins keep a copy of its jobs' results: what you delete now isn't in it.{% endif %}</p>
+      other copy: download anything you want to keep first.{% if archive_note %} {{ archive_note }}{% endif %}</p>
     {% if started_from_this and "checkpoints" in download_kinds %}
       {% include "compute/_started_from.html" %}
     {% endif %}
@@ -442,13 +442,14 @@
           {% set in_files = files | selectattr("area", "equalto", area) | list %}
           {% set users = files_in_use.get(area, []) %}
           <label class="choice">
-            <input type="checkbox" name="areas" value="{{ area }}"{% if users %} disabled{% else %} checked{% endif %}>
+            <input type="checkbox" name="areas" value="{{ area }}"{% if users %}{% if not can_override %} disabled{% endif %}{% else %} checked{% endif %}>
             {{ area | capitalize }}: {{ "{:,}".format(in_files | length) }} {{ "file" if in_files | length == 1 else "files" }}, {{ in_files | sum(attribute="size_bytes") | filesize }}
             {% if users %}<span class="muted">(used by {% for other in users[:3] %}<a href="/projects/{{ project.id }}/compute/{{ other.id }}">{{ other.whole.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% if users | length > 3 %} and more{% endif %}, which hasn't finished)</span>{% endif %}
           </label>
         {% endfor %}
       </fieldset>
       </div>
+      {% if can_override %}{% include "compute/_override_reason.html" %}{% endif %}
       <label class="choice"><input type="checkbox" name="confirm" required> I understand these files can't be brought back</label>
       <button type="submit" class="button button--danger">Delete files</button>
     </form>

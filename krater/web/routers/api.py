@@ -839,11 +839,13 @@ def complete_input_upload(project_id: uuid.UUID, body: ApiBody, actor: Me, db_se
 def delete_input(project_id: uuid.UUID, name: str, actor: Me, db_session: Db):
     project = _project(db_session, actor, project_id)
     try:
-        deleted = compute_inputs.delete_input(get_compute_store(), actor, project=project, name=name)
+        deleted = compute_inputs.delete_input(db_session, get_compute_store(), actor, project=project, name=name)
     except ValidationFailed as exc:
         return _error(404, exc.errors.get("name", "No such input."))
     except StorageError:
+        db_session.rollback()
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
+    db_session.commit()
     return {"deleted": deleted}
 
 
@@ -912,18 +914,22 @@ def _strings(body: dict, key: str) -> list[str] | None:
 def delete_job_files(job_id: uuid.UUID, actor: Me, db_session: Db, body: ApiBody):
     """Delete some of a finished job's stored files (`krater delete-files`): `{"paths": ["outputs/model.bin",
     "checkpoints/step-100/"]}` (a folder ends in /), or whole kinds, `{"areas": ["outputs", "checkpoints", "logs"]}`.
-    Exactly one of the two, not empty, and nothing else: a body that names nothing deletes nothing, never everything.
-    Refused while a job still to finish reads any of them (`compute_files.delete_files`)."""
+    Exactly one of the two, not empty, and nothing else but an admin's `"reason"`: a body that names nothing deletes
+    nothing, never everything. Refused while a job still to finish reads any of them, unless an admin gives the reason
+    (`compute_files.delete_files`)."""
     job = _job(db_session, actor, job_id)
     if body is None:
         return _error(422, 'Send a JSON object: {"paths": [...]} or {"areas": [...]}.')
     asked = [key for key in ("paths", "areas") if key in body]
-    if len(asked) != 1 or set(body) - {"paths", "areas"}:
+    if len(asked) != 1 or set(body) - {"paths", "areas", "reason"}:
         return _error(
             422,
             "Check which files to delete.",
-            fields={"paths": 'Send exactly one of "paths" or "areas", and nothing else.'},
+            fields={"paths": 'Send exactly one of "paths" or "areas", and nothing else but an admin\'s "reason".'},
         )
+    reason = body.get("reason")
+    if reason is not None and not isinstance(reason, str):
+        return _error(422, "Check which files to delete.", fields={"reason": "Give the reason as a string."})
     try:
         values = _strings(body, asked[0])
         if not values:
@@ -935,6 +941,7 @@ def delete_job_files(job_id: uuid.UUID, actor: Me, db_session: Db, body: ApiBody
             job=job,
             areas=values if asked[0] == "areas" else None,
             paths=values if asked[0] == "paths" else None,
+            reason=reason,
             now=datetime.now(UTC),
         )
     except ValidationFailed as exc:
@@ -1047,14 +1054,21 @@ def workspace_files(project_id: uuid.UUID, workspace_id: uuid.UUID, actor: Me, d
 
 
 @router.delete("/projects/{project_id}/workspaces/{workspace_id}")
-def delete_workspace(project_id: uuid.UUID, workspace_id: uuid.UUID, actor: Me, db_session: Db):
-    """Delete a workspace and its stored files, unless a box uses it."""
+def delete_workspace(
+    project_id: uuid.UUID, workspace_id: uuid.UUID, actor: Me, db_session: Db, reason: str | None = None
+):
+    """Delete a workspace and its stored files, unless a box uses it; an admin's `?reason=` deletes it anyway."""
     try:
         _, workspace = _workspace(db_session, actor, project_id, workspace_id)
-        count = workspaces.delete(db_session, get_compute_store(), actor, workspace=workspace, now=datetime.now(UTC))
+        count = workspaces.delete(
+            db_session, get_compute_store(), actor, workspace=workspace, now=datetime.now(UTC), reason=reason
+        )
     except InvalidState as exc:
         db_session.rollback()
         return _error(409, exc.message)
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _error(422, "Check the reason.", fields=exc.errors)
     except StorageError:
         db_session.rollback()
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
@@ -1456,13 +1470,20 @@ def complete_sif_upload(project_id: uuid.UUID, sif_id: uuid.UUID, body: ApiBody,
 
 
 @router.delete("/projects/{project_id}/sifs/{sif_id}")
-def delete_sif(project_id: uuid.UUID, sif_id: uuid.UUID, actor: Me, db_session: Db, unfinished: bool = False):
+def delete_sif(
+    project_id: uuid.UUID,
+    sif_id: uuid.UUID,
+    actor: Me,
+    db_session: Db,
+    unfinished: bool = False,
+    reason: str | None = None,
+):
     """Delete it. With `unfinished=true` only if it isn't complete, for a client that gave up; the answer says what it
-    is now."""
+    is now. An admin's `?reason=` deletes it even while a job uses it."""
     project = _project(db_session, actor, project_id)
     upload = sif_upload.get(db_session, project, sif_id)
     try:
-        sif_upload.delete(db_session, actor, upload=upload, now=datetime.now(UTC), unfinished=unfinished)
+        sif_upload.delete(db_session, actor, upload=upload, now=datetime.now(UTC), unfinished=unfinished, reason=reason)
     except DomainError as exc:
         return _sif_refused(db_session, exc)
     db_session.commit()

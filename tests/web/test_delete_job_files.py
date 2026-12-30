@@ -648,3 +648,120 @@ def test_picking_among_many_files_is_quick():
 
     assert len(chosen) == 10_000
     assert time.perf_counter() - started < 1
+
+
+# -- An admin's override -----------------------------------------------------------------------------------------------
+
+
+def test_an_admin_with_a_reason_deletes_whatever_the_rules_say(db_session, project, login_as, store, done):
+    later = _submit(db_session, project, login_as, "eval")
+    later.input_names = [f"job:{done.id}/checkpoints/"]
+    done.state = ComputeJobState.RUNNING
+    project.finished_at = NOW
+    db_session.flush()
+    admin = actor_for(login_as(ADMIN_SUB))
+
+    assert compute_files.can_delete(admin, project)
+    with pytest.raises(InvalidState, match="As an admin you can delete them anyway"):
+        compute_files.delete_files(db_session, store, admin, job=done, now=NOW)
+    gone = compute_files.delete_files(db_session, store, admin, job=done, reason="  the team asked  ", now=NOW)
+
+    assert gone.files == 4 and _left(store, done) == set()
+    event = db_session.scalars(
+        sa.select(AuditEvent).where(AuditEvent.action == compute_files.AUDIT_JOB_FILES_DELETED)
+    ).one()
+    assert event.reason == "the team asked"
+    assert event.payload["overrode"] == ["project_finished", "not_finished", "read_by_jobs"]
+    assert event.payload["read_by"] == [str(later.id)]
+
+
+def test_an_admins_reason_isnt_needed_where_no_rule_keeps_the_files(db_session, login_as, store, done):
+    admin = actor_for(login_as(ADMIN_SUB))
+
+    gone = compute_files.delete_files(db_session, store, admin, job=done, areas=["logs"], now=NOW)
+
+    event = db_session.scalars(
+        sa.select(AuditEvent).where(AuditEvent.action == compute_files.AUDIT_JOB_FILES_DELETED)
+    ).one()
+    assert gone.files == 1 and event.reason is None and "overrode" not in event.payload
+
+
+def test_only_an_admin_gives_a_reason(db_session, project, login_as, store, done):
+    member = actor_for(login_as(MEMBER_SUB))
+    admin = actor_for(login_as(ADMIN_SUB))
+
+    with pytest.raises(NotAllowed):
+        compute_files.delete_files(db_session, store, member, job=done, reason="please", now=NOW)
+    with pytest.raises(ValidationFailed) as long:
+        compute_files.delete_files(db_session, store, admin, job=done, reason="x" * 1001, now=NOW)
+
+    assert "reason" in long.value.errors
+    assert len(_left(store, done)) == 4
+    assert compute_files.can_delete(member, project)  # the team still can, while the project goes on
+
+
+def test_an_admin_deletes_a_finished_projects_files_from_both_pages(
+    client: TestClient, db_session, project, login_as, store, done
+):
+    later = _submit(db_session, project, login_as, "eval")
+    later.input_names = [f"job:{done.id}/checkpoints/step-2.pt"]
+    project.finished_at = NOW
+    login_as(ADMIN_SUB)
+    db_session.commit()
+    job_page = html.unescape(client.get(f"/projects/{project.id}/compute/{done.id}").text)
+    base = f"/projects/{project.id}/compute/{done.id}/files"
+    folder = client.get(f"{base}?path=checkpoints").text
+
+    refused = client.post(
+        f"{base}/delete",
+        data={"csrf_token": get_csrf_token(folder), "areas": ["logs"], "confirm": "on"},
+        follow_redirects=True,
+    )
+    deleted = client.post(
+        f"{base}/delete",
+        data={
+            "csrf_token": get_csrf_token(folder),
+            "folder": "checkpoints",
+            "paths": ["checkpoints/step-2.pt"],
+            "reason": "the team asked",
+            "confirm": "on",
+        },
+        follow_redirects=False,
+    )
+
+    assert 'id="delete-files"' in job_page and 'name="reason"' in job_page
+    assert "As an admin you can delete them anyway" in job_page
+    assert 'name="reason"' in folder and "disabled" not in _box(html.unescape(folder), "checkpoints/step-2.pt")
+    assert "As an admin you can delete them anyway" in html.unescape(refused.text)
+    assert deleted.status_code == 303
+    assert ("checkpoints", "step-2.pt") not in _left(store, done) and ("logs", "attempt-1.log") in _left(store, done)
+
+
+def test_the_team_gets_no_override_on_the_pages(client: TestClient, db_session, project, login_as, store, done):
+    project.finished_at = NOW
+    login_as(MEMBER_SUB)
+    db_session.commit()
+
+    job_page = client.get(f"/projects/{project.id}/compute/{done.id}").text
+    folder = client.get(f"/projects/{project.id}/compute/{done.id}/files?path=checkpoints").text
+
+    assert 'id="delete-files"' not in job_page and 'name="reason"' not in job_page
+    assert 'name="paths"' not in folder and 'name="reason"' not in folder
+
+
+def test_the_api_takes_an_admins_reason(client: TestClient, db_session, project, login_as, store, done):
+    project.finished_at = NOW
+    login_as(MEMBER_SUB)
+    login_as(ADMIN_SUB)
+    db_session.commit()
+    url = f"/api/v1/jobs/{done.id}/files/delete"
+
+    member = client.post(url, json={"areas": ["logs"], "reason": "please"}, headers=_as(MEMBER_SUB))
+    not_text = client.post(url, json={"areas": ["logs"], "reason": 5}, headers=_as(ADMIN_SUB))
+    without = client.post(url, json={"areas": ["logs"]}, headers=_as(ADMIN_SUB))
+    admin = client.post(url, json={"areas": ["logs"], "reason": "the team asked"}, headers=_as(ADMIN_SUB))
+
+    assert member.status_code == 403
+    assert not_text.status_code == 422 and "reason" in not_text.json()["fields"]
+    assert without.status_code == 409 and "--reason" in without.json()["error"]
+    assert admin.status_code == 200 and admin.json() == {"deleted": 1, "bytes": 6}

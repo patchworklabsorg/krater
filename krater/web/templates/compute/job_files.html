@@ -9,7 +9,7 @@
     <h1>Its files{% if job.cluster %} on machine {{ job.cluster_number }}{% endif %}</h1>
     <p class="page-subtitle">
       What the job stored in Krater: its outputs, checkpoints and logs. Open a folder to see what is in it, click a file
-      to download it (the link works for 15 minutes){% if can_delete and not delete_blocked %}, or tick files and
+      to download it (the link works for 15 minutes){% if selectable %}, or tick files and
       folders to delete them{% endif %}.
       <a href="/projects/{{ project.id }}/files">All of the project's stored files</a>.
     </p>
@@ -38,14 +38,14 @@
     </h2>
   </div>
   {% if file_count and not crumbs %}{% include "compute/_download_all.html" %}{% endif %}
-  {% if delete_blocked %}<p class="muted">{{ delete_blocked }}</p>{% endif %}
-  {% if can_delete and not delete_blocked and started_from_this and "checkpoints" in download_kinds
+  {% if delete_blocked and selectable %}{% include "compute/_admin_override.html" %}
+  {% elif delete_blocked %}<p class="muted">{{ delete_blocked }}</p>{% endif %}
+  {% if selectable and started_from_this and "checkpoints" in download_kinds
         and (not folder or folder == "checkpoints" or folder.startswith("checkpoints/")) %}
     {% include "compute/_started_from.html" %}
   {% endif %}
 
   {% if rows %}
-    {% set selectable = can_delete and not delete_blocked %}
     {% if selectable %}
     <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/files/delete" class="form" data-file-select>
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -71,7 +71,7 @@
               {% if selectable %}
                 <td class="cell-check">
                   <input type="checkbox" name="paths" value="{{ row.path }}" data-bytes="{{ row.size_bytes }}"
-                         data-files="{{ row.files }}" aria-label="Select {{ row.name }}"{% if row.readers %} disabled{% endif %}>
+                         data-files="{{ row.files }}" aria-label="Select {{ row.name }}"{% if row.readers and not can_override %} disabled{% endif %}>
                 </td>
               {% endif %}
               <td class="cell-title">
@@ -97,13 +97,14 @@
     {% if more %}<p class="muted">Showing the first {{ rows | length }} of {{ "{:,}".format(more + rows | length) }}. To delete all of them, tick this folder one level up. <code>krater delete-files</code> also takes patterns in quotes,
       such as <code>'checkpoints/step-1*/'</code>.</p>{% endif %}
     {% if selectable %}
+      {% if can_override %}{% include "compute/_override_reason.html" %}{% endif %}
       <div class="selection-bar">
         <span data-role="summary" role="status">Tick files or folders to delete them.</span>
         <label class="choice"><input type="checkbox" name="confirm" required> I understand these files can't be brought back</label>
         <button type="submit" class="button button--danger" data-role="delete">Delete selected</button>
       </div>
-      <p class="muted">Krater keeps no other copy: download anything you want to keep first.{% if archive_on %} When the
-        project is completed, Krater's admins keep a copy of its jobs' results: what you delete now isn't in it.{% endif %}
+      <p class="muted">Krater keeps no other copy: download anything you want to keep first.{% if archive_note %}
+        {{ archive_note }}{% endif %}
         Ticks count in this folder only. Shift-click a second box to tick everything between. From a terminal, name
         files and folders as here: <code>krater delete-files {{ job.id }} checkpoints/step-100/</code>, or a pattern in
         quotes, where <code>*</code> matches anything.</p>
@@ -117,4 +118,4 @@
 </section>
 {% endblock %}
 
-{% block scripts %}{% if file_count %}<script src="/static/js/download-all.js" defer></script>{% endif %}{% if can_delete and not delete_blocked and rows %}<script src="/static/js/file-select.js" defer></script>{% endif %}{% endblock %}
+{% block scripts %}{% if file_count %}<script src="/static/js/download-all.js" defer></script>{% endif %}{% if selectable and rows %}<script src="/static/js/file-select.js" defer></script>{% endif %}{% endblock %}
