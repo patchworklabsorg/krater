@@ -68,7 +68,7 @@ func (f *fakeImages) get(t *testing.T, c *imageCache) (string, error) {
 	defer cancel()
 	c.hold(f.sif().SHA256, 1)
 	defer c.hold(f.sif().SHA256, -1)
-	return c.Get(ctx, f.sif)
+	return c.Get(ctx, f.sif, nil)
 }
 
 func testBytes(n int) []byte {
@@ -134,7 +134,7 @@ func TestABrokenDownloadGoesOnWithTheLatestLink(t *testing.T) {
 		s := f.sif()
 		s.URL += fmt.Sprint("&link=", links)
 		return s
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestAnImageComesOnlyFromItsOwnHTTPSAddress(t *testing.T) {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		c.hold(s.SHA256, 1)
-		if _, err := c.Get(ctx, func() SIF { return s }); err == nil {
+		if _, err := c.Get(ctx, func() SIF { return s }, nil); err == nil {
 			t.Errorf("%s gave an image", name)
 		}
 		cancel()
@@ -270,13 +270,13 @@ func TestTwoJobsWithOneImageFetchItOnce(t *testing.T) {
 	c.hold(f.sif().SHA256, 2)
 	results := make(chan error, 2)
 	for range 2 {
-		go func() { _, err := c.Get(context.Background(), f.sif); results <- err }()
+		go func() { _, err := c.Get(context.Background(), f.sif, nil); results <- err }()
 	}
 	// A third one that is stopped doesn't wait for them.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	time.Sleep(10 * time.Millisecond)
-	if _, err := c.Get(ctx, f.sif); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := c.Get(ctx, f.sif, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Error(err)
 	}
 	close(release)
@@ -356,7 +356,7 @@ func TestTwoImagesAtOnceDontShareTheSameRoom(t *testing.T) {
 	}
 	c.hold(f.sif().SHA256, 1)
 	first := make(chan error, 1)
-	go func() { _, err := c.Get(context.Background(), f.sif); first <- err }()
+	go func() { _, err := c.Get(context.Background(), f.sif, nil); first <- err }()
 	<-halfway
 	c.HTTP = g.Client()
 	if _, err := g.get(t, c); !errors.Is(err, errNoRoom) {

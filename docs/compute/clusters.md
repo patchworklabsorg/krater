@@ -285,7 +285,8 @@ that could run the job gets it.
 - **The scheduler prefers** a machine that has the image, then the chosen one, after those with the job's model or inputs.
   The job never waits for it.
 - **A job on several machines** counts as one: its image goes to one machine, which is then preferred for a place. The
-  others get the image when the job starts. For all of them in advance Krater's storage would send the image as many
+  others get the image when the job starts, from each other where the site's machines pass files on
+  ([models.md](models.md#images)). For all of them in advance Krater's storage would send the image as many
   times, for a job that may start elsewhere.
 - A machine looks at the images of the first two jobs in the queue that have different ones and that it could run, after
   those that a running cluster may need.

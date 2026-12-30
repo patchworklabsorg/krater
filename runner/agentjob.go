@@ -18,6 +18,7 @@ type agentJob struct {
 	ID, Label, Project string
 	Cluster            string // blank: it isn't one of a cluster's machines
 	machine            *machine
+	token              string // of the machine, never logged
 	gpus               []GPUDevice
 	disk               int64 // bytes it asked for
 
@@ -127,7 +128,7 @@ func (a *Agent) assign(m *machine, job assignment) {
 		}
 		return
 	}
-	j := &agentJob{ID: job.ID, Label: printable(truncate(job.Label, 100)), Project: job.Project, machine: m, phase: phaseStarting,
+	j := &agentJob{ID: job.ID, Label: printable(truncate(job.Label, 100)), Project: job.Project, machine: m, token: m.token, phase: phaseStarting,
 		disk: job.DiskGB << 30, runnerSHA: job.RunnerSHA256, Cluster: job.Cluster}
 	folder := filepath.Join(a.State, "jobs", j.ID)
 	err := a.accept(m, j, job, folder)
@@ -455,7 +456,7 @@ func (a *Agent) runJob(ctx context.Context, j *agentJob, job assignment, folder 
 		return phaseInterrupted, detail
 	}
 	a.lendModels(j, folder, job.Models) // before anything makes room
-	image, err := a.images.Get(ctx, func() SIF { return latest().sif })
+	image, err := a.images.Get(ctx, func() SIF { return latest().sif }, a.askImage(j.token))
 	switch {
 	case errors.Is(err, errWrongImage), errors.Is(err, errNoRoom):
 		return notStarted(err.Error(), nil)

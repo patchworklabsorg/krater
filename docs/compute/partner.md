@@ -187,7 +187,8 @@ unlimited free compute and grant reports can say what it was worth.
 An agent on each partner machine polls `POST /partner/v1/poll` every 30 seconds, or more often when Krater says so
 (`poll_seconds`), with its machine's own token in `Authorization: Bearer` ("Tokens" below). Nothing connects into the
 partner's network. The site's machines connect to each other for a cluster ([clusters.md](clusters.md)) and, if an admin
-turns it on, to pass models on ([models.md](models.md#between-the-machines-of-a-site)). This section is the contract between Krater and an agent. "The machine agent" below describes the one that we have.
+turns it on, to pass models and images on ([models.md](models.md#between-the-machines-of-a-site)): then the site must
+allow one TCP port between its machines. This section is the contract between Krater and an agent. "The machine agent" below describes the one that we have.
 
 **What a machine must reach.** The agent and the runner need outbound HTTPS and DNS from the machine, and nothing
 inbound from outside the site:
@@ -243,9 +244,9 @@ The request:
   images that are whole on its disk.
 - `relays` (optional) is how many servers of the relay the machine's configuration names. Left out: one.
 - `fetches_models` (optional) is `true` when the agent can download a model in advance and gives jobs shared folders.
-- `shares_models` (optional) is `true` when the agent can pass models on to the site's other machines. Once the answer has
+- `shares_models` (optional) is `true` when the agent can pass models on to the site's other machines, and from 1.9.0 images. Once the answer has
   `share`, the agent listens on that TCP port and says how in `share`: `port`, `cert` (its certificate's sha256), `key` (for
-  tickets), its private `addresses` as for clusters, and the ids of its `files`, of those that are `coming`, and of the `idle` ones, which no job uses and it can delete. Krater
+  tickets), its private `addresses` as for clusters, and the ids of its `files` (an image has the sha256 of `image/<its sha256>`), of those that are `coming`, and of the `idle` ones, which no job uses and it can delete. Krater
   shows the key and the addresses nowhere.
 - `loan` (optional) says where a machine is that Krater can lend to staging (["Shared with staging"](#shared-with-staging)):
   `home`, `leaving` (its own jobs still save), `lent` or `returning`. Only at `home` can it be `available`.
@@ -295,7 +296,7 @@ The answer:
   only the first ("More than one server for the relay" below).
 - `prefetch_model` is a model that a waiting job of `project` will probably need here, or `null`. The agent puts its
   large files into that project's shared folder ([models.md](models.md#while-a-job-waits)). The links last an hour.
-- `share` is `{"port": 21099}` while the machine should pass models on to the site's others, or `null`: then it closes
+- `share` is `{"port": 21099}` while the machine should pass models and images on to the site's others, or `null`: then it closes
   the port.
 - `models` in a job are the files of its public model that may be in the machine's store. An older agent ignores it.
 - `forget_files` are ids of `idle` files that other machines of the site have too ([models.md](models.md#stored-once)). The
@@ -368,6 +369,9 @@ A partner machine runs a job from one SIF file, which Krater builds and keeps in
   `sha256`, `bytes` and a `url` that works for 5 minutes. Krater sends it only while the machine is available, its
   site's window is open and its poll reported `images` without this one, with a new link each time. On the machine only
   the agent's own account can read the file, and it goes like any other image that no job needs.
+- **From another machine.** While the site's machines pass files on, the agent first asks `POST /partner/v1/source` with
+  `{"image": "<sha256>", "failed": []}`. The answer names a machine that has the image, or `{"from": null}` for the link
+  ([models.md](models.md#images)). `failed` are machines that it can't have it from.
 - **An older agent** reports no `images` and no `clusters`, and ignores the fields that it doesn't know. So it gets no
   image in advance and keeps no checkpoint copies. Its cluster jobs still run, and can get copies from other machines.
 - `sif` is `null` when Krater has no SIF for the job. The agent then reports `interrupted`.

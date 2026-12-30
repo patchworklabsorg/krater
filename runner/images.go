@@ -40,6 +40,9 @@ type imageCache struct {
 	Relieve func(enough func() bool)
 
 	mu     sync.Mutex
+	active map[string]bool          // the files that are being downloaded now
+	given  map[string][]string      // the machines that gave some of each part, until it is checked
+	bad    map[string][]string      // those that gave a file with a wrong sum
 	locks  map[string]chan struct{} // one download of a file at a time
 	users  map[string]int           // how many jobs need each file
 	coming map[string]int64         // the size of each file that is on its way: the disk has room for it
@@ -60,6 +63,7 @@ func (c *imageCache) hold(sha string, n int) {
 	defer c.mu.Unlock()
 	if c.users == nil {
 		c.users, c.locks, c.coming = map[string]int{}, map[string]chan struct{}{}, map[string]int64{}
+		c.active, c.given, c.bad = map[string]bool{}, map[string][]string{}, map[string][]string{}
 	}
 	if c.users[sha] += n; c.users[sha] <= 0 {
 		delete(c.users, sha)
@@ -69,9 +73,10 @@ func (c *imageCache) hold(sha string, n int) {
 	}
 }
 
-// Get returns the checked file. `latest` gives the image as Krater's latest answer has it, with a fresh URL. The
-// caller must hold the file until its job has ended.
-func (c *imageCache) Get(ctx context.Context, latest func() SIF) (string, error) {
+// Get returns the checked file. `latest` gives the image as Krater's latest answer has it, with a fresh URL. `ask` is
+// for another machine of the site that has it (imageshare.go); nil: only storage. The caller must hold the file until
+// its job has ended.
+func (c *imageCache) Get(ctx context.Context, latest func() SIF, ask askImage) (string, error) {
 	want := latest()
 	if !sha256Hex.MatchString(want.SHA256) || want.Bytes <= 0 {
 		return "", errors.New("the assignment names no image")
@@ -105,23 +110,17 @@ func (c *imageCache) Get(ctx context.Context, latest func() SIF) (string, error)
 		return "", err
 	}
 	defer func() { c.mu.Lock(); delete(c.coming, want.SHA256); c.mu.Unlock() }()
+	defer c.starts(want.SHA256)()
+	peers := &imagePeers{ask: ask}
 	for bad := 0; ; {
-		sum := ""
-		err := c.download(ctx, latest(), part)
+		err := c.bring(ctx, latest, part, peers)
 		if err == nil {
-			sum, err = fileSHA256(ctx, part)
-		}
-		if err == nil && sum == want.SHA256 {
-			if err := os.Chmod(part, 0o400); err != nil {
-				return "", err
-			}
 			return path, os.Rename(part, path)
 		}
 		switch {
 		case ctx.Err() != nil:
 			return "", ctx.Err()
-		case err == nil, errors.Is(err, errMismatch):
-			_ = os.Remove(part)
+		case errors.Is(err, errMismatch):
 			if bad++; bad == 2 {
 				return "", errWrongImage
 			}
@@ -140,28 +139,50 @@ func (c *imageCache) Get(ctx context.Context, latest func() SIF) (string, error)
 	}
 }
 
+// bring completes the part, from the site's machines as far as they can give it and else from storage, and checks it.
+// errMismatch: storage alone gave another file, which is removed.
+func (c *imageCache) bring(ctx context.Context, latest func() SIF, part string, peers *imagePeers) error {
+	for {
+		want, err := latest(), error(nil)
+		if peers.ask != nil {
+			err = c.fromPeers(ctx, want, part, peers)
+			want = latest() // that may have taken long
+		}
+		if err == nil {
+			err = c.download(ctx, want, part)
+		}
+		if err == nil {
+			var sum string
+			if sum, err = fileSHA256(ctx, part); err == nil && sum == want.SHA256 {
+				c.took(want.SHA256, false)
+				return os.Chmod(part, 0o400)
+			} else if err == nil {
+				err = errMismatch
+			}
+		}
+		if !errors.Is(err, errMismatch) {
+			return err
+		}
+		_ = os.Remove(part)
+		if !c.took(want.SHA256, true) {
+			return err
+		}
+		logf("an image from another machine isn't what Krater said: getting it again, not from there")
+	}
+}
+
 // download adds to `part` what is missing. The address must be https and is followed nowhere else.
 func (c *imageCache) download(ctx context.Context, sif SIF, part string) error {
-	if !strings.HasPrefix(sif.URL, "https://") {
-		return errors.New("there is no https address for it yet")
-	}
-	f, err := os.OpenFile(part, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
-	if errors.Is(err, fs.ErrPermission) { // it was complete, and the machine stopped before it got its name
-		_ = os.Remove(part)
-	}
+	f, have, err := openPart(part, sif.Bytes)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	have, err := f.Seek(0, io.SeekEnd)
-	if err != nil {
-		return err
-	}
-	if have > sif.Bytes {
-		return errMismatch
-	}
 	if have == sif.Bytes {
 		return nil
+	}
+	if !strings.HasPrefix(sif.URL, "https://") {
+		return errors.New("there is no https address for it yet")
 	}
 	ctx, moved, stop := watchStall(ctx)
 	defer stop()
@@ -205,6 +226,26 @@ func (c *imageCache) download(ctx context.Context, sif SIF, part string) error {
 		return io.ErrUnexpectedEOF
 	}
 	return f.Sync()
+}
+
+// openPart opens the part, or makes it, at its end, and returns how much there is.
+func openPart(part string, size int64) (*os.File, int64, error) {
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if errors.Is(err, fs.ErrPermission) { // it was complete, and the machine stopped before it got its name
+		_ = os.Remove(part)
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	have, err := f.Seek(0, io.SeekEnd)
+	if err == nil && have > size {
+		err = errMismatch
+	}
+	if err != nil {
+		f.Close()
+		return nil, 0, err
+	}
+	return f, have, nil
 }
 
 func withoutRedirects(client *http.Client) *http.Client {
@@ -309,9 +350,10 @@ func fileSHA256(ctx context.Context, path string) (string, error) {
 	return "", ctx.Err()
 }
 
-// Ahead gets an image that no job needs yet. It goes for any image that a job does need. One try: the caller has a fresh
-// address for the next.
-func (c *imageCache) Ahead(ctx context.Context, sif SIF) error {
+// Ahead gets an image that no job needs yet. It goes for any image that a job does need. One try with storage: the caller
+// has a fresh address for the next.
+func (c *imageCache) Ahead(ctx context.Context, latest func() SIF, ask askImage) error {
+	sif := latest()
 	c.hold(sif.SHA256, 0) // makes its lock
 	c.mu.Lock()
 	lock := c.locks[sif.SHA256]
@@ -330,21 +372,11 @@ func (c *imageCache) Ahead(ctx context.Context, sif SIF) error {
 		return err
 	}
 	part := path + ".part"
-	err := c.download(ctx, sif, part)
-	sum := ""
-	if err == nil {
-		sum, err = fileSHA256(ctx, part)
-	}
-	if err == nil && sum != sif.SHA256 {
-		err = errMismatch
-	}
-	if errors.Is(err, errMismatch) || errors.Is(err, syscall.ENOSPC) {
-		_ = os.Remove(part)
-	}
-	if err != nil {
-		return err
-	}
-	if err := os.Chmod(part, 0o400); err != nil {
+	defer c.starts(sif.SHA256)()
+	if err := c.bring(ctx, latest, part, &imagePeers{ask: ask}); err != nil {
+		if errors.Is(err, syscall.ENOSPC) {
+			_ = os.Remove(part)
+		}
 		return err
 	}
 	return os.Rename(part, path)

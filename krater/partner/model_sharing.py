@@ -1,13 +1,17 @@
-"""The machines of a partner's site pass public models on to each other (docs/compute/models.md "Between the machines of
-a site"), whatever job or project they are for, so that a model leaves Krater's storage about once for each site.
+"""The machines of a partner's site pass public models and job images on to each other (docs/compute/models.md "Between
+the machines of a site"), whatever job or project they are for, so that each leaves Krater's storage about once for each
+site.
 
 Each machine's agent says which kept files are on it, and how to reach it (`record`). A machine that needs a file asks
 where to get it (`source`): from one that has it, else from one that asked before and is still getting it, else from
 storage. Machines that get a file at once so stand in a line, and each passes on what it has. Nobody is sent to a
 machine that began later, so no two wait for each other.
 
-Only files of public models from Hugging Face have a ticket made for them, never a project's own inputs. The asker
-checks each block against the sums that Krater made as it fetched the model, so it needn't trust the machine.
+Of models, only files of public ones from Hugging Face have a ticket made for them, never a project's own inputs. The
+asker checks each block against the sums that Krater made as it fetched the model, so it needn't trust the machine.
+
+An image can be private to a project. So Krater makes a ticket for it only for a machine that it would send that image
+from storage now (`krater.partner.agent.source` decides that). The asker checks the whole file before any use.
 
 A model that no job uses stays on one machine of the site (`share_copies`), and the others are told to delete it
 (`spare_files`).
@@ -130,17 +134,38 @@ def file_ids(model: StoredModel, *, only: set[str] | None = None) -> set[str]:
     return {model_layout.file_id(model.source, file) for file in model.files if only is None or file["name"] in only}
 
 
+def image_id(sha256: str) -> str:
+    """What the machines call an image among the files that they share. Never the id of a model's file, so a ticket for
+    one is none for the other. The agent makes the same (`imageID` in runner/images.go)."""
+    return hashlib.sha256(f"image/{sha256}".encode()).hexdigest()
+
+
+def image_source(
+    session: Session, machine: PartnerMachine, sha256: str, asked: dict[str, Any], *, now: datetime
+) -> dict[str, Any]:
+    """`source` for an image. The caller has checked that `machine` may have it."""
+    if machine.share is None or port(session) is None:
+        return {"from": None}
+    return _from_site(session, machine, image_id(sha256), {**asked, "keeps": True}, now)
+
+
 def source(
     session: Session, machine: PartnerMachine | None, model: StoredModel | None, asked: dict[str, Any], *, now: datetime
 ) -> dict[str, Any]:
     """Where `machine` gets the file `asked["file"]` of `model` from: `{"from": {...}}` for another machine, or
     `{"from": None}` for storage. `keeps`: it can pass the file on. `failed`: names of machines that it can't have it
     from. The caller commits."""
-    file_id, storage = asked.get("file"), {"from": None}
+    file_id = asked.get("file")
     if machine is None or model is None or not shares(session, machine, model):
-        return storage
+        return {"from": None}
     if not isinstance(file_id, str) or file_id not in file_ids(model):
-        return storage
+        return {"from": None}
+    return _from_site(session, machine, file_id, asked, now)
+
+
+def _from_site(
+    session: Session, machine: PartnerMachine, file_id: str, asked: dict[str, Any], now: datetime
+) -> dict[str, Any]:
     failed = asked.get("failed") if isinstance(asked.get("failed"), list) else []
     # One at a time for each file: two that ask at once must not both be the first.
     session.execute(sa.select(sa.func.pg_advisory_xact_lock(sa.func.hashtext(f"{machine.site_code}/{file_id}"))))
@@ -193,7 +218,7 @@ def source(
         own.source_id, own.asked_at = chosen.id if chosen is not None else None, now
         session.flush()
     if chosen is None:
-        return storage
+        return {"from": None}
     return {
         "from": {
             "machine": chosen.name,
@@ -325,6 +350,8 @@ def _way(machine: PartnerMachine, other: PartnerMachine) -> str | None:
 __all__ = [
     "file_ids",
     "files_of_job",
+    "image_id",
+    "image_source",
     "machine_of",
     "machines_with",
     "model_ahead",
