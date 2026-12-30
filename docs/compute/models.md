@@ -116,7 +116,8 @@ With agents from 1.5.0 a public model is stored once on a machine, and once at a
 ### While a job waits
 
 While a job waits for a partner machine, one machine downloads its model in advance (`krater/partner/models_ahead.py`,
-`runner/ahead.go`, agents from 1.3.0): the one that has enough free GPUs first, if its jobs run as long as they may. The
+`runner/ahead.go`, agents from 1.3.0): the one that has enough free GPUs first, if its jobs run as long as they may, or
+the one that gets the job's image ([clusters.md](clusters.md#the-image-in-advance), `krater/partner/ahead.py`). The
 scheduler prefers that machine, but the job takes another one that is free earlier. Nothing is downloaded when a machine
 that could run the job probably has the model, nor for a split model, since a machine's layers aren't known before the
 cluster has its machines. The agent leaves the disk that running jobs may still need, and stops while a job gets ready.

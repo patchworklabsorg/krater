@@ -1969,7 +1969,8 @@ class Scheduler:
         """`found` in the order to try it. A machine that took too long to download an image, `job`'s at any time or
         any job's in the last BAD_HOST_WINDOW, comes last: it could take each new job for hours. The other machines of
         its site come before it, since they may share its link, and other sites first. Before all, where every machine
-        costs the same, one that still has the job's model or large inputs."""
+        costs the same, one that still has the job's model or large inputs, best with its image, then one that has
+        only the image, then the one that gets it in advance."""
         stmt = sa.select(ComputeInstance.provider_machine_id).where(
             self._ours(),
             ComputeInstance.destroy_reason == FETCH_TOO_SLOW,
@@ -1981,8 +1982,14 @@ class Scheduler:
         )
         slow = set(self.session.scalars(stmt))
         one_price = self.provider.machine_hour_microusd is not None
-        kept = job_models.machines_that_kept(self.session, job, now=self.now) - slow if one_price else set()
-        warm = [[offer for offer in found if offer.machine_id in kept]] if kept else []
+        warm = []
+        if one_price:
+            kept = job_models.machines_that_kept(self.session, job, now=self.now) - slow
+            image = sif.for_job(job)
+            having = self.client.machines_with_image(image.sha256) - slow if image is not None else set()
+            getting = {job.image_ahead_on} - slow
+            best = (kept & having, kept, having, getting)
+            warm = [[offer for offer in found if offer.machine_id in each] for each in best]
         if not slow:
             return [*warm, found]
         sites = {_site(machine) for machine in slow}

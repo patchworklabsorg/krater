@@ -363,8 +363,8 @@ A partner machine runs a job from one SIF file, which Krater builds and keeps in
 - Whoever has the link can read a private image until it expires. Krater never stores or logs it, and the agent must
   not either. Only the machine that has the live job gets it, and those named in advance (below). No storage key ever
   goes to a machine.
-- **In advance.** Up to two machines that would replace one of a running cluster
-  ([clusters.md](clusters.md#the-image-in-advance)) also get the image, before they have the job: `prefetch` names its
+- **In advance.** Up to two machines that would replace one of a running cluster, the machine that a job moves to, and one
+  machine for a queued job ([clusters.md](clusters.md#the-image-in-advance)) also get the image, before they have the job: `prefetch` names its
   `sha256`, `bytes` and a `url` that works for 5 minutes. Krater sends it only while the machine is available, its
   site's window is open and its poll reported `images` without this one, with a new link each time. On the machine only
   the agent's own account can read the file, and it goes like any other image that no job needs.

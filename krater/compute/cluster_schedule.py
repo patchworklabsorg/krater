@@ -338,7 +338,8 @@ def _machine(
     kept: set[str],
 ) -> Machine:
     """`kept`: the machines that probably have the cluster's model or large inputs."""
-    image = sif.for_job(cluster.members[0])
+    lead = cluster.members[0]
+    image = sif.for_job(lead)
     known = [work[label] for label in found.labels if label in work]
     leaving = [
         row.make_room_at is not None or row.destroy_requested_at is not None or row.job.state in FINISHED_JOB_STATES
@@ -351,7 +352,8 @@ def _machine(
     if str(cluster.id) in found.clusters:
         rank = 0
     else:
-        rank = 4 - 2 * (name in kept) - (image is not None and image.sha256 in found.images)
+        has_image = image is not None and (image.sha256 in found.images or name == lead.image_ahead_on)
+        rank = 4 - 2 * (name in kept) - has_image
     return Machine(
         id=name,
         site=found.site,

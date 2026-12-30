@@ -272,10 +272,25 @@ ends.
 
 ## The image in advance
 
-*Queued jobs.* The machines that a queued partner job could run on download its image while it waits, also for a job on
-one machine. A machine gets the images of the first two such jobs in the queue that have different ones
-(`krater.partner.agent._next_jobs`), after those that a running cluster may need. What a job downloads itself, such as
-model weights, can't come in advance: Krater doesn't know of it before the job runs.
+*Queued jobs.* While a partner job waits, one machine downloads its image in advance, also for a job on one machine
+(`krater.partner.images_ahead`). Images are large, and all machines share one way to the storage, so not every machine
+that could run the job gets it.
+
+- **Which machine** (`krater.partner.ahead`, the same rule as for [models](models.md#while-a-job-waits)): the one that has
+  enough free GPUs first, if its jobs run as long as they may. A job's image and its model go to the same machine, also
+  when one of them is ready later or is there already. Jobs with the same image share the download.
+- **None** gets it when a machine that could run the job says that it has the image, or gets it for a job there.
+- **Another** gets it when the chosen one goes away, is lent, is closed, or can't run the job any more. Else the choice
+  stays, also when another machine is free sooner.
+- **The scheduler prefers** a machine that has the image, then the chosen one, after those with the job's model or inputs.
+  The job never waits for it.
+- **A job on several machines** counts as one: its image goes to one machine, which is then preferred for a place. The
+  others get the image when the job starts. For all of them in advance Krater's storage would send the image as many
+  times, for a job that may start elsewhere.
+- A machine looks at the images of the first two jobs in the queue that have different ones and that it could run, after
+  those that a running cluster may need.
+
+What a job downloads itself can't come in advance: Krater doesn't know of it before the job runs.
 
 *Replacements.* A replacement must first download the job's image, which can take long. So after each full pass (not one for clusters
 only) the scheduler names, for each cluster that is starting or running, up to two machines that it would choose if it
