@@ -310,12 +310,16 @@ def _silent_text(session: Session, machines: list[PartnerMachine], *, again: boo
 def _back_text(back: list[tuple[PartnerMachine, OpsAlert]]) -> str:
     from krater.services.ops_alerts import _span
 
-    back = sorted(back, key=lambda each: each[0].name)
     title = "A partner machine polls again" if len(back) == 1 else f"{len(back)} partner machines poll again"
     lines = [f":white_check_mark: *Krater: {title}*"]
-    for machine, row in back[:SHOWN]:
-        away = _span(row.last_failed_at - row.first_failed_at)
-        lines.append(f"`{machine.name}`, after about {away} (silent since {_at(row.first_failed_at)}).")
-    if len(back) > SHOWN:
-        lines.append(f"And {len(back) - SHOWN} more.")
+    by_site: dict[str, list[tuple[PartnerMachine, OpsAlert]]] = defaultdict(list)
+    for machine, row in sorted(back, key=lambda each: each[0].name):
+        by_site[machine.site_code].append((machine, row))
+    for code, group in by_site.items():
+        names = ", ".join(f"`{machine.machine_key}`" for machine, _ in group[:SHOWN])
+        more = f" and {len(group) - SHOWN} more" if len(group) > SHOWN else ""
+        what = f"`{group[0][0].name}`" if len(group) == 1 else f"• `{code}`: {names}{more}"
+        since = min(row.first_failed_at for _, row in group)
+        away = _span(max(row.last_failed_at for _, row in group) - since)
+        lines.append(f"{what}, after about {away} (silent since {_at(since)}).")
     return "\n".join(lines)

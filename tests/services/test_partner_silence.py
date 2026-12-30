@@ -139,7 +139,7 @@ def test_a_whole_site_is_one_message_also_when_the_polls_straddle_a_check(watch:
     watch.go(RUN)
     watch.polls = {machine.id for machine in machines}
     (text,) = watch.go(timedelta(hours=1))
-    assert "12 partner machines poll again" in text
+    assert "12 partner machines poll again" in text and len(text.splitlines()) == 2
 
 
 def test_another_machine_is_told_while_one_is_already_away(watch: Watch) -> None:
