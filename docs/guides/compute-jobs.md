@@ -940,14 +940,17 @@ or only some kinds: **Delete files** on the job's page, or `krater delete-files 
 those; give `--only` again for another kind). They are gone for good, and the project's storage is free at once. Krater
 refuses:
 
-- while the job is queued, running or stopped: it still uploads them, or needs them to go on;
+- while the job is queued, running or stopped: it still uploads them, or needs them to go on. Also for a few minutes
+  after it ends, until its machine is given back;
 - while a job still to finish reads them, through `--checkpoints-from` or an input such as `job:ID/outputs/`. Delete
   them once that job has ended, or delete only the kinds it doesn't read;
-- once the project has finished: its files are deleted on the date its page gives.
+- once the project has finished: its files stay as they are until the date its **Stored files** page gives, if it
+  gives one.
 
 A job that started from another one's checkpoints stored only what it changed. So if you delete the first job's
 checkpoints, a job that later starts from the second one gets only the second one's part. The job's page says when
-that is so. Deleting a file inside a running job doesn't free storage: the stored copy stays until you delete it here.
+that is so. On a job on one machine, deleting a file inside the running job doesn't free storage: the stored copy
+stays until you delete it here.
 
 **After the project ends** (completed or withdrawn), its checkpoints, outputs, logs and workspaces are deleted 30 days
 later by default, and so are the images Krater built for its jobs. The exact date is posted in the project's channel

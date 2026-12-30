@@ -22,7 +22,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.compute import job_refs, stored_usage
-from krater.models import ComputeCluster, ComputeJob, Project
+from krater.models import AuditEvent, ComputeCluster, ComputeJob, Project
 from krater.models.compute_cluster import FINAL_CLUSTER_STATES
 from krater.models.compute_job import FINISHED_JOB_STATES
 from krater.services import audit, teams
@@ -185,6 +185,10 @@ def not_yet(job: ComputeJob) -> str | None:
         return "The job hasn't finished. Delete its files once it has."
     if job.cluster is not None and not job.cluster.is_final:
         return "The job is still running on its other machines. Delete this machine's files once it has finished."
+    if any(row.is_live for row in job.instances):
+        # A finished job's machine may still upload its last outputs, checkpoints and logs until Krater gives it back
+        # (`runner_api._writable` stops only a box's workspace): a file deleted now could come back.
+        return "Its machine hasn't been given back yet, and may still store its last files. Try again in a few minutes."
     return None
 
 
@@ -219,34 +223,45 @@ def _uses(other: ComputeJob, job: ComputeJob, areas: tuple[str, ...]) -> bool:
     return False
 
 
+def _one_each(jobs: list[ComputeJob]) -> list[ComputeJob]:
+    """One row for each job as people see it: every machine of a cluster has a row of its own."""
+    seen, kept = set(), []
+    for job in jobs:
+        if (whole := job.cluster_id or job.id) not in seen:
+            seen.add(whole)
+            kept.append(job)
+    return kept
+
+
 def used_by(session: Session, job: ComputeJob, areas: tuple[str, ...] = AREAS) -> list[ComputeJob]:
-    """The project's jobs still to run, or running, that read some of `job`'s `areas`: while there is one, they
-    can't be deleted. A job queued with them names them by its whole id (`compute_inputs.resolve_jobs`)."""
-    return [other for other in _unfinished(session, job.project_id) if _uses(other, job, areas)]
+    """The project's jobs still to run, or running, that read some of `job`'s `areas`, once each: while there is one,
+    they can't be deleted. A job queued with them names them by its whole id (`compute_inputs.resolve_jobs`)."""
+    return _one_each([other for other in _unfinished(session, job.project_id) if _uses(other, job, areas)])
 
 
 def in_use(session: Session, job: ComputeJob) -> dict[str, list[ComputeJob]]:
     """`used_by` for each area on its own, from one query: what the job page offers to delete."""
     unfinished = _unfinished(session, job.project_id)
-    return {area: [other for other in unfinished if _uses(other, job, (area,))] for area in AREAS}
+    return {area: _one_each([other for other in unfinished if _uses(other, job, (area,))]) for area in AREAS}
 
 
 def started_from(session: Session, job: ComputeJob) -> list[ComputeJob]:
     """The finished jobs that started from `job`'s checkpoints. Each stored only what it changed, so a job that starts
     from one of them later gets the rest from `job`: without its checkpoints, it gets only that part."""
-    return [
-        other
-        for other in session.scalars(
-            sa.select(ComputeJob)
-            .where(
-                ComputeJob.project_id == job.project_id,
-                ComputeJob.id != job.id,
-                ComputeJob.checkpoint_sources.is_not(None),
-                ComputeJob.checkpoint_sources.contains([str(job.id)]),
+    return _one_each(
+        list(
+            session.scalars(
+                sa.select(ComputeJob)
+                .where(
+                    ComputeJob.project_id == job.project_id,
+                    ComputeJob.id != job.id,
+                    ComputeJob.checkpoint_sources.is_not(None),
+                    ComputeJob.checkpoint_sources.contains([str(job.id)]),
+                )
+                .order_by(ComputeJob.created_at)
             )
-            .order_by(ComputeJob.created_at)
         )
-    ]
+    )
 
 
 def check_areas(areas: list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
@@ -267,6 +282,29 @@ class Deleted:
     bytes: int
 
 
+@dataclass(frozen=True)
+class Deletion:
+    """What the team deleted of the job, from the audit log: what its page says instead of "it left none"."""
+
+    areas: tuple[str, ...]  # in `AREAS`' order
+    last_at: datetime
+
+
+def deletion(session: Session, job: ComputeJob) -> Deletion | None:
+    """The kinds of the job's files that were deleted (`delete_files`), and when last; None if none were."""
+    rows = session.execute(
+        sa.select(AuditEvent.payload, AuditEvent.created_at).where(
+            AuditEvent.project_id == job.project_id,
+            AuditEvent.action == AUDIT_JOB_FILES_DELETED,
+            AuditEvent.payload["job_id"].astext == str(job.id),
+        )
+    ).all()
+    if not rows:
+        return None
+    areas = {area for payload, _ in rows for area in payload.get("areas", ())}
+    return Deletion(tuple(area for area in AREAS if area in areas), max(at for _, at in rows))
+
+
 def delete_files(
     session: Session,
     store: ObjectStore,
@@ -283,7 +321,9 @@ def delete_files(
     if not can_read(actor, project):
         raise NotAllowed("Only the project's team and admins can delete a job's files.")
     if project.finished_at is not None:
-        raise InvalidState("The project has finished: its files are deleted on the date its page gives.")
+        on = project.files_delete_on
+        until = f" until Krater deletes them on {on:%B} {on.day}, {on.year}" if on else ""
+        raise InvalidState(f"The project has finished, so its files stay as they are{until}.")
     chosen = check_areas(areas)
     # As `workspaces.delete` does. A job queued from now on finds the files gone at submit (`compute_inputs.resolve`);
     # one whose submit read them just before fails when it starts, as with a deleted input.

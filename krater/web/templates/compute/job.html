@@ -272,7 +272,7 @@
     <p class="muted">Boxes have no command output; SSH in to see what's running. The runner's own log (saves and
       restores of <code>/workspace</code>) appears here within a minute of it starting.</p>
   {% else %}
-    <p class="muted">{% if job.state.value in ("succeeded", "failed", "cancelled") and own_trouble %}Nothing: no log of it reached Krater.{% elif job.state.value in ("succeeded", "failed", "cancelled") %}Nothing: the command printed nothing that reached Krater.{% else %}Nothing yet. {% if preparing %}{{ preparing }} {% endif %}The output appears here within a minute of the command starting.{% endif %}</p>
+    <p class="muted">{% if files_deleted and "logs" in files_deleted.areas %}Its logs were deleted from Krater's storage.{% elif job.state.value in ("succeeded", "failed", "cancelled") and own_trouble %}Nothing: no log of it reached Krater.{% elif job.state.value in ("succeeded", "failed", "cancelled") %}Nothing: the command printed nothing that reached Krater.{% else %}Nothing yet. {% if preparing %}{{ preparing }} {% endif %}The output appears here within a minute of the command starting.{% endif %}</p>
   {% endif %}
 </section>
 
@@ -410,8 +410,12 @@
     {% if job.state.value in ("succeeded", "failed", "cancelled") and job.kind.value == "job" %}
       <p class="muted">Another job of the project can take them as an input: <code class="break">job:{{ job.id }}/outputs/</code> or <code class="break">job:{{ job.id }}/checkpoints/</code>.{% if job.checkpoints_from %} These are only the files that this job wrote. What it didn't change since its start is with the job it started from.{% endif %}</p>
     {% endif %}
-  {% elif not files_error %}
+  {% elif not files_error and not files_deleted %}
     <p class="muted">{{ "Krater has none of its files." if own_trouble else "It left none." if job.state.value in ("succeeded", "failed", "cancelled") else "None yet." }}</p>
+  {% endif %}
+  {% if files_deleted %}
+    <p class="muted">Its {{ files_deleted.areas | join(", ") }} were deleted from Krater's storage
+      ({{ files_deleted.last_at | when }}).</p>
   {% endif %}
 </section>
 
@@ -422,9 +426,9 @@
     <p class="muted">{{ delete_blocked }}</p>
   {% else %}
     <p class="muted">Deletes them from Krater's storage for good, which frees the project's storage. Krater keeps no
-      other copy: download anything you want to keep first.{% if job.final_run_at %} This job is marked as a final run,
-      so what you delete isn't in the copy of the project's results that Krater's admins keep.{% endif %}</p>
-    {% if started_from_this %}
+      other copy: download anything you want to keep first.{% if archive_on %} When the project is completed, Krater's
+      admins keep a copy of its jobs' results: what you delete now isn't in it.{% endif %}</p>
+    {% if started_from_this and "checkpoints" in download_kinds %}
       <p class="notice notice--warn">{{ started_from_this | length }} finished {{ "job" if started_from_this | length == 1 else "jobs" }}
         started from these checkpoints ({% for other in started_from_this[:3] %}<a href="/projects/{{ project.id }}/compute/{{ other.id }}">{{ other.whole.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% if started_from_this | length > 3 %} and more{% endif %}).
         Each stored only what it changed, so a job that starts from one of them later gets only that part once these

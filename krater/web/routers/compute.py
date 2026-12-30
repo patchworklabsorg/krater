@@ -1414,6 +1414,7 @@ def job_page(
             "download_kinds": [area for area in compute_files.AREAS if any(file.area == area for file in files)],
             "files_error": files_error,
             **(_delete_context(db_session, actor, job) if files and not files_error else {}),
+            "files_deleted": compute_files.deletion(db_session, job) if can_read_files else None,
             # Of an ended job whose last files aren't all stored: what there is to go on from.
             "stored_checkpoint_at": max(
                 (f.modified for f in files if f.area == "checkpoints" and f.modified is not None), default=None
@@ -1444,6 +1445,8 @@ def _delete_context(session: Session, actor: Actor, job: ComputeJob) -> dict:
         if blocked
         else {area: jobs for area, jobs in compute_files.in_use(session, job).items() if jobs},
         "started_from_this": compute_files.started_from(session, job) if job.kind is ComputeJobKind.JOB else [],
+        # Only a project still going gets here: it is archived when it is completed, if the archive is on then.
+        "archive_on": result_archive.enabled() and job.kind is ComputeJobKind.JOB and not job.smoke_minutes,
     }
 
 

@@ -2251,8 +2251,13 @@ def _delete_files(
         mine = [f for f in files if f["area"] == area]
         if mine:
             counts.append(f"{len(mine):,} {area} ({_size(sum(f['size_bytes'] for f in mine))})")
+    cluster = krater.get(f"/jobs/{job_id}").get("cluster")
+    whose = f"job {short(job_id)}"
+    if cluster:
+        # Each machine of a job on several has files of its own: only this one's go.
+        whose = f"machine {cluster['number']} of job {short(job_id)} (the other machines' files stay; --machine N)"
     if not args.yes and prompt(
-        f"Delete {', '.join(counts)} of job {short(job_id)} for good? Krater keeps no other copy. [y/N] "
+        f"Delete {', '.join(counts)} of {whose} for good? Krater keeps no other copy. [y/N] "
     ).strip().lower() not in ("y", "yes"):
         say("Nothing deleted.")
         return 1

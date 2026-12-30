@@ -9,7 +9,14 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
-from krater.models import AuditEvent, ComputeJobState
+from krater.models import (
+    AuditEvent,
+    ComputeCluster,
+    ComputeClusterState,
+    ComputeInstance,
+    ComputeInstanceState,
+    ComputeJobState,
+)
 from krater.services import compute_files, compute_jobs
 from krater.services.compute_jobs import JobSpec
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
@@ -164,8 +171,15 @@ def test_nothing_is_deleted_once_the_project_has_finished(db_session, project, l
     member = actor_for(login_as(MEMBER_SUB))
 
     assert not compute_files.can_delete(member, project)
-    with pytest.raises(InvalidState, match="project has finished"):
+    with pytest.raises(InvalidState) as kept:
         compute_files.delete_files(db_session, store, member, job=done, now=NOW)
+    project.files_delete_on = datetime(2027, 1, 29, tzinfo=UTC)
+    db_session.flush()
+    with pytest.raises(InvalidState) as dated:
+        compute_files.delete_files(db_session, store, member, job=done, now=NOW)
+
+    assert kept.value.message == "The project has finished, so its files stay as they are."
+    assert dated.value.message.endswith("until Krater deletes them on January 29, 2027.")
     assert len(_left(store, done)) == 4
 
 
@@ -178,6 +192,95 @@ def test_reviewers_and_outsiders_cant_delete_and_admins_can(db_session, login_as
     gone = compute_files.delete_files(db_session, store, actor_for(login_as(ADMIN_SUB)), job=done, now=NOW)
 
     assert gone.files == 4
+
+
+def test_a_finished_job_whose_machine_isnt_given_back_yet_keeps_its_files(db_session, login_as, store, done):
+    machine = ComputeInstance(
+        job_id=done.id,
+        attempt=1,
+        label="krater-job-x-1",
+        provider_instance_id=123,
+        state=ComputeInstanceState.RUNNING,  # its last upload may be on the way
+        provider_offer_id="1",
+        gpu_name="RTX 3060",
+        interruptible=True,
+        gpu_microusd=55_000,
+        disk_microusd=8_767,
+        runner_starts=1,
+    )
+    db_session.add(machine)
+    db_session.flush()
+    db_session.refresh(done)
+    member = actor_for(login_as(MEMBER_SUB))
+
+    with pytest.raises(InvalidState, match="given back"):
+        compute_files.delete_files(db_session, store, member, job=done, now=NOW)
+    machine.state = ComputeInstanceState.DESTROYED
+    db_session.flush()
+
+    assert compute_files.delete_files(db_session, store, member, job=done, now=NOW).files == 4
+
+
+def _cluster_of(db_session, project, login_as, jobs, state: ComputeClusterState) -> ComputeCluster:
+    cluster = ComputeCluster(
+        project_id=project.id,
+        submitter_id=login_as(MEMBER_SUB).id,
+        provider="partner",
+        name=jobs[0].name,
+        machines=len(jobs),
+        state=state,
+    )
+    db_session.add(cluster)
+    db_session.flush()
+    for number, job in enumerate(jobs, start=1):
+        job.cluster_id, job.cluster_number = cluster.id, number
+    db_session.flush()
+    for job in jobs:
+        db_session.refresh(job)
+    db_session.refresh(cluster)
+    return cluster
+
+
+def test_a_machine_of_a_cluster_keeps_its_files_until_the_whole_job_is_over(db_session, project, login_as, store, done):
+    sibling = _submit(db_session, project, login_as, "train")
+    sibling.state = ComputeJobState.RUNNING
+    cluster = _cluster_of(db_session, project, login_as, [done, sibling], ComputeClusterState.RUNNING)
+    member = actor_for(login_as(MEMBER_SUB))
+
+    with pytest.raises(InvalidState, match="other machines"):
+        compute_files.delete_files(db_session, store, member, job=done, now=NOW)
+    cluster.state = ComputeClusterState.SUCCEEDED  # over, but machine 2 still stores its results
+    db_session.flush()
+    assert cluster.saving
+    with pytest.raises(InvalidState, match="hasn't finished"):
+        compute_files.delete_files(db_session, store, member, job=done, now=NOW)
+    sibling.state = ComputeJobState.SUCCEEDED
+    db_session.flush()
+
+    assert compute_files.delete_files(db_session, store, member, job=done, now=NOW).files == 4
+
+
+def test_a_queued_cluster_that_reads_them_is_named_once(db_session, project, login_as, store, done):
+    machines = [_submit(db_session, project, login_as, "eval") for _ in range(3)]
+    for machine in machines:
+        machine.input_names = [f"job:{done.id}/outputs/"]
+    cluster = _cluster_of(db_session, project, login_as, machines, ComputeClusterState.QUEUED)
+
+    assert [job.cluster_id for job in compute_files.used_by(db_session, done)] == [cluster.id]
+    assert [job.cluster_id for job in compute_files.in_use(db_session, done)["outputs"]] == [cluster.id]
+    with pytest.raises(InvalidState) as caught:
+        compute_files.delete_files(db_session, store, actor_for(login_as(MEMBER_SUB)), job=done, now=NOW)
+    assert caught.value.message.count("eval") == 1
+
+
+def test_the_audit_log_says_what_was_deleted(db_session, login_as, store, done):
+    member = actor_for(login_as(MEMBER_SUB))
+    assert compute_files.deletion(db_session, done) is None
+
+    compute_files.delete_files(db_session, store, member, job=done, areas=["logs"], now=NOW)
+    compute_files.delete_files(db_session, store, member, job=done, areas=["outputs"], now=NOW)
+
+    assert compute_files.deletion(db_session, done).areas == ("outputs", "logs")
 
 
 # -- The job page ----------------------------------------------------------------------------------------------------
@@ -201,6 +304,8 @@ def test_the_job_page_deletes_the_files_ticked(client: TestClient, db_session, p
     assert deleted.status_code == 200
     assert "Deleted 3 stored files" in deleted.text
     assert _left(store, done) == {("outputs", "model.bin")}
+    assert "Its checkpoints, logs were deleted from Krater" in deleted.text
+    assert "Its logs were deleted from Krater" in deleted.text  # the Output card, not "the command printed nothing"
 
 
 def test_deleting_from_the_page_needs_the_csrf_token(client: TestClient, db_session, project, login_as, store, done):

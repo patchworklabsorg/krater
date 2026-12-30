@@ -333,8 +333,10 @@ can't be made (Windows without developer mode) it writes `NAME.symlink` saying w
 `krater delete-files <job>` lists the job's files (`GET /jobs/{id}/files`), says how many of each kind go and asks
 (`--yes` doesn't), then calls `DELETE /jobs/{id}/files?area=outputs&area=checkpoints&area=logs`, with only the
 `--only` kinds when given; `--machine N` picks one machine of a job on several. Krater answers 409 while the job hasn't
-finished, while a job still to finish reads the kinds asked for (`--checkpoints-from`, a `job:ID/...` input), and once
-the project has finished (`krater.services.compute_files.delete_files`).
+finished or its machine hasn't been given back, while a job still to finish reads the kinds asked for
+(`--checkpoints-from`, a `job:ID/...` input), and once the project has finished
+(`krater.services.compute_files.delete_files`). For a job on several machines, it deletes one machine's files: machine
+1's without `--machine`, and it says so.
 
 ### Progress updates
 

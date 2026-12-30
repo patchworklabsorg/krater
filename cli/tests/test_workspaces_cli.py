@@ -303,3 +303,14 @@ def test_delete_files_with_nothing_stored_deletes_nothing(http, fake) -> None:
 
     assert "Nothing deleted" in said[-1]
     assert fake.deleted_job_files == []
+
+
+def test_delete_files_of_a_job_on_several_machines_names_the_machine(http, fake) -> None:
+    fake.files_listed = [{"area": "logs", "name": "attempt-1.log", "size_bytes": 3, "url": "https://store.test/l"}]
+    fake.details[JOB]["cluster"] = {"number": 1, "members": [{"number": 1, "id": JOB}]}
+    _login(http, [])
+    asked: list[str] = []
+
+    run(["delete-files", JOB], http=http, say=lambda _: None, prompt=lambda q: asked.append(q) or "n")
+
+    assert "of machine 1 of job" in asked[0] and "the other machines' files stay" in asked[0]
