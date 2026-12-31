@@ -27,10 +27,11 @@ target_metadata = Base.metadata
 log = logging.getLogger("alembic.env")
 
 # The old release serves while these run, so a migration competes with it for locks. After LOCK_TIMEOUT a migration lets
-# go of its locks and starts again, until LOCK_WINDOW_SECONDS have passed. LOCK_TIMEOUT is below Postgres's
-# deadlock_timeout (1 s), so in a deadlock the migration gives way before Postgres ends a query of the old release. The
-# window is well under the 10 minutes that a deploy on weft gives a release to start.
-LOCK_TIMEOUT = "800ms"
+# go of its locks and starts again, until LOCK_WINDOW_SECONDS have passed. LOCK_TIMEOUT is under half of Postgres's
+# deadlock_timeout (1 s), so a migration that waits for two locks in a row gives way before Postgres ends a query of the
+# old release. Slow work between two locks, or a third lock, can still cost a query: change one busy table in each
+# migration. The window is well under the 10 minutes that a deploy on weft gives a release to start.
+LOCK_TIMEOUT = "400ms"
 LOCK_WINDOW_SECONDS = 300
 LOCK_PAUSE_SECONDS = 2
 

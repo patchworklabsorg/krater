@@ -51,7 +51,7 @@ def _revision(engine: Engine) -> str:
 
 
 def test_a_migration_gives_way_to_a_query_that_wants_its_tables_in_the_other_order(old_release, monkeypatch):
-    """The deadlock of issue #353. The query of the old release must win it, whichever of the two would lose."""
+    """The deadlock of issue #353. The migration gives way, and the query of the old release goes on."""
     migration_has_the_first_lock = threading.Event()
     reading = threading.Event()
     failures, pauses = [], []
