@@ -56,11 +56,12 @@ Code map:
 | `krater.models.StashLastArchive` | The `stash_last_archives` table: one row for each stop of a follow ("The last archive") |
 | `krater.models.StashOutputArchive` | The `stash_output_archives` table: one row for each update and published work it lists |
 | `krater.services.stash_follows` | When a follow starts, renews and stops, and what the page says about it |
-| `krater.stash.client` | `POST {KRATER_STASH_URL}/api/v1/archives`, `GET .../archives/{id}`, `GET .../api/v1/access`, and `POST .../follows`, `GET` and `DELETE .../follows/{id}`. The only code that knows Stash's URLs |
+| `krater.stash.client` | `POST {KRATER_STASH_URL}/api/v1/archives`, `GET .../archives/{id}`, `GET .../api/v1/access`, `POST .../follows`, `GET` and `DELETE .../follows/{id}`, and `PUT` and `DELETE .../results/{project id}`. The only code that knows Stash's URLs |
 | `krater.stash.access` | `AccessChecker`: the fail-open access check of one request |
 | `krater.services.repo_access` | Which link the access check asks about, and the field error it gives |
 | `krater.stash.sender` | Order, locks, retries, backoff and the status refresh. Each run also runs `krater.stash.follows` |
 | `krater.stash.follows` | Sends the follows' actions and reads the running follows back |
+| `krater.stash.results` | Sends and removes the staff-only record of a completed project's results ([result-archive.md](compute/result-archive.md#the-record-in-stash)) |
 | `krater.web.routers.stash_events` | `POST /stash/events`: checks the signature, keeps the event and answers |
 | `krater.stash.signature` | The HMAC and timestamp check of an event |
 | `krater.services.stash_events`, `krater.models.StashEvent` | Which events count, the repeats, and which rows an event makes due |
@@ -500,7 +501,9 @@ requests to Stash are backing up" (`stash_backlog`). A `422` from Stash is not a
 not archivable, and the worker logs a warning. A `429` is not an error either. The backlog alert counts archive
 rows only: a follow that keeps failing shows in the worker's log. A setup fault of the follows (`403`, another `4xx`)
 opens the "stash" alert while the archives go on; a `404` without a JSON error (a Stash without the follow API) and
-3 follow `5xx` answers in a row do not.
+3 follow `5xx` answers in a row do not. The record of a result archive that Stash
+refuses (`413`, `422`) opens "Stash refused the record of a completed project's results" (`stash_result_refused`) at
+once. One that Stash keeps failing, or whose removal it does, counts for `stash_backlog` after about half an hour.
 
 ## Backfill
 
