@@ -6,6 +6,7 @@ The old release serves while a new one migrates. On 2026-12-31 a production depl
 
 from __future__ import annotations
 
+import logging.config
 import threading
 import time
 from collections.abc import Generator
@@ -39,6 +40,8 @@ def old_release(monkeypatch: pytest.MonkeyPatch) -> Generator[Engine, None, None
     _create_database(url)
     settings = SimpleNamespace(database_url=url.render_as_string(hide_password=False))
     monkeypatch.setattr(krater.config, "get_settings", lambda: settings)
+    # `env.py` sets up logging, which turns off every logger that exists: later tests in this process need theirs.
+    monkeypatch.setattr(logging.config, "fileConfig", lambda *args, **kwargs: None)
     command.upgrade(CONFIG, BEFORE)
     yield create_engine(url, poolclass=NullPool)
     with server.connect() as connection:
