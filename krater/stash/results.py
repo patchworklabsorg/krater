@@ -1,6 +1,6 @@
 """The record sender: tells Stash about the staff-only archives of completed projects' results, so staff find them next
 to the project's other archives. Stash gets the project, the file list with sizes and SHA-256, and the link to
-`/admin/archives/{id}`: never a file, and never a presigned URL.
+`/admin/archives/{id}`: never a file. Krater makes no presigned URL for it, and Stash cuts one that a title holds.
 
 It reads `ResultArchive.state`, which `krater.services.result_archive` sets without a thought for Stash, and compares it
 with `ResultArchive.stash_record`, what Stash has. So nothing in the archiving waits on Stash or can fail because of it,
