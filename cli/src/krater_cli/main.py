@@ -570,6 +570,13 @@ def _parser() -> argparse.ArgumentParser:
     update_text = update.add_mutually_exclusive_group(required=True)
     update_text.add_argument("-m", "--message", help="the update, in Markdown")
     update_text.add_argument("-f", "--file", help="read the update from a file (- for standard input)")
+    update.add_argument(
+        "--link",
+        action="append",
+        default=[],
+        metavar="URL",
+        help="work you've published (a dataset, a model), for Patchwork to back up; repeat it for more",
+    )
     updates = commands.add_parser("updates", help="a project's progress updates and top-up requests, newest first")
     updates.add_argument("project", help=project_help)
 
@@ -2123,7 +2130,9 @@ def run(
         else:
             text = args.message
         project_id = resolve.resolve_project(krater, args.project)
-        data = krater.post(f"/projects/{project_id}/updates", json={"body": text})
+        data = krater.post(
+            f"/projects/{project_id}/updates", json={"body": text} | ({"links": args.link} if args.link else {})
+        )
         out(data, lambda: say(f"Posted. It's on the project page ({data['url']}) and in the project's Slack channel."))
     elif args.command == "updates":
         data = krater.get(f"/projects/{resolve.resolve_project(krater, args.project)}/updates")
@@ -2210,6 +2219,8 @@ def _say_updates(data: dict, say: Callable[[str], None]) -> None:
             say(f"  top-up: ${update['topup_cents'] / 100:,.2f} more ({outcome}): {update['topup_reason']}")
         for line in update["body"].splitlines():
             say(f"  {line}")
+        for link in update.get("links", []):  # a server from before the field sends none
+            say(f"  published: {link}")
         say("")
     if data.get("can_post"):
         say(f"Ask for more budget on the web: {data['topup_url']}")

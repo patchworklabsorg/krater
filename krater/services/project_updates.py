@@ -2,8 +2,9 @@
 
 A project's team posts an update to say what the budget so far bought. The team, reviewers and admins read them on
 the project page, and Krater posts each to the project's Slack channel (`krater.services.slack_notify`). Each one
-keeps the budget as it was then (ceiling, spend, jobs and boxes started since the team's previous update), so a
-reader sees what it's measured against.
+lists the work the team has published so far (a dataset, a model), which Stash copies each time
+(`krater.services.stash_archives.sync_update`), and keeps the budget as it was then (ceiling, spend, jobs and boxes
+started since the team's previous update), so a reader sees what it's measured against.
 
 A top-up request is an update with an amount and a reason, usually with the progress too: that's what it's for,
 though only the reason is required. It doesn't grant anything itself: it opens and submits an amendment whose new
@@ -18,6 +19,7 @@ Framework-free; the project pages and the API call it.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import sqlalchemy as sa
@@ -87,14 +89,16 @@ def list_for(session: Session, actor: Actor, project: Project) -> list[UpdateVie
     return [UpdateView(row, _percent(row.spent_cents, row.ceiling_cents)) for row in rows]
 
 
-def post(session: Session, actor: Actor, *, project: Project, body: str) -> ProjectUpdate:
-    """Post a progress update. The team only, while the project is approved or its completion is reviewed."""
+def post(session: Session, actor: Actor, *, project: Project, body: str, links: Sequence[str] = ()) -> ProjectUpdate:
+    """Post a progress update, with links to work the team has published. The team only, while the project is approved
+    or its completion is reviewed."""
     _require_post(actor, project)
     body = body.strip()
     errors = _body_errors(body, required=True)
+    links = _clean_links(links, errors)
     if errors:
         raise ValidationFailed(errors)
-    update = _new_update(session, actor, project, body=body)
+    update = _new_update(session, actor, project, body=body, links=links)
     session.flush()
     stash_archives.sync_update(session, update)
     stash_follows.sync(session, project, renew=True)  # the team still works on it: keep following the repository
@@ -109,17 +113,19 @@ def request_topup(
     amount_cents: int | None,
     reason: str,
     body: str = "",
+    links: Sequence[str] = (),
     criteria_read: bool,
 ) -> ProjectUpdate:
     """Ask for `amount_cents` more budget: post the update and submit the amendment reviewers decide.
 
-    `ValidationFailed` keyed by form field (`amount`, `reason`, `body`, `criteria_read`, or `application` when the
-    approved application lacks an answer Krater asks for now, which only a full amendment can add). `InvalidState`
+    `ValidationFailed` keyed by form field (`amount`, `reason`, `body`, `links`, `criteria_read`, or `application` when
+    the approved application lacks an answer Krater asks for now, which only a full amendment can add). `InvalidState`
     when an amendment couldn't start now (a draft in progress, a held grant, a project that isn't approved).
     """
     _require_post(actor, project)
     body, reason = body.strip(), reason.strip()
     errors = _body_errors(body, required=False)
+    links = _clean_links(links, errors)
     if amount_cents is None or amount_cents <= 0:
         errors["amount"] = "Enter how much more you need, in dollars."
     elif amount_cents > TOPUP_MAX_CENTS:
@@ -159,7 +165,7 @@ def request_topup(
             }
         ) from exc
     update = _new_update(
-        session, actor, project, body=body, topup_cents=amount_cents, topup_reason=reason, revision=draft
+        session, actor, project, body=body, links=links, topup_cents=amount_cents, topup_reason=reason, revision=draft
     )
     session.flush()
     stash_archives.sync_update(session, update)
@@ -183,12 +189,22 @@ def _body_errors(body: str, *, required: bool) -> dict[str, str]:
     return private_keys.errors({"body": body})
 
 
+def _clean_links(links: Sequence[str], errors: dict[str, str]) -> list[str]:
+    """`links` as `projects.clean_links` takes them. A refusal goes into `errors`, with the form's other errors."""
+    try:
+        return projects.clean_links(list(links))
+    except ValidationFailed as exc:
+        errors.update(exc.errors)
+        return []
+
+
 def _new_update(
     session: Session,
     actor: Actor,
     project: Project,
     *,
     body: str,
+    links: list[str],
     topup_cents: int | None = None,
     topup_reason: str | None = None,
     revision: ProjectRevision | None = None,
@@ -203,6 +219,7 @@ def _new_update(
         project_id=project.id,
         author_id=actor.user.id,
         body=body,
+        links=links,
         topup_cents=topup_cents,
         topup_reason=topup_reason,
         revision_id=revision.id if revision is not None else None,

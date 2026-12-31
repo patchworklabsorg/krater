@@ -7,11 +7,20 @@ row.
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.models import Project, ReviewDecision, ReviewSource, StashArchive, StashArchiveState
+from krater.models import (
+    Project,
+    ReviewDecision,
+    ReviewSource,
+    StashArchive,
+    StashArchiveState,
+    StashOutputArchive,
+)
 from krater.services import project_updates, projects, stash_archives
 from krater.services.actor import Actor
 from krater.services.errors import ValidationFailed
@@ -579,3 +588,108 @@ def test_an_update_link_asked_again_for_a_submission_takes_its_source(
     projects.submit_completion(db_session, member, project=project)
 
     assert _links(db_session, project) == [("write_up", SLIDES)]
+
+
+DATASET = "https://huggingface.co/datasets/someone/rover-data"
+
+
+def _approved(session: Session, member: Actor, reviewer: Actor, weave) -> Project:
+    project = _project(session, member, repo_url=REPO)
+    projects.submit(session, member, project=project)
+    return approve(session, reviewer, project, weave)
+
+
+def _outputs(session: Session, project: Project) -> list[StashOutputArchive]:
+    session.flush()
+    return stash_archives.outputs_for_project(session, project)
+
+
+def test_each_update_that_lists_published_work_asks_for_a_new_archive(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+
+    first = project_updates.post(db_session, member, project=project, body="Published it.", links=[DATASET, DATASET])
+    second = project_updates.post(db_session, member, project=project, body="More rows.", links=[DATASET])
+    assert stash_archives.sync_update(db_session, second) == 0  # again, it adds nothing
+
+    rows = _outputs(db_session, project)
+    assert [(row.update_id, row.url, row.state) for row in rows] == [
+        (first.id, DATASET, StashArchiveState.PENDING),
+        (second.id, DATASET, StashArchiveState.PENDING),
+    ]
+    assert [row.submission for row in rows] == [f"{project.id}/update/{first.id}", f"{project.id}/update/{second.id}"]
+    assert stash_archives.display(rows[0]).source == "Published work"
+
+
+def test_published_work_that_the_text_names_too_is_archived_once(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+
+    project_updates.post(
+        db_session, member, project=project, body=f"The data: {DATASET}. The talk: {SLIDES}.", links=[DATASET]
+    )
+
+    assert _links(db_session, project) == [("repo_url", REPO), ("update", SLIDES)]
+    assert [row.url for row in _outputs(db_session, project)] == [DATASET]
+
+
+def test_withdrawing_skips_published_work_stash_was_not_asked_about(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    project_updates.post(db_session, member, project=project, body="Published.", links=[DATASET, SLIDES])
+    asked, waiting = _outputs(db_session, project)
+    asked.state = StashArchiveState.ARCHIVED
+    db_session.flush()
+
+    stash_archives.cancel_pending(db_session, project)
+    db_session.expire_all()
+
+    assert (asked.state, waiting.state) == (StashArchiveState.ARCHIVED, StashArchiveState.SKIPPED)
+
+
+def test_the_team_sees_problems_of_the_newest_archive_of_each_published_work(
+    db_session: Session, member: Actor, reviewer: Actor, weave
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    assert stash_archives.output_problems_for_team(db_session, project) == []
+    project_updates.post(db_session, member, project=project, body="Published.", links=[DATASET, SLIDES])
+    gated, slides = _outputs(db_session, project)
+    for row, code in ((gated, "not_public"), (slides, "blocked")):
+        row.state, row.archive_status, row.problem_code = StashArchiveState.ARCHIVED, "failed", code
+
+    # An update that doesn't list it says nothing about it, so the problem stays.
+    project_updates.post(db_session, member, project=project, body="A demo.", links=[DEMO])
+    [shown] = stash_archives.output_problems_for_team(db_session, project)
+    assert shown.url == DATASET and shown.detail
+
+    project_updates.post(db_session, member, project=project, body="It is public now.", links=[DATASET])
+    assert stash_archives.output_problems_for_team(db_session, project) == []
+
+
+@pytest.mark.parametrize(
+    ("state", "code", "days", "words"),
+    [
+        (StashArchiveState.FAILED, None, 0, "full public URL"),
+        (StashArchiveState.ARCHIVED, "private_address", 0, "private network"),
+        (StashArchiveState.ARCHIVED, "too_large", 0, "larger than our backup"),
+        (StashArchiveState.ARCHIVED, "not_found", 0, "Nothing is at this link"),
+        (StashArchiveState.ARCHIVED, "not_found", 31, None),
+    ],
+)
+def test_the_reason_published_work_was_not_copied(
+    db_session: Session, member: Actor, reviewer: Actor, weave, state, code, days, words
+) -> None:
+    project = _approved(db_session, member, reviewer, weave)
+    project_updates.post(db_session, member, project=project, body="Published.", links=[DATASET])
+    [row] = _outputs(db_session, project)
+    row.state, row.archive_status, row.problem_code = state, "failed", code
+    row.created_at -= timedelta(days=days)
+    db_session.flush()
+
+    shown = stash_archives.output_problems_for_team(db_session, project)
+
+    assert len(shown) == (1 if words else 0)
+    assert all(words in line.detail for line in shown)

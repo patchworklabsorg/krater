@@ -1,6 +1,6 @@
-"""The sender: asks Stash to archive the `stash_archives` rows the services wrote and the `stash_last_archives` rows
-of stopped follows, oldest first, one row per transaction, and then refreshes the status of the archives Stash is still
-working on.
+"""The sender: asks Stash to archive the `stash_archives` and `stash_output_archives` rows the services wrote and the
+`stash_last_archives` rows of stopped follows, oldest first, one row per transaction, and then refreshes the status of
+the archives Stash is still working on.
 
 Rules (see `docs/stash-integration.md`, "Delivery"):
 
@@ -30,7 +30,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater.config import Settings
-from krater.models import StashArchive, StashArchiveState, StashLastArchive
+from krater.models import StashArchive, StashArchiveState, StashLastArchive, StashOutputArchive
 from krater.models.stash_archive import FINAL_ARCHIVE_STATUSES
 from krater.services import stash_events
 from krater.stash import follows
@@ -53,12 +53,13 @@ REFRESH_MIN_AGE = timedelta(seconds=60)
 #: The `reference.patch` Krater sends: Stash shows it on the archive page, and Quilt knows Krater by this name too.
 PATCH = "ganymede"
 
-#: A row the sender asks Stash about: a submitted link, or the last archive after a stopped follow.
-type Row = StashArchive | StashLastArchive
+#: A row the sender asks Stash about: a submitted link, published work an update lists, or the last archive after a
+#: stopped follow.
+type Row = StashArchive | StashLastArchive | StashOutputArchive
 
-#: The tables it reads. It sends the last archives first: there are few of them, and what they keep can change while
-#: they wait.
-TABLES = (StashLastArchive, StashArchive)
+#: The tables it reads. It sends the last archives and the published work first: there are few of them, and what they
+#: keep can change while they wait.
+TABLES = (StashLastArchive, StashOutputArchive, StashArchive)
 
 
 class Outcome(Enum):

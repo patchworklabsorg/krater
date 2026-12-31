@@ -54,6 +54,7 @@ Code map:
 | `krater.repair_stash_links` | The one-off command that repairs links to `localhost:3000` ("Links to localhost") |
 | `krater.models.StashFollow` | The `stash_follows` table: one row per project and followed URL |
 | `krater.models.StashLastArchive` | The `stash_last_archives` table: one row for each stop of a follow ("The last archive") |
+| `krater.models.StashOutputArchive` | The `stash_output_archives` table: one row for each update and published work it lists |
 | `krater.services.stash_follows` | When a follow starts, renews and stops, and what the page says about it |
 | `krater.stash.client` | `POST {KRATER_STASH_URL}/api/v1/archives`, `GET .../archives/{id}`, `GET .../api/v1/access`, and `POST .../follows`, `GET` and `DELETE .../follows/{id}`. The only code that knows Stash's URLs |
 | `krater.stash.access` | `AccessChecker`: the fail-open access check of one request |
@@ -112,6 +113,14 @@ Krater archives the project's links in a submission, and every link of a progres
 | `links` | `project_revisions.links`: the form's "Other links" (slides, a paper, a video), one per line, 10 at most | The first submission that carries it. They carry to the next draft, as the other answers do |
 | `write_up` | Each absolute `http(s)` link written in the write-up, plain or Markdown | The first submission that carries it |
 | `update` | Each link in a progress update's text or a top-up's reason | When the update is posted |
+| `output` | `project_updates.links`: the update form's "Published work" (a dataset, a model, a demo), one per line, 10 at most | Each time an update lists it |
+
+Published work changes while the project runs, so it has a table of its own (`stash_output_archives`), with one row for
+each update and URL. An update that lists a link again asks for a new archive (`reference.submission` is
+`<project id>/update/<update id>`). Stash shares the files that did not change. A link that is in the update's text too
+gets this row only. Under Progress updates the project page
+tells the team which published work Stash couldn't copy for a reason it can act on (private, dead, on a private network,
+too large, or refused), for 30 days after the update that listed it.
 
 The fields (`repo_url`, `demo_url`, `links`) always count. A link with a user name or password in it
 (`https://user:token@host/`) is refused in a field and left out of text, so Stash never keeps the secret. Krater takes at most 25 links from the text of one
@@ -206,7 +215,7 @@ no harm, and there is one way state enters Krater.
 
 1. The portal checks the request (the table below), keeps the event's id, type and the ids it names in `stash_events`,
    answers `204`, and defers `stash_archive_now`. It waits for no archive or follow row and never calls Stash.
-2. The worker's run, before its reads, sets `refresh_due_at` on the `stash_archives`, `stash_last_archives` and
+2. The worker's run, before its reads, sets `refresh_due_at` on the `stash_archives`, `stash_last_archives`, `stash_output_archives` and
    `stash_follows` rows with those ids. If the kick was lost, the run of the next minute does it.
 3. The same run reads the due rows with its other reads, in the same budget. A due archive is read also when its status
    is final, and a due follow also when it stopped. When Stash answers `200` or `404 not_found`, the row is no longer
@@ -536,7 +545,7 @@ python -m krater.repair_stash_links
 ```
 
 It puts `KRATER_STASH_URL` in place of `https://localhost:3000` (and `http://`) at the start of `stash_archives.page_url`,
-`stash_last_archives.page_url` and `stash_follows.timeline_url`. It is safe to run again. It does nothing when
+`stash_last_archives.page_url`, `stash_output_archives.page_url` and `stash_follows.timeline_url`. It is safe to run again. It does nothing when
 `KRATER_STASH_URL` is blank, local or not `https`.
 
 ## Limits
