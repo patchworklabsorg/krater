@@ -82,10 +82,12 @@ without `server_default`, or SQL with `DROP TABLE|COLUMN|CONSTRAINT|TYPE|SCHEMA|
 DROP`, `RENAME TO|COLUMN|CONSTRAINT`, a type change, `SET NOT NULL`, `TRUNCATE` or `DELETE FROM`. It does not
 check data changes or what code reads, so the rules above still need review.
 
-The old release serves while migrations run, so a migration can lose a lock to live traffic (a deadlock, or a wait
-longer than 3 seconds). `alembic/env.py` then tries again, up to 10 times. It commits after each migration, so a new try
-continues at the one that failed. Change one busy table in each migration: two in one transaction hold the first lock
-while they wait for the second.
+The old release serves while migrations run, so a migration can lose a lock to live traffic. It then lets go of its
+locks and tries again, for up to 5 minutes (`alembic/env.py`). Each migration file is one transaction. Change one busy
+table in each file: a file that changes two holds the first lock while it waits for the second.
+
+A failed deploy can leave the first migrations of a release in the database. Do not edit, renumber or delete them
+afterwards. Fix the one that failed, or add a new one.
 
 Before a release that changes or deletes data, check that the pre-deploy dump exists, or ask for a manual one:
 `sudo systemctl start krater-prod-backup` on weft. To restore, someone with skein access runs `pg_restore --clean

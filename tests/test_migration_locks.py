@@ -15,7 +15,7 @@ import pytest
 from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.pool import NullPool
 
 import krater.config
@@ -24,6 +24,7 @@ from tests.conftest import REPO_ROOT, _create_database, _database_url
 
 BEFORE = "f1c6a9d3b2e8"
 TWO_TABLES = "c4d8e2f7a915"  # alters compute_jobs, then partner_machines
+NEXT = "a6d2f9c3e7b1"  # alters compute_provider_settings
 CONFIG = Config(str(REPO_ROOT / "alembic.ini"))
 
 
@@ -49,57 +50,89 @@ def _revision(engine: Engine) -> str:
         return connection.scalar(text("SELECT version_num FROM alembic_version"))
 
 
-def test_a_migration_that_waits_too_long_for_a_lock_tries_again(old_release, monkeypatch):
-    traffic = old_release.connect()
-    traffic.execute(text("SELECT 1 FROM partner_machines"))  # the open transaction keeps its lock
-    pauses = []
+def test_a_migration_gives_way_to_a_query_that_wants_its_tables_in_the_other_order(old_release, monkeypatch):
+    """The deadlock of issue #353. The query of the old release must win it, whichever of the two would lose."""
+    migration_has_the_first_lock = threading.Event()
+    reading = threading.Event()
+    failures, pauses = [], []
+
+    def old_release_query() -> None:
+        try:
+            with old_release.connect() as traffic, old_release.connect() as watcher:
+                traffic.execute(text("SELECT 1 FROM partner_machines"))
+                reading.set()
+                locked = text(
+                    "SELECT 1 FROM pg_locks WHERE relation = 'compute_jobs'::regclass AND mode = 'AccessExclusiveLock'"
+                )
+                while not watcher.scalar(locked):
+                    watcher.rollback()
+                migration_has_the_first_lock.set()
+                traffic.execute(text("SELECT 1 FROM compute_jobs"))
+        except Exception as exc:  # noqa: BLE001 - the main thread asserts that there is none
+            failures.append(exc)
+
+    query = threading.Thread(target=old_release_query, daemon=True)
 
     def pause(seconds: float) -> None:
         pauses.append(seconds)
-        # The failed try let go of the first table, so the old release goes on.
-        traffic.execute(text("SET LOCAL lock_timeout = '1s'"))
-        traffic.execute(text("SELECT 1 FROM compute_jobs"))
-        traffic.close()
+        query.join(timeout=20)
 
     monkeypatch.setattr(time, "sleep", pause)
+    query.start()
+    assert reading.wait(timeout=20)
     command.upgrade(CONFIG, TWO_TABLES)
 
+    assert migration_has_the_first_lock.is_set()
+    assert failures == []
     assert len(pauses) == 1
     assert _revision(old_release) == TWO_TABLES
 
 
-def test_a_migration_that_deadlocks_tries_again(old_release, monkeypatch):
+def test_a_new_try_continues_after_the_migrations_that_are_done(old_release, monkeypatch):
     traffic = old_release.connect()
-    # Postgres ends the one whose deadlock_timeout (1 s) passes first: the migration, not this connection.
-    traffic.execute(text("SET LOCAL deadlock_timeout = '30s'"))
-    traffic.execute(text("SELECT 1 FROM partner_machines"))
-    real_sleep = time.sleep
-    pauses = []
-
-    def read_the_other_table() -> None:
-        with old_release.connect() as watcher:
-            locked = text(
-                "SELECT 1 FROM pg_locks WHERE relation = 'compute_jobs'::regclass AND mode = 'AccessExclusiveLock'"
-            )
-            for _ in range(200):
-                if watcher.scalar(locked):
-                    break
-                real_sleep(0.02)
-        traffic.execute(text("SELECT 1 FROM compute_jobs"))
-        traffic.close()
-
-    reader = threading.Thread(target=read_the_other_table)
+    traffic.execute(text("SELECT 1 FROM compute_provider_settings"))  # the open transaction keeps its lock
+    revisions = []
 
     def pause(seconds: float) -> None:
-        pauses.append(seconds)
-        reader.join(timeout=10)
+        revisions.append(_revision(old_release))
+        traffic.close()
 
     monkeypatch.setattr(time, "sleep", pause)
-    reader.start()
-    command.upgrade(CONFIG, TWO_TABLES)
+    command.upgrade(CONFIG, NEXT)
 
-    assert len(pauses) == 1
-    assert _revision(old_release) == TWO_TABLES
+    assert revisions == [TWO_TABLES]
+    assert _revision(old_release) == NEXT
+
+
+def test_a_lock_that_stays_taken_fails_the_deploy_in_the_end(old_release, monkeypatch):
+    clock, skipped, pauses = time.monotonic, 0, []
+
+    def pause(seconds: float) -> None:
+        nonlocal skipped
+        pauses.append(seconds)
+        skipped += 200
+
+    monkeypatch.setattr(time, "monotonic", lambda: clock() + skipped)
+    monkeypatch.setattr(time, "sleep", pause)
+    with old_release.connect() as traffic:
+        traffic.execute(text("SELECT 1 FROM partner_machines"))
+        with pytest.raises(OperationalError, match="lock timeout"):
+            command.upgrade(CONFIG, TWO_TABLES)
+
+    assert len(pauses) == 2  # 5 minutes, at 200 seconds a pause
+    assert _revision(old_release) == BEFORE
+
+
+def test_a_relative_target_does_not_try_again(old_release, monkeypatch):
+    pauses = []
+    monkeypatch.setattr(time, "sleep", pauses.append)
+    cfg = Config(str(REPO_ROOT / "alembic.ini"), cmd_opts=SimpleNamespace(revision="+1"))
+    with old_release.connect() as traffic:
+        traffic.execute(text("SELECT 1 FROM partner_machines"))
+        with pytest.raises(OperationalError, match="lock timeout"):
+            command.upgrade(cfg, "+1")
+
+    assert pauses == []
 
 
 def test_any_other_error_fails_at_once(old_release, monkeypatch):

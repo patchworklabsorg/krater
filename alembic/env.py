@@ -26,10 +26,12 @@ target_metadata = Base.metadata
 
 log = logging.getLogger("alembic.env")
 
-# The old release serves while these run, so a migration competes with it for locks. A wait past LOCK_TIMEOUT gives up,
-# because every later query on that table queues behind the waiting ALTER. Then the migration starts again.
-LOCK_TIMEOUT = "3s"
-LOCK_TRIES = 10
+# The old release serves while these run, so a migration competes with it for locks. After LOCK_TIMEOUT a migration lets
+# go of its locks and starts again, until LOCK_WINDOW_SECONDS have passed. LOCK_TIMEOUT is below Postgres's
+# deadlock_timeout (1 s), so in a deadlock the migration gives way before Postgres ends a query of the old release. The
+# window is well under the 10 minutes that a deploy on weft gives a release to start.
+LOCK_TIMEOUT = "800ms"
+LOCK_WINDOW_SECONDS = 300
 LOCK_PAUSE_SECONDS = 2
 
 
@@ -66,15 +68,19 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
 
-    for attempt in range(1, LOCK_TRIES + 1):
+    # `downgrade -2` counts from where the database is now, so a second try would go too far.
+    relative = str(getattr(config.cmd_opts, "revision", "")).startswith(("+", "-"))
+    give_up_at = time.monotonic() + LOCK_WINDOW_SECONDS
+    while True:
         try:
             with connectable.connect() as connection:
                 _migrate(connection)
             return
         except DBAPIError as exc:
-            if attempt == LOCK_TRIES or not isinstance(exc.orig, errors.DeadlockDetected | errors.LockNotAvailable):
+            lost_a_lock = isinstance(exc.orig, errors.DeadlockDetected | errors.LockNotAvailable)
+            if not lost_a_lock or relative or time.monotonic() >= give_up_at:
                 raise
-            log.warning("Try %d of %d lost a lock to live traffic: %s", attempt, LOCK_TRIES, exc.orig)
+            log.warning("A migration lost a lock to live traffic and tries again: %s", exc.orig)
         time.sleep(LOCK_PAUSE_SECONDS)
 
 
