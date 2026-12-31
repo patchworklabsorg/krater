@@ -49,6 +49,18 @@ Admins (`ganymede:admin`), checked in Weave on each request. Not reviewers and n
 removal writes an `AuditEvent`. The team is told that the archive exists, in the finish message, on the Stored files
 page and in the member guide. Keep it that way: members are otherwise told that their files are deleted.
 
+## The record in Stash
+
+Staff look for a project in Stash (docs/stash-integration.md), so Stash holds a record of each archive: the project and
+its team, the file list with sizes and SHA-256, and the link to `/admin/archives/<id>`. Only Stash's admins see it. The
+files stay here, the link opens only for a Krater admin, and Stash never gets a presigned URL.
+
+The `stash_archive` task sends it (`krater.stash.results`), never the task that archives. It compares the archive's state
+with `result_archives.stash_record`, so an archive made before this gets its record on the next run, and a removed one
+loses it. While Stash is down the record waits, and the archive is made and removed all the same. Stash takes at most
+20,000 files in one record and refuses a longer list for good: `stash_record` is then `refused`, the reason is in
+`stash_last_error`, and the archive itself is not affected.
+
 ## Settings
 
 | Variable | Default | Meaning |

@@ -85,6 +85,19 @@ def test_a_run_stopped_by_the_setup_counts_towards_the_alert(stopped: str, says:
     assert says in message
 
 
+def test_a_result_record_that_stash_refuses_counts_towards_the_alert() -> None:
+    with (
+        patch("krater.worker.app.stash_sender.run", return_value=DeliveryResult(results_fault="refused")),
+        patch("krater.worker.app.get_weave_client"),
+        patch("krater.worker.app.get_sessionmaker"),
+        patch("krater.worker.app._report_failure") as mock_report,
+    ):
+        stash_archive.func(timestamp=1)
+
+    [(key, message)] = [call.args for call in mock_report.call_args_list]
+    assert (key, "(refused)" in message) == ("stash", True)
+
+
 def test_follows_stopped_by_the_setup_count_towards_the_alert_while_the_archives_go_on() -> None:
     result = DeliveryResult(archived=2, follows_stopped="http_403")
     with (

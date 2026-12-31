@@ -1483,6 +1483,8 @@ _STASH_STOPPED = {
 }
 _STASH_STOPPED_HTTP = "Stash answered {}: check KRATER_STASH_URL and the `stash` scope on Krater's app in Weave."
 
+_STASH_RESULTS = "Stash didn't take the record of a result archive ({}): see `stash_last_error` in `result_archives`."
+
 
 def _stash_archive() -> None:
     with _session("stash_archive", "stash") as session:
@@ -1493,6 +1495,8 @@ def _stash_archive() -> None:
         elif result is not None and result.follows_stopped and result.follows_stopped not in ("unavailable", "down"):
             # The archives went on, but the follows wait on the setup.
             _report_failure("stash", _STASH_STOPPED_HTTP.format(result.follows_stopped))
+        elif result is not None and result.results_fault:
+            _report_failure("stash", _STASH_RESULTS.format(result.results_fault))
         if result is not None and (
             result.archived
             or result.retried
@@ -1501,10 +1505,12 @@ def _stash_archive() -> None:
             or result.follows_sent
             or result.follows_retried
             or result.follows_refreshed
+            or result.results_sent
+            or result.results_retried
         ):
             logger.info(
                 "krater stash_archive: archived %d, retry %d, failed %d, refreshed %d; "
-                "follows sent %d, retry %d, refreshed %d",
+                "follows sent %d, retry %d, refreshed %d; results sent %d, retry %d",
                 result.archived,
                 result.retried,
                 result.failed,
@@ -1512,6 +1518,8 @@ def _stash_archive() -> None:
                 result.follows_sent,
                 result.follows_retried,
                 result.follows_refreshed,
+                result.results_sent,
+                result.results_retried,
             )
 
 
