@@ -170,13 +170,14 @@ def test_while_stash_is_down_the_record_waits_and_a_removal_still_reaches_it(
 
 @pytest.mark.parametrize("status", [413, 422])
 def test_a_refused_record_is_not_sent_again(db_session, admin, run, stash, archive, status) -> None:
-    stash.answer = httpx.Response(status, json={"error": "invalid"})
+    stash.answer = httpx.Response(status, json={"error": "invalid", "details": ["Files must be a list"]})
 
     assert run().results_refused == 1
     run(NOW + timedelta(days=1))
 
     assert len(stash.requests) == 1
-    assert (archive.stash_record, archive.stash_last_error) == ("refused", "invalid")
+    assert archive.stash_record == "refused"
+    assert "Files must be a list" in archive.stash_last_error
     assert archive.state is ResultArchiveState.ARCHIVED
 
     # An earlier PUT may have got through without its answer, so a removal is sent all the same.
@@ -186,16 +187,6 @@ def test_a_refused_record_is_not_sent_again(db_session, admin, run, stash, archi
     run(NOW + timedelta(days=1))
     assert [method for method, _ in stash.requests] == ["PUT", "DELETE"]
     assert archive.stash_record == "gone"
-
-
-def test_a_title_with_a_url_loses_the_query_that_stash_refuses(db_session, run, stash, project, archive) -> None:
-    project.title = "Reproduce https://openreview.net/forum?id=abc&x=1 (why?) https://example.org\u00a0(why?)"
-    db_session.commit()
-    run()
-    assert (
-        stash.records[str(project.id)]["reference"]["project_title"]
-        == "Reproduce https://openreview.net/forum (why?) https://example.org\u00a0(why"
-    )
 
 
 @pytest.mark.parametrize(

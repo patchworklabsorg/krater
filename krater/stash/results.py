@@ -21,7 +21,6 @@ and archives made before this code get their record too.
 from __future__ import annotations
 
 import logging
-import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,10 +42,6 @@ MAX_PER_RUN = 5
 
 #: How long a record waits for a Stash that doesn't have this API yet.
 NO_API_WAIT = timedelta(hours=1)
-
-#: Stash refuses a reference with a URL that has a query, since that can be a signed one. A title may well hold one.
-#: ASCII, as Stash's own rule: only an ASCII space ends the URL.
-_URL_QUERY = re.compile(r"(https?://[^\s?]*)\?\S*", re.IGNORECASE | re.ASCII)
 
 
 @dataclass
@@ -74,7 +69,7 @@ def result_request(session: Session, archive: ResultArchive, *, base_url: str, p
         "url": f"{base}/admin/archives/{archive.id}",
         "reference": {
             "patch": patch,
-            "project_title": _URL_QUERY.sub(r"\1", project.title),
+            "project_title": project.title,
             "submitter": project.submitter.weave_sub,
             "team": " ".join(_team_subs(project)),
             "project_url": f"{base}/projects/{project.id}",
@@ -117,7 +112,8 @@ def _settle(row: ResultArchive, response: StashResponse, *, removing: bool) -> s
         row.stash_record = GONE if removing else KEPT
         row.stash_attempts, row.stash_next_attempt_at, row.stash_last_error = 0, None, None
         return "sent"
-    row.stash_last_error = (response.error or response.body or f"HTTP {response.status}")[:500]
+    # The body first: Stash's `details` say what it refused, and its `error` is only `invalid`.
+    row.stash_last_error = (response.body or response.error or f"HTTP {response.status}")[:500]
     if not removing and response.status in (413, 422):
         row.stash_record = REFUSED
         row.stash_attempts, row.stash_next_attempt_at = 0, None
