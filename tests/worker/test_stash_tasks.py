@@ -10,6 +10,7 @@ import procrastinate
 import pytest
 
 from krater.config import Settings
+from krater.services.ops_alerts import FAILURE_RULES
 from krater.stash.sender import DeliveryResult
 from krater.worker import app as worker_module
 from krater.worker.app import app, kick_stash_archiving, stash_archive, stash_archive_now
@@ -85,9 +86,9 @@ def test_a_run_stopped_by_the_setup_counts_towards_the_alert(stopped: str, says:
     assert says in message
 
 
-def test_a_result_record_that_stash_refuses_counts_towards_the_alert() -> None:
+def test_a_result_record_that_stash_refuses_opens_its_own_alert_at_once() -> None:
     with (
-        patch("krater.worker.app.stash_sender.run", return_value=DeliveryResult(results_fault="refused")),
+        patch("krater.worker.app.stash_sender.run", return_value=DeliveryResult(results_refused=1)),
         patch("krater.worker.app.get_weave_client"),
         patch("krater.worker.app.get_sessionmaker"),
         patch("krater.worker.app._report_failure") as mock_report,
@@ -95,7 +96,8 @@ def test_a_result_record_that_stash_refuses_counts_towards_the_alert() -> None:
         stash_archive.func(timestamp=1)
 
     [(key, message)] = [call.args for call in mock_report.call_args_list]
-    assert (key, "(refused)" in message) == ("stash", True)
+    assert (key, "refused 1" in message) == ("stash_result_refused", True)
+    assert FAILURE_RULES[key].threshold == 1
 
 
 def test_follows_stopped_by_the_setup_count_towards_the_alert_while_the_archives_go_on() -> None:

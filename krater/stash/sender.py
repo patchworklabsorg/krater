@@ -108,7 +108,7 @@ class DeliveryResult:
     follows_stopped: str | None = None
     results_sent: int = 0  # records of result archives Stash made or removed
     results_retried: int = 0
-    results_fault: str | None = None  # `http_<status>` or `refused`: a record that waits on a person
+    results_refused: int = 0  # records Stash won't take: not tried again
     stopped: str | None = None  # why the run stopped early, if it did
 
 
@@ -401,9 +401,7 @@ def _send_results(
     sent = results.send(
         session, client, token, base_url=base_url, patch=PATCH, now=now, backoff=backoff, retry_after=_retry_after
     )
-    result.results_sent, result.results_retried = sent.sent, sent.retried
-    if sent.refused:
-        result.results_fault = "refused"
+    result.results_sent, result.results_retried, result.results_refused = sent.sent, sent.retried, sent.refused
     if sent.fault is None:
         return
     if sent.fault.status == 429:
@@ -412,7 +410,6 @@ def _send_results(
     if sent.fault.status == 401:
         weave_client.invalidate_stash_token()
     _config_error(sent.fault)
-    result.results_fault = f"http_{sent.fault.status}"
 
 
 def _refresh(

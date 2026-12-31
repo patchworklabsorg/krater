@@ -501,8 +501,9 @@ requests to Stash are backing up" (`stash_backlog`). A `422` from Stash is not a
 not archivable, and the worker logs a warning. A `429` is not an error either. The backlog alert counts archive
 rows only: a follow that keeps failing shows in the worker's log. A setup fault of the follows (`403`, another `4xx`)
 opens the "stash" alert while the archives go on; a `404` without a JSON error (a Stash without the follow API) and
-3 follow `5xx` answers in a row do not. A record of a result archive that Stash refuses (`413`, `422`), or a setup fault
-(another `4xx`) while sending one, counts towards the "stash" alert too.
+3 follow `5xx` answers in a row do not. The record of a result archive that Stash
+refuses (`413`, `422`) opens "Stash refused the record of a completed project's results" (`stash_result_refused`) at
+once. One that Stash keeps failing, or whose removal it does, counts for `stash_backlog` after about half an hour.
 
 ## Backfill
 

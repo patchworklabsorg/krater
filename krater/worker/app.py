@@ -1483,7 +1483,7 @@ _STASH_STOPPED = {
 }
 _STASH_STOPPED_HTTP = "Stash answered {}: check KRATER_STASH_URL and the `stash` scope on Krater's app in Weave."
 
-_STASH_RESULTS = "Stash didn't take the record of a result archive ({}): see `stash_last_error` in `result_archives`."
+_STASH_REFUSED = "Stash refused {} for good: see `stash_last_error` in `result_archives`. The archive is safe."
 
 
 def _stash_archive() -> None:
@@ -1495,8 +1495,8 @@ def _stash_archive() -> None:
         elif result is not None and result.follows_stopped and result.follows_stopped not in ("unavailable", "down"):
             # The archives went on, but the follows wait on the setup.
             _report_failure("stash", _STASH_STOPPED_HTTP.format(result.follows_stopped))
-        elif result is not None and result.results_fault:
-            _report_failure("stash", _STASH_RESULTS.format(result.results_fault))
+        if result is not None and result.results_refused:
+            _report_failure("stash_result_refused", _STASH_REFUSED.format(result.results_refused))
         if result is not None and (
             result.archived
             or result.retried

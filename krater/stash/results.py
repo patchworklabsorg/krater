@@ -11,13 +11,17 @@ and archives made before this code get their record too.
 - `stash_record` becomes `asked` before the PUT is sent: an answer that never came may still have made a record, so a
   removal after it sends the DELETE.
 - No lock is held while Stash answers. The row is read again after, and a removal meanwhile is seen on the next turn.
-- 413 and 422 on a PUT mean Stash won't take the record (more than 20,000 files, say): no retry. All else is tried again
-  with backoff. 401 and 429 stop the run.
+- 413 and 422 on a PUT mean Stash won't take the record (more than 20,000 files, say): no retry, and the worker alerts.
+  A removal still sends the DELETE: an earlier PUT may have got through without its answer.
+- All else is tried again with backoff, and 401 and 429 stop the run. A record that keeps waiting opens the
+  `stash_backlog` alert (`krater.services.ops_alerts`). A Stash without this API answers a bare 404: that waits
+  `NO_API_WAIT` and never alerts.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -36,6 +40,12 @@ ASKED, KEPT, REFUSED, GONE = "asked", "kept", "refused", "gone"
 
 #: The most records one run sends. A file list can be megabytes, and projects rarely end at the same time.
 MAX_PER_RUN = 5
+
+#: How long a record waits for a Stash that doesn't have this API yet.
+NO_API_WAIT = timedelta(hours=1)
+
+#: Stash refuses a reference with a URL that has a query, since that can be a signed one. A title may well hold one.
+_URL_QUERY = re.compile(r"(https?://[^\s?]*)\?\S*", re.IGNORECASE)
 
 
 @dataclass
@@ -63,7 +73,7 @@ def result_request(session: Session, archive: ResultArchive, *, base_url: str, p
         "url": f"{base}/admin/archives/{archive.id}",
         "reference": {
             "patch": patch,
-            "project_title": project.title,
+            "project_title": _URL_QUERY.sub(r"\1", project.title),
             "submitter": project.submitter.weave_sub,
             "team": " ".join(_team_subs(project)),
             "project_url": f"{base}/projects/{project.id}",
@@ -84,7 +94,7 @@ def next_due(session: Session, now: datetime) -> ResultArchive | None:
                 ),
                 sa.and_(
                     ResultArchive.state == ResultArchiveState.REMOVED,
-                    ResultArchive.stash_record.in_((ASKED, KEPT)),
+                    ResultArchive.stash_record.in_((ASKED, KEPT, REFUSED)),
                 ),
             ),
             sa.or_(ResultArchive.stash_next_attempt_at.is_(None), ResultArchive.stash_next_attempt_at <= now),
@@ -149,6 +159,7 @@ def send(
         row = session.get(ResultArchive, row_id, populate_existing=True, with_for_update=True)
         assert row is not None
         outcome = _settle(row, response, removing=removing)
+        no_api = response.status == 404 and response.error is None
         if outcome == "sent":
             run.sent += 1
         elif outcome == "refused":
@@ -161,15 +172,15 @@ def send(
             if response.status == 429:
                 # Not the row's fault: wait what Stash asks, and keep the backoff where it was.
                 row.stash_next_attempt_at = current + retry_after(response)
+            elif no_api:
+                row.stash_next_attempt_at = current + NO_API_WAIT
             else:
                 row.stash_attempts += 1
                 row.stash_next_attempt_at = current + backoff(row.stash_attempts)
         session.commit()
 
-        if outcome != "retry" or response.status is None or response.status >= 500:
+        if outcome != "retry" or response.status is None or response.status >= 500 or no_api:
             continue
-        if response.status == 404 and response.error is None:
-            continue  # a Stash without this API yet: the record waits quietly
         if response.status >= 400:
             run.fault = response
         if response.status in (401, 429):

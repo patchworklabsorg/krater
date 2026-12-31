@@ -11,8 +11,9 @@ import httpx
 import pytest
 from sqlalchemy.orm import Session
 
+from krater.config import Settings
 from krater.models import Project, ResultArchive, ResultArchiveFile, ResultArchiveState
-from krater.services import result_archive
+from krater.services import ops_alerts, result_archive
 from krater.services.actor import GROUP_ADMIN, Actor
 from krater.stash import StashClient
 from krater.stash.sender import DeliveryResult, deliver
@@ -153,7 +154,7 @@ def test_while_stash_is_down_the_record_waits_and_a_removal_still_reaches_it(
 ) -> None:
     stash.answer = answer
     result = run()
-    assert (result.results_sent, result.results_retried, result.results_fault, result.stopped) == (0, 1, None, None)
+    assert (result.results_sent, result.results_retried, result.stopped) == (0, 1, None)
     run(NOW + timedelta(seconds=29))
     assert len(stash.requests) == 1
     assert archive.state is ResultArchiveState.ARCHIVED
@@ -168,31 +169,67 @@ def test_while_stash_is_down_the_record_waits_and_a_removal_still_reaches_it(
 
 
 @pytest.mark.parametrize("status", [413, 422])
-def test_a_refused_record_is_not_sent_again(run, stash, archive, status) -> None:
+def test_a_refused_record_is_not_sent_again(db_session, admin, run, stash, archive, status) -> None:
     stash.answer = httpx.Response(status, json={"error": "invalid"})
 
-    assert run().results_fault == "refused"
+    assert run().results_refused == 1
     run(NOW + timedelta(days=1))
 
     assert len(stash.requests) == 1
     assert (archive.stash_record, archive.stash_last_error) == ("refused", "invalid")
     assert archive.state is ResultArchiveState.ARCHIVED
 
+    # An earlier PUT may have got through without its answer, so a removal is sent all the same.
+    stash.answer = None
+    result_archive.remove(db_session, admin, archive=archive, reason="the team asked", now=NOW)
+    db_session.commit()
+    run(NOW + timedelta(days=1))
+    assert [method for method, _ in stash.requests] == ["PUT", "DELETE"]
+    assert archive.stash_record == "gone"
+
+
+def test_a_title_with_a_url_loses_the_query_that_stash_refuses(db_session, run, stash, project, archive) -> None:
+    project.title = "Reproduce https://openreview.net/forum?id=abc&x=1 (why?)"
+    db_session.commit()
+    run()
+    assert (
+        stash.records[str(project.id)]["reference"]["project_title"] == "Reproduce https://openreview.net/forum (why?)"
+    )
+
 
 @pytest.mark.parametrize(
-    ("answer", "stopped", "fault"),
+    ("answer", "stopped", "wait", "attempts"),
     [
-        (httpx.Response(429, headers={"Retry-After": "7"}), "rate_limited", None),
-        (httpx.Response(401, json={"error": "invalid_token"}), None, "http_401"),
-        (httpx.Response(403, json={"error": "client_not_allowed"}), None, "http_403"),
-        # A Stash without this API yet: no alert.
-        (httpx.Response(404, text="Not Found"), None, None),
+        (httpx.Response(429, headers={"Retry-After": "7"}), "rate_limited", 7, 0),
+        (httpx.Response(401, json={"error": "invalid_token"}), None, 30, 1),
+        (httpx.Response(403, json={"error": "client_not_allowed"}), None, 30, 1),
+        # A Stash without this API yet: it never counts towards the alert.
+        (httpx.Response(404, text="Not Found"), None, 3600, 0),
     ],
 )
-def test_a_fault_waits_and_only_the_setup_is_reported(run, stash, archive, answer, stopped, fault) -> None:
+def test_a_fault_waits(run, stash, archive, answer, stopped, wait, attempts) -> None:
     stash.answer = answer
     result = run()
-    assert (result.stopped, result.results_fault, result.results_retried) == (stopped, fault, 1)
+    assert (result.stopped, result.results_retried, archive.stash_attempts) == (stopped, 1, attempts)
 
     stash.answer = None
-    assert run(NOW + timedelta(minutes=1)).results_sent == 1
+    assert run(NOW + timedelta(seconds=wait - 1)).results_sent == 0
+    assert run(NOW + timedelta(seconds=wait)).results_sent == 1
+    assert archive.stash_attempts == 0
+
+
+def test_a_record_that_keeps_failing_opens_the_backlog_alert_after_half_an_hour(
+    db_session, run, stash, archive
+) -> None:
+    settings = Settings(stash_url=STASH_URL)
+    stash.answer = httpx.Response(500)
+    at = NOW
+    while ops_alerts._stash_backlog(db_session, settings, at) is None:
+        run(at)
+        at = archive.stash_next_attempt_at
+        assert at < NOW + timedelta(hours=3)
+    assert at - NOW > timedelta(minutes=30)
+
+    stash.answer = None
+    run(at)
+    assert ops_alerts._stash_backlog(db_session, settings, at) is None

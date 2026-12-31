@@ -59,7 +59,8 @@ The `stash_archive` task sends it (`krater.stash.results`), never the task that 
 with `result_archives.stash_record`, so an archive made before this gets its record on the next run, and a removed one
 loses it. While Stash is down the record waits, and the archive is made and removed all the same. Stash takes at most
 20,000 files in one record and refuses a longer list for good: `stash_record` is then `refused`, the reason is in
-`stash_last_error`, and the archive itself is not affected.
+`stash_last_error`, admins get one alert, and the archive itself is not affected. To send it again, set `stash_record` to
+null in the database.
 
 ## Settings
 

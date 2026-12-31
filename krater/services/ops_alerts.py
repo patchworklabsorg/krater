@@ -72,6 +72,8 @@ RENOTIFY = timedelta(hours=6)
 HEARTBEAT_STALE = timedelta(minutes=5)
 #: Quilt's outbox is backed up when Krater has kept trying to send an event this long.
 QUILT_BACKLOG_AGE = timedelta(minutes=30)
+#: The failed tries of one result archive's record that take about as long, with the sender's backoff.
+STASH_RESULT_ATTEMPTS = 7
 #: The price catalog is refreshed daily; past this it's stale.
 PRICES_STALE = timedelta(hours=48)
 #: Background jobs that ended in an error (an exception a task didn't catch) within this window open an alert.
@@ -153,6 +155,10 @@ FAILURE_RULES = {
     ),
     "result_archive": FailureRule("Archiving a completed project's results keeps failing", 2, timedelta(hours=3)),
     "stash": FailureRule("Archiving submission links in Stash keeps failing", 5, timedelta(minutes=15)),
+    # One is enough: it isn't sent again (`krater.stash.results`).
+    "stash_result_refused": FailureRule(
+        "Stash refused the record of a completed project's results", 1, timedelta(hours=24)
+    ),
     "slack": FailureRule("Slack tasks keep failing", 3, timedelta(minutes=30)),
     # Three hourly runs a weekday, so two in trouble may have a weekend between them.
     "draft_reminders": FailureRule("Draft reminders keep failing", 2, timedelta(hours=73)),
@@ -256,9 +262,20 @@ def _stash_backlog(session: Session, settings: Settings, now: datetime) -> str |
         for table in (StashArchive, StashLastArchive, StashOutputArchive)
     )
     oldest = min((at for at in waiting if at is not None), default=None)
-    if oldest is None or now - oldest < QUILT_BACKLOG_AGE:
-        return None
-    return f"Krater has been trying to archive a project's link in Stash since {oldest:%Y-%m-%d %H:%M} UTC."
+    parts = []
+    if oldest is not None and now - oldest >= QUILT_BACKLOG_AGE:
+        parts.append(f"Krater has been trying to archive a project's link in Stash since {oldest:%Y-%m-%d %H:%M} UTC.")
+    results = session.scalar(
+        sa.select(sa.func.count())
+        .select_from(ResultArchive)
+        .where(ResultArchive.stash_attempts >= STASH_RESULT_ATTEMPTS)
+    )
+    if results:
+        parts.append(
+            f"Stash hasn't taken the record, or the removal, of {results} result archive{'s' if results != 1 else ''} "
+            "after many tries: see `stash_last_error` in `result_archives`."
+        )
+    return " ".join(parts) or None
 
 
 def _quilt_backlog(session: Session, settings: Settings, now: datetime) -> str | None:
