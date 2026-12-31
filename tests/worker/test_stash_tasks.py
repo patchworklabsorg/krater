@@ -96,7 +96,7 @@ def test_a_result_record_that_stash_refuses_opens_its_own_alert_at_once() -> Non
         stash_archive.func(timestamp=1)
 
     [(key, message)] = [call.args for call in mock_report.call_args_list]
-    assert (key, "refused 1" in message) == ("stash_result_refused", True)
+    assert (key, "refused for good: 1." in message) == ("stash_result_refused", True)
     assert FAILURE_RULES[key].threshold == 1
 
 

@@ -45,7 +45,8 @@ MAX_PER_RUN = 5
 NO_API_WAIT = timedelta(hours=1)
 
 #: Stash refuses a reference with a URL that has a query, since that can be a signed one. A title may well hold one.
-_URL_QUERY = re.compile(r"(https?://[^\s?]*)\?\S*", re.IGNORECASE)
+#: ASCII, as Stash's own rule: only an ASCII space ends the URL.
+_URL_QUERY = re.compile(r"(https?://[^\s?]*)\?\S*", re.IGNORECASE | re.ASCII)
 
 
 @dataclass

@@ -189,11 +189,12 @@ def test_a_refused_record_is_not_sent_again(db_session, admin, run, stash, archi
 
 
 def test_a_title_with_a_url_loses_the_query_that_stash_refuses(db_session, run, stash, project, archive) -> None:
-    project.title = "Reproduce https://openreview.net/forum?id=abc&x=1 (why?)"
+    project.title = "Reproduce https://openreview.net/forum?id=abc&x=1 (why?) https://example.org\u00a0(why?)"
     db_session.commit()
     run()
     assert (
-        stash.records[str(project.id)]["reference"]["project_title"] == "Reproduce https://openreview.net/forum (why?)"
+        stash.records[str(project.id)]["reference"]["project_title"]
+        == "Reproduce https://openreview.net/forum (why?) https://example.org\u00a0(why"
     )
 
 
