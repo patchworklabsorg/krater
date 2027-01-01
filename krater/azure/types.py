@@ -1,9 +1,12 @@
 """Azure's shapes in Krater's terms: credentials, the create request, machines and their phases.
 
-One machine is one **resource group** (docs/compute/azure.md, "One group per machine"): its name comes from Krater's
-label and is the instance id Krater stores, its `krater-label` tag holds the label itself, and inside it a template
-deployment makes the network, the public IP, the network interface and the VM (always called `vm`). The group's tags
-also say which size it holds and whether that is a Spot VM, so that a listing can price it.
+Every machine of one Krater is in that Krater's **resource group**, which an admin made (`KRATER_AZURE_RESOURCE_GROUP`;
+docs/compute/azure.md, "One resource group"). A machine is one **template deployment** in it, named after Krater's
+label, which is the instance id Krater stores. The deployment makes the machine's own security group, network, public
+IP, network interface, disk and VM, each named `<label>-<part>` (`Names`) and tagged with the label. The deployment's
+tags say which label, size, region and kind (Spot or on demand) it holds, so that a listing can price it. The
+deployment record is what says the machine exists: Krater deletes it last but one, after the VM, and cleans up what
+is left of a machine whose record is gone (`krater.azure.client`).
 """
 
 from __future__ import annotations
@@ -17,30 +20,53 @@ from krater.azure.skus import Size
 from krater.providers.phase import Phase
 from krater.providers.types import Instance
 
-#: The tag that carries Krater's label on each group and VM.
+#: The tag that carries Krater's label on each deployment and on every resource it makes.
 LABEL_TAG = "krater-label"
 SIZE_TAG = "krater-size"
+REGION_TAG = "krater-region"
 #: `spot` or `on-demand`.
 PRIORITY_TAG = "krater-priority"
-#: The VM's name inside its group, and the template deployment's.
-VM_NAME = "vm"
-DEPLOYMENT_NAME = "krater"
 
-#: Resource group names: 1-90 of letters, digits, `_`, `-`, `.`, `(`, `)`, not ending in `.`. Azure compares them
-#: case-insensitively.
-_GROUP_NAME = re.compile(r"^[A-Za-z0-9_().-]{0,89}[A-Za-z0-9_()-]$")
+#: Krater's labels: letters, digits and dashes. 58 at most, so that `<label>-disk` and `<label>-vm` fit Azure's limits
+#: (a Linux VM's name is 64 at most, a deployment's 64). Azure compares names case-insensitively.
+_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,57}$")
+
+#: What each part of a machine is called: `<label>-<part>`.
+PARTS = ("vm", "nic", "ip", "net", "nsg", "disk")
 
 
-def group_name(label: str) -> str:
-    """The resource group for the machine labelled `label`: the label itself, which Krater builds from letters,
-    digits and dashes. Anything else is a bug, refused before Azure sees it."""
-    if not _GROUP_NAME.match(label):
-        raise ValueError(f"an Azure resource group can't be named {label!r}")
+def check_label(label: str) -> str:
+    """`label`, which names the machine's deployment and its parts. Krater builds labels from letters, digits and
+    dashes: anything else is a bug, refused before Azure sees it."""
+    if not _LABEL.match(label):
+        raise ValueError(f"an Azure machine can't be named {label!r}")
     return label
 
 
-def is_group_name(name: str) -> bool:
-    return bool(_GROUP_NAME.match(name))
+def is_label(name: str) -> bool:
+    return bool(_LABEL.match(name))
+
+
+@dataclass(frozen=True)
+class Names:
+    """The names of one machine's parts in the resource group."""
+
+    label: str
+
+    def part(self, part: str) -> str:
+        return f"{self.label}-{part}"
+
+    @property
+    def vm(self) -> str:
+        return self.part("vm")
+
+
+def label_of(resource_name: str) -> tuple[str, str] | None:
+    """`(label, part)` for the name of a machine's part (`krater-prod-0123456789ab-1-nic`), else `None`."""
+    label, sep, part = resource_name.rpartition("-")
+    if not sep or part.lower() not in PARTS or not is_label(label):
+        return None
+    return label, part.lower()
 
 
 # -- Credentials -----------------------------------------------------------------------------------------------
@@ -108,16 +134,25 @@ class CreateVm:
 
 
 def template(request: CreateVm, *, size: Size, region: str) -> dict[str, Any]:
-    """The deployment's ARM template: network, public IP, network interface, VM. Fixed names, so a retried create
-    converges on the same resources. The security group has only Azure's own rules, which let nothing in from the
-    internet: the public IP is the VM's way out."""
+    """The deployment's ARM template: security group, network, public IP, network interface, VM and its disk, all
+    named after the label, so a retried create converges on the same resources and two machines in one group never
+    share one. The security group has only Azure's own rules, which let nothing in from the internet: the public IP is
+    the VM's way out. Each machine has a network of its own, with no peering, so it can't reach another one."""
     tags = {LABEL_TAG: request.label}
+    n = Names(request.label)
+    nsg, net, ip, nic = n.part("nsg"), n.part("net"), n.part("ip"), n.part("nic")
+
+    def ref(kind: str, *names: str) -> str:
+        quoted = ", ".join(f"'{name}'" for name in names)
+        return f"[resourceId('Microsoft.Network/{kind}', {quoted})]"
+
     vm_properties: dict[str, Any] = {
         "hardwareProfile": {"vmSize": size.name},
         "storageProfile": {
             "imageReference": dict(IMAGE),
             "diskControllerType": "NVMe" if size.nvme else "SCSI",
             "osDisk": {
+                "name": n.part("disk"),
                 "createOption": "FromImage",
                 "diskSizeGB": request.disk_gb,
                 "managedDisk": {"storageAccountType": "StandardSSD_LRS"},
@@ -143,7 +178,7 @@ def template(request: CreateVm, *, size: Size, region: str) -> dict[str, Any]:
         "networkProfile": {
             "networkInterfaces": [
                 {
-                    "id": "[resourceId('Microsoft.Network/networkInterfaces', 'nic')]",
+                    "id": ref("networkInterfaces", nic),
                     "properties": {"deleteOption": "Delete"},
                 }
             ]
@@ -158,10 +193,10 @@ def template(request: CreateVm, *, size: Size, region: str) -> dict[str, Any]:
     vm: dict[str, Any] = {
         "type": "Microsoft.Compute/virtualMachines",
         "apiVersion": COMPUTE_API,
-        "name": VM_NAME,
+        "name": n.vm,
         "location": region,
         "tags": tags,
-        "dependsOn": ["[resourceId('Microsoft.Network/networkInterfaces', 'nic')]"],
+        "dependsOn": [ref("networkInterfaces", nic)],
         "properties": vm_properties,
     }
     return {
@@ -172,7 +207,7 @@ def template(request: CreateVm, *, size: Size, region: str) -> dict[str, Any]:
             {
                 "type": "Microsoft.Network/networkSecurityGroups",
                 "apiVersion": NETWORK_API,
-                "name": "closed",
+                "name": nsg,
                 "location": region,
                 "tags": tags,
                 "properties": {"securityRules": []},
@@ -180,7 +215,7 @@ def template(request: CreateVm, *, size: Size, region: str) -> dict[str, Any]:
             {
                 "type": "Microsoft.Network/virtualNetworks",
                 "apiVersion": NETWORK_API,
-                "name": "net",
+                "name": net,
                 "location": region,
                 "tags": tags,
                 "properties": {
@@ -191,7 +226,7 @@ def template(request: CreateVm, *, size: Size, region: str) -> dict[str, Any]:
             {
                 "type": "Microsoft.Network/publicIPAddresses",
                 "apiVersion": NETWORK_API,
-                "name": "ip",
+                "name": ip,
                 "location": region,
                 "tags": tags,
                 "sku": {"name": "Standard"},
@@ -200,24 +235,22 @@ def template(request: CreateVm, *, size: Size, region: str) -> dict[str, Any]:
             {
                 "type": "Microsoft.Network/networkInterfaces",
                 "apiVersion": NETWORK_API,
-                "name": "nic",
+                "name": nic,
                 "location": region,
                 "tags": tags,
                 "dependsOn": [
-                    "[resourceId('Microsoft.Network/networkSecurityGroups', 'closed')]",
-                    "[resourceId('Microsoft.Network/virtualNetworks', 'net')]",
-                    "[resourceId('Microsoft.Network/publicIPAddresses', 'ip')]",
+                    ref("networkSecurityGroups", nsg),
+                    ref("virtualNetworks", net),
+                    ref("publicIPAddresses", ip),
                 ],
                 "properties": {
-                    "networkSecurityGroup": {"id": "[resourceId('Microsoft.Network/networkSecurityGroups', 'closed')]"},
+                    "networkSecurityGroup": {"id": ref("networkSecurityGroups", nsg)},
                     "ipConfigurations": [
                         {
                             "name": "ipconfig",
                             "properties": {
-                                "subnet": {
-                                    "id": "[resourceId('Microsoft.Network/virtualNetworks/subnets', 'net', 'default')]"
-                                },
-                                "publicIPAddress": {"id": "[resourceId('Microsoft.Network/publicIPAddresses', 'ip')]"},
+                                "subnet": {"id": ref("virtualNetworks/subnets", net, "default")},
+                                "publicIPAddress": {"id": ref("publicIPAddresses", ip)},
                             },
                         }
                     ],
@@ -231,6 +264,7 @@ def template(request: CreateVm, *, size: Size, region: str) -> dict[str, Any]:
 #: API versions Krater pins (docs/compute/azure.md, "API versions").
 RESOURCES_API = "2021-04-01"
 COMPUTE_API = "2024-07-01"
+DISK_API = "2024-03-02"
 NETWORK_API = "2024-05-01"
 RESOURCE_GRAPH_API = "2024-04-01"
 
@@ -240,7 +274,7 @@ RESOURCE_GRAPH_API = "2024-04-01"
 
 @dataclass(frozen=True, kw_only=True)
 class AzureInstance(Instance):
-    """A machine (its resource group) as Azure reports it. `status` is the VM's power state (`running`,
+    """A machine (its deployment and VM) as Azure reports it. `status` is the VM's power state (`running`,
     `deallocated` ...), or the deployment's state while there is no VM yet."""
 
     size: str | None = None

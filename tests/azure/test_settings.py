@@ -35,15 +35,29 @@ def test_a_credentials_file_krater_cant_use_is_none_and_quotes_no_value(tmp_path
 
 def test_live_mode_reads_the_credentials_file_and_keeps_the_client(tmp_path) -> None:
     path = _file(tmp_path, KEYS)
-    settings = Settings(azure_mode="live", azure_credentials_file=path, azure_regions="eastus2, westus3")
+    settings = Settings(
+        azure_mode="live",
+        azure_credentials_file=path,
+        azure_resource_group="rg-ganymede-sandbox",
+        azure_regions="eastus2, westus3",
+    )
 
     client = get_azure_client(settings)
 
     assert client is not None and client is get_azure_client(settings)
-    assert "eastus2" in repr(client) and "westus3" in repr(client)
+    assert "eastus2" in repr(client) and "westus3" in repr(client) and client.resource_group == "rg-ganymede-sandbox"
     _file(tmp_path, KEYS | {"client_secret": "another"})  # rotated
     assert get_azure_client(settings) is not client
+    moved = get_azure_client(settings.model_copy(update={"azure_resource_group": "rg-ganymede-prod"}))
+    assert moved.resource_group == "rg-ganymede-prod"
     assert get_azure_client(Settings(azure_mode="live")) is None
+
+
+def test_live_mode_without_a_resource_group_has_no_azure(tmp_path, caplog) -> None:
+    settings = Settings(azure_mode="live", azure_credentials_file=_file(tmp_path, KEYS))
+
+    assert get_azure_client(settings) is None
+    assert "KRATER_AZURE_RESOURCE_GROUP" in caplog.text
 
 
 @pytest.mark.parametrize("region", ["East US 2", "eastus2' or 1 eq 1", ""])

@@ -157,7 +157,7 @@ def test_the_machine_is_deleted_when_the_job_ends(db_session, member, project, a
         _run(db_session, cloud, NOW + minute * MINUTE)
     azure.settle()
 
-    assert row.state is ComputeInstanceState.DESTROYED and azure.groups == {}
+    assert row.state is ComputeInstanceState.DESTROYED and azure.live() == []
 
 
 def test_a_gpu_job_is_refused_at_submit(db_session, member, project, cloud) -> None:
@@ -201,7 +201,7 @@ def test_a_spot_vm_azure_takes_back_moves_the_job_to_another(db_session, member,
     _runner_starts(db_session, azure, second, NOW + 6 * MINUTE)
     _run(db_session, cloud, NOW + 6 * MINUTE)
     assert job.state is ComputeJobState.RUNNING
-    assert list(azure.groups) == [second.provider_instance_id]  # nothing of the first one is left to bill
+    assert azure.live() == [second.provider_instance_id]  # nothing of the first one is left to bill
 
 
 def test_a_size_without_capacity_is_left_out_and_the_job_takes_the_next(
@@ -236,7 +236,7 @@ def test_a_used_up_quota_leaves_the_region_out_too(db_session, member, project, 
     assert [row.provider_offer_id for row in job.instances] == [D4, D4_WEST]
     assert job.instances[0].state is ComputeInstanceState.CREATE_FAILED
     azure.settle()
-    assert list(azure.groups) == [second.provider_instance_id]
+    assert azure.live() == [second.provider_instance_id]
 
 
 def test_a_quota_found_used_up_later_moves_the_job_on(db_session, member, project, azure, cloud) -> None:
@@ -277,7 +277,7 @@ def test_a_create_azure_can_never_do_ends_the_job(db_session, member, project, a
     for minute in range(120, 130):
         _run(db_session, cloud, NOW + minute * MINUTE)
     azure.settle()
-    assert azure.groups == {}
+    assert azure.live() == []
 
 
 def test_a_plain_vm_has_longer_to_set_itself_up(db_session, member, project, azure, cloud) -> None:
@@ -304,7 +304,7 @@ def test_azure_needs_its_own_transfer_cap(db_session, admin, member, project, az
     job = _cpu(db_session, member, project)
 
     _run(db_session, cloud)
-    assert job.state is ComputeJobState.QUEUED and azure.groups == {}
+    assert job.state is ComputeJobState.QUEUED and azure.live() == []
 
     _cap(db_session, admin, 100_000)
     _run(db_session, cloud, NOW + 5 * MINUTE)

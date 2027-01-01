@@ -137,7 +137,7 @@ nothing to take: no cloud role, no private network, no other key, no other use.
 
 Krater makes the machine itself ("Automatic builds"), or an admin does ("Building by hand"). Either way it is a disposable
 cloud VM that can reach nothing else of Krater's: by hand, in an account that holds nothing else; on Azure, in a
-subscription of its own or in the jobs' one, in a resource group and network of its own with no identity
+subscription of its own or in the jobs' one, in its Krater's resource group, with a network of its own and no identity
 ([azure.md](azure.md#one-subscription)). A VM on Krater's own host sits next to production. A hosted CI runner has a small disk, and shows its log to everybody in a public
 repository. Partner compute is never a build machine: the file's author must not run code there outside the job sandbox.
 

@@ -127,7 +127,7 @@ def test_each_kraters_scheduler_sweeps_only_its_own_groups(db_session, on_azure,
     fake.settle()
 
     assert result.swept == [stray]
-    assert sorted(fake.groups) == sorted([other, other_build, own_build])
+    assert fake.live() == sorted([other, other_build, own_build])
 
 
 def _rent_on(client, provider: str, label: str) -> str:
@@ -208,7 +208,7 @@ def test_each_kraters_build_sweep_deletes_only_its_own_build_machines(
     fake.settle()
 
     assert result.destroyed == [stray]
-    assert sorted(fake.groups) == sorted([other, *jobs])
+    assert fake.live() == sorted([other, *jobs])
 
 
 def test_build_machines_destroy_and_create_only_their_own_labels() -> None:
@@ -223,7 +223,7 @@ def test_build_machines_destroy_and_create_only_their_own_labels() -> None:
     with pytest.raises(AssertionError):
         machines.create(offer, _build_label("build-krater-prod-"), "#!/bin/sh\n")
     fake.settle()
-    assert sorted(fake.groups) == sorted([job, production])
+    assert fake.live() == sorted([job, production])
 
 
 # -- A build in the jobs' subscription stays closed off --------------------------------------------------------
@@ -245,21 +245,21 @@ def _a_build(fake: FakeAzure) -> tuple[str, dict[str, Any]]:
     deployment = next(
         body
         for method, path, _, body in fake.requests
-        if method == "PUT" and path.lower().endswith("/deployments/krater")
+        if method == "PUT" and path.lower().endswith(f"/deployments/{ref}")
     )
     fake.settle()
     return ref, deployment
 
 
-def test_a_build_machine_has_its_own_group_and_network_and_no_identity() -> None:
+def test_a_build_machine_has_its_own_network_and_no_identity() -> None:
     fake = FakeAzure()
     job = _vm(fake, _job_label("krater-"))
     ref, deployment = _a_build(fake)
     resources = deployment["properties"]["template"]["resources"]
 
-    # Its own resource group, apart from the job's, and everything it has is in it.
-    assert ref in fake.groups and job in fake.groups and ref != job
-    assert all("/" not in r["name"] for r in resources)
+    # Its own deployment beside the job's, in the same resource group, and every part of it named after it alone.
+    assert ref in fake.live() and job in fake.live() and ref != job
+    assert all("/" not in r["name"] and r["name"].startswith(f"{ref}-") for r in resources)
     kinds = sorted(r["type"] for r in resources)
     assert kinds == sorted(
         [
@@ -323,6 +323,7 @@ def _live(tmp_path, **changes) -> Settings:
         azure_credentials_file=str(jobs),
         compute_definition_builder="azure",
         compute_label_prefix="krater-prod-",
+        azure_resource_group="rg-ganymede-prod",
         azure_regions="eastus2",
     )
     return Settings(**(values | changes))
