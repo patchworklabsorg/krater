@@ -129,7 +129,7 @@ def _ckpt(minutes_ago: int) -> JobFile:
 
 def test_checkpoint_freshness() -> None:
     fresh = _checkpoint_freshness([_ckpt(4), _ckpt(20)], _running(), now=NOW)
-    assert fresh == {"newest": NOW - timedelta(minutes=4), "minutes_ago": 4, "overdue": False}
+    assert fresh == {"newest": NOW - timedelta(minutes=4), "minutes_ago": 4, "overdue": False, "gap_minutes": None}
     assert _checkpoint_freshness([_ckpt(11)], _running(), now=NOW)["overdue"] is True
     # None stored: overdue only past twice the interval plus 5 minutes for the first upload.
     assert _checkpoint_freshness([], _running(started_at=NOW - timedelta(minutes=14)), now=NOW)["overdue"] is False

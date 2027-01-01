@@ -2,7 +2,8 @@
 
 A job on a bid machine can be outbid and moved at any time, and then carries on from its last stored checkpoint. A
 job that never writes to `$KRATER_CHECKPOINT_DIR`, or stopped writing, would start over: the job page marks that
-"overdue" (`compute_files.checkpoint_freshness`), and this tells the project's channel once per attempt, mentioning
+"overdue" (`compute_files.checkpoint_freshness`, after the job's own usual gap between saves:
+`krater.compute.save_rhythm`), and this tells the project's channel once per attempt, mentioning
 whoever submitted it. Run every 15 minutes by the worker, since it lists storage for each running job. Smoke tests
 and on-demand machines (which can't be outbid) are left out. A cluster gets one warning for all its machines: it can
 only go on from a step that each of them has stored. Framework-free.
@@ -16,7 +17,7 @@ from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from krater.compute import preparing
+from krater.compute import preparing, save_rhythm
 from krater.models import ComputeEvent, ComputeJob
 from krater.models.enums import ComputeJobKind, ComputeJobState
 from krater.services import audit, compute_files, compute_jobs
@@ -65,18 +66,21 @@ def warn_overdue(session: Session, store: ObjectStore, *, now: datetime) -> int:
         except StorageError:
             logger.warning("krater: couldn't list %s's checkpoints; trying again next run", job.id)
             continue
-        fresh = compute_files.checkpoint_freshness(files, every_minutes=every, running_since=running_since, now=now)
+        fresh = save_rhythm.freshness(session, job, files, now=now, running_since=running_since)
         if not fresh["overdue"]:
             continue
+        rhythm = f"it uploads every {every} minutes" + (
+            f", and has saved about every {fresh['gap_minutes']}" if fresh["gap_minutes"] else ""
+        )
         message = (
             f"No checkpoint stored for {fresh['minutes_ago']} minutes"
             if fresh["newest"] is not None
             else "No checkpoint stored yet"
         ) + (
-            f" (it uploads every {every} minutes). If the machine is outbid and the job moves, it starts again from "
+            f" ({rhythm}). If the machine is outbid and the job moves, it starts again from "
             "its last stored checkpoint: save them to $KRATER_CHECKPOINT_DIR."
             if job.cluster is None
-            else f" of machine {job.cluster_number} (it uploads every {every} minutes). When a machine is lost, all of "
+            else f" of machine {job.cluster_number} ({rhythm}). When a machine is lost, all of "
             "them start again from the newest step that each has in $KRATER_CHECKPOINT_DIR."
         )
         session.add(
@@ -95,6 +99,7 @@ def warn_overdue(session: Session, store: ObjectStore, *, now: datetime) -> int:
                 "owner_id": str(job.submitter_id),
                 "minutes_ago": fresh["minutes_ago"],
                 "every_minutes": every,
+                "gap_minutes": fresh["gap_minutes"],
             },
         )
         warned += 1

@@ -151,11 +151,18 @@ FIRST_CHECKPOINT_GRACE_SECONDS = 300
 
 
 def checkpoint_freshness(
-    files: list[JobFile], *, every_minutes: int, running_since: datetime | None, now: datetime
+    files: list[JobFile],
+    *,
+    every_minutes: int,
+    running_since: datetime | None,
+    now: datetime,
+    gap_minutes: float | None = None,
 ) -> dict:
     """When a checkpoint last reached storage, and whether that's overdue: nothing stored for `OVERDUE_INTERVALS`
     upload intervals since the newest checkpoint, or since the machine started running (`running_since`) when that's
-    later, as after a move (checkpoints restored from an earlier machine keep their old times)."""
+    later, as after a move (checkpoints restored from an earlier machine keep their old times). `gap_minutes`: the
+    job's own usual gap between saves (`krater.compute.save_rhythm`), waited for on top, since a program that saves
+    less often than the runner uploads stores nothing new in between."""
     times = [f.modified for f in files if f.area == "checkpoints" and f.modified is not None]
     newest = max(times) if times else None
     since = max((t for t in (newest, running_since) if t is not None), default=None)
@@ -164,9 +171,11 @@ def checkpoint_freshness(
         if newest is not None and (running_since is None or newest >= running_since)
         else (FIRST_CHECKPOINT_GRACE_SECONDS)
     )
-    overdue = since is not None and (now - since).total_seconds() > OVERDUE_INTERVALS * every_minutes * 60 + grace
+    allowed = (OVERDUE_INTERVALS * every_minutes + (gap_minutes or 0)) * 60 + grace
+    overdue = since is not None and (now - since).total_seconds() > allowed
     minutes = int((now - newest).total_seconds() // 60) if newest else None
-    return {"newest": newest, "minutes_ago": minutes, "overdue": overdue}
+    gap = round(gap_minutes) if gap_minutes else None
+    return {"newest": newest, "minutes_ago": minutes, "overdue": overdue, "gap_minutes": gap}
 
 
 # -- Deleting them ---------------------------------------------------------------------------------------------------

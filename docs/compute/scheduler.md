@@ -225,10 +225,17 @@ no CUDA filter. Live price checks and Krater's GPU price history skip CPU-only j
 ### Checkpoints overdue
 
 Every 15 minutes the worker (`compute_checkpoint_watch`, `krater.compute.checkpoint_watch`) lists the checkpoints of
-each running interruptible job that isn't a smoke test. When none has been stored for two upload intervals since the
-newest one or since the command started, whichever is later (plus 5 minutes before the first), it writes a
-`checkpoint_overdue` event once per attempt and an audit event that `slack_notify` posts to the project's channel,
-mentioning the submitter. The job page uses the same rule (`compute_files.checkpoint_freshness`).
+each running interruptible job that isn't a smoke test. When none has been stored for two upload intervals and the
+job's own usual gap between saves since the newest one or since the command started, whichever is later (plus 5
+minutes before the first), it writes a `checkpoint_overdue` event once per attempt and an audit event that
+`slack_notify` posts to the project's channel, mentioning the submitter. The job page and a move's warning use the same
+rule (`compute_files.checkpoint_freshness`).
+
+The usual gap (`krater.compute.save_rhythm`) comes from the runner's per-minute records of its checkpoint uploads since
+the command started: a burst of upload minutes is one save, one under 1% of the largest is no save (a small state
+file), and the gap is the longest of the last three gaps between saves, or, after one save, how long the command ran
+before it; at most 6 hours. A program that saves every 20 minutes, uploaded every 10, stores one every 20 to 30
+minutes, and was warned of between every two of them before.
 
 ### When the command started
 

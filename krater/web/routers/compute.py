@@ -22,7 +22,7 @@ from fastapi.responses import RedirectResponse, Response
 from sqlalchemy.orm import Session
 
 from krater import providers
-from krater.compute import clusters, image_scan, job_shell, model_fetch, moves, preparing, sif_upload
+from krater.compute import clusters, image_scan, job_shell, model_fetch, moves, preparing, save_rhythm, sif_upload
 from krater.compute import metrics as compute_metrics
 from krater.config import Settings, get_settings
 from krater.db import get_session
@@ -168,11 +168,14 @@ def _starter_posted(folder: str) -> dict:
     }
 
 
-def _checkpoint_freshness(files: list[compute_files.JobFile], job: ComputeJob, *, now: datetime) -> dict | None:
+def _checkpoint_freshness(
+    files: list[compute_files.JobFile], job: ComputeJob, *, now: datetime, gap_minutes: float | None = None
+) -> dict | None:
     """For a running job's page: when a checkpoint last reached storage, and whether that's overdue (what a move
     would lose). Overdue: running longer than twice the upload interval (and 5 minutes for the first upload) with
-    nothing stored, or the newest stored more than twice the interval ago. Counted from the command's start, so never
-    overdue while the job still gets its files. None for a box or a job not running."""
+    nothing stored, or the newest stored more than twice the interval and the job's own usual gap between saves ago
+    (`gap_minutes`, `krater.compute.save_rhythm`). Counted from the command's start, so never overdue while the job
+    still gets its files. None for a box or a job not running."""
     if job.kind is not ComputeJobKind.JOB or job.state is not ComputeJobState.RUNNING:
         return None
     live = [row for row in getattr(job, "instances", None) or () if getattr(row, "is_live", False)]
@@ -182,11 +185,18 @@ def _checkpoint_freshness(files: list[compute_files.JobFile], job: ComputeJob, *
         every_minutes=job.checkpoint_upload_minutes or compute_jobs.DEFAULT_CHECKPOINT_UPLOAD_MINUTES,
         running_since=running_since or job.started_at,
         now=now,
+        gap_minutes=gap_minutes,
     )
 
 
 def _move_context(
-    session: Session, actor: Actor, job: ComputeJob, files: list[compute_files.JobFile] | None, *, now: datetime
+    session: Session,
+    actor: Actor,
+    job: ComputeJob,
+    files: list[compute_files.JobFile] | None,
+    *,
+    now: datetime,
+    gap_minutes: float | None = None,
 ) -> dict:
     """The job page's "Move to another machine": whether it is there, and what to say before."""
     may = job.is_active and job_moves.may_move(actor, job)
@@ -196,7 +206,7 @@ def _move_context(
         "moving": moving,
         "can_stay": moving is not None and moving.state != MOVE_SWITCHING,
         "can_move": can_move,
-        "move_loss": job_moves.loss(job, files, now=now) if can_move else None,
+        "move_loss": job_moves.loss(job, files, now=now, gap_minutes=gap_minutes) if can_move else None,
         "move_outputs_note": job_moves.OUTPUTS_NOTE,
         # Admins only: a member never sees a partner's machines.
         "move_machines": job_moves.machines(session, job) if can_move and actor.is_admin else [],
@@ -1311,6 +1321,12 @@ def job_page(
             log = compute_files.log_tail(store, actor, job=job, attempt=attempt)
         except StorageError:
             files_error = True
+    # The job's own usual gap between saves: overdue only after it (`krater.compute.save_rhythm`).
+    save_gap = (
+        save_rhythm.job_gap_minutes(db_session, job, since=preparing.command_since(job))
+        if job.kind is ComputeJobKind.JOB and job.state is ComputeJobState.RUNNING
+        else None
+    )
     # For the team and admins: a reviewer doesn't see who was in a team's job.
     shells = job_shell.history(db_session, job) if job_shell.possible(job) and (is_team or actor.is_admin) else []
     priority = queue_priority.of_job(db_session, job)
@@ -1369,7 +1385,7 @@ def job_page(
             "smoke_of_sweep": sweeps.kept(db_session, job) if job.smoke_minutes else None,
             "costs": job_costs.breakdown(job),
             "checkpoint_upload_default": compute_jobs.DEFAULT_CHECKPOINT_UPLOAD_MINUTES,
-            "checkpoints": _checkpoint_freshness(files, job, now=datetime.now(UTC)),
+            "checkpoints": _checkpoint_freshness(files, job, now=datetime.now(UTC), gap_minutes=save_gap),
             "can_cancel": (is_team or actor.is_admin)
             and (
                 not job.cluster.is_final
@@ -1403,7 +1419,7 @@ def job_page(
             "can_resume": (is_team or actor.is_admin)
             and job.kind is ComputeJobKind.BOX
             and job.state is ComputeJobState.STOPPED,
-            **_move_context(db_session, actor, job, None if files_error else files, now=now),
+            **_move_context(db_session, actor, job, None if files_error else files, now=now, gap_minutes=save_gap),
             "escalations": ESCALATION_LABELS,
             "can_read_files": can_read_files,
             "files": files,

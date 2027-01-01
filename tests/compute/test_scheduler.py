@@ -2103,6 +2103,47 @@ def test_overdue_checkpoints_are_warned_of_once_per_attempt(db_session, member, 
     ).one().payload["job_id"] == str(job.id)
 
 
+def test_a_job_that_saves_less_often_than_it_uploads_is_warned_of_only_past_its_own_gap(  # noqa: F811
+    db_session, member, project, client, fake
+) -> None:
+    from krater.compute import checkpoint_watch, preparing, runner_api
+    from krater.models import ComputeMetric
+    from krater.storage import FakeObjectStore
+
+    job, row = _running_job(db_session, member, project, client, fake)
+    store = FakeObjectStore()
+    runner_api.heartbeat(db_session, row, {"phase": "running"}, now=row.entered_running_at + timedelta(minutes=1))
+    started = preparing.command_since(job)
+    key = f"projects/{job.project_id}/jobs/{job.id}/checkpoints/model.pt"
+
+    def saved(minutes: int, seq: int) -> None:  # stored, and the runner said so in that minute's record
+        at = started + timedelta(minutes=minutes)
+        store.put(key, content_type="", size_bytes=10**9, modified=at)
+        sync = {"checkpoints": {"in_bytes": 0, "out_bytes": 10**9}}
+        db_session.add(
+            ComputeMetric(job_id=job.id, instance_id=row.id, boot="b", seq=seq, sampled_at=at, seconds=60, sync=sync)
+        )
+        db_session.flush()
+
+    saved(30, 1)  # its first save came after 30 minutes: it waits that long and two intervals more
+    assert checkpoint_watch.warn_overdue(db_session, store, now=started + timedelta(minutes=30 + 45)) == 0
+    saved(60, 2)
+    assert checkpoint_watch.warn_overdue(db_session, store, now=started + timedelta(minutes=60 + 45)) == 0
+    assert checkpoint_watch.warn_overdue(db_session, store, now=started + timedelta(minutes=60 + 52)) == 1
+    (warned,) = db_session.scalars(
+        sa.select(AuditEvent).where(AuditEvent.action == compute_jobs.AUDIT_CHECKPOINT_OVERDUE)
+    ).all()
+    assert warned.payload["gap_minutes"] == 30 and warned.payload["minutes_ago"] == 52
+    assert (
+        "has saved about every 30"
+        in db_session.scalars(
+            sa.select(ComputeEvent.message).where(
+                ComputeEvent.job_id == job.id, ComputeEvent.kind == "checkpoint_overdue"
+            )
+        ).one()
+    )
+
+
 def test_fresh_checkpoints_are_not_warned_of(db_session, member, project, client, fake) -> None:
     from krater.compute import checkpoint_watch
     from krater.storage import FakeObjectStore

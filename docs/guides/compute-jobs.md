@@ -825,8 +825,9 @@ Open the job from your project's **Compute** page. It shows:
   next to what Vast charged for each part at its last hourly check. Vast's figures are the ones the bill uses. Jobs
   from before 12 November 2026 show only the total;
 - **Last checkpoint stored** (a running job): when a checkpoint last reached Krater's storage, which is how much
-  work a move to another machine would lose. It's marked **overdue** when nothing has arrived for twice the upload
-  interval, counted from your command's start: check that your code writes to `$KRATER_CHECKPOINT_DIR`;
+  work a move to another machine would lose, and about how often your job has saved so far. It's marked **overdue**
+  when nothing has arrived for twice the upload interval plus that usual gap, counted from your command's start: check
+  that your code writes to `$KRATER_CHECKPOINT_DIR`;
 - **What happened**: every step, with times: queued, rented, started, outbid, bid raised, moved, finished;
 - **Machine**: the GPU and price it was rented at, and for a box, how to connect, when `/workspace` was last saved,
   and, once it's stopped, what it costs while stopped and when it will be destroyed;
