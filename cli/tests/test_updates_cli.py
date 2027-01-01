@@ -77,3 +77,16 @@ def test_updates_lists_them_with_the_topup_link(http, fake) -> None:
     assert said[1] == "  top-up: $25.00 more (pending): Two more runs."
     assert "  It reaches 80%." in said
     assert said[-1] == f"Ask for more budget on the web: {TOPUP_URL}"
+
+
+def test_update_sends_the_published_work_and_updates_shows_it(http, fake) -> None:
+    _login(http, [])
+    data, model = "https://huggingface.co/datasets/someone/rover-data", "https://huggingface.co/someone/rover"
+
+    run(["update", PROJECT, "-m", "Published.", "--link", data, "--link", model], http=http, say=lambda _: None)
+
+    assert fake.posted == [{"body": "Published.", "links": [data, model]}]
+    fake.updates[0]["links"] = [data, model]
+    said: list[str] = []
+    run(["updates", PROJECT], http=http, say=said.append)
+    assert [line for line in said if "published:" in line] == [f"  published: {data}", f"  published: {model}"]

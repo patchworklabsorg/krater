@@ -113,6 +113,8 @@ class ComputeJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     model_split: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False, server_default=sa.false())
     # The partner machine that downloads it while the job waits (`krater.partner.models_ahead`), by its provider's id.
     model_ahead_on: Mapped[str | None] = mapped_column(sa.String(100), nullable=True)
+    # The same for its image (`krater.partner.images_ahead`).
+    image_ahead_on: Mapped[str | None] = mapped_column(sa.String(100), nullable=True)
     # A smoke test (`krater.services.smoke`): the runner stops the command after this many minutes and the job
     # succeeds. Null for an ordinary job.
     smoke_minutes: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)

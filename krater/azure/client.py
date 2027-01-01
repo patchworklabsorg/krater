@@ -2,13 +2,16 @@
 
 Rules it follows:
 
-- **One resource group per machine.** The group's name is Krater's label and is the instance id; its `krater-label`
-  tag holds the label. A create makes the group, then one template deployment in it (network, public IP, network
-  interface, VM, all with fixed names), so a retried or half-answered create converges on the same machine and a
-  lost answer is found by label. Destroy deletes the group and everything in it.
-- **A deleting group is gone.** Once Azure has accepted a group's delete (`provisioningState: Deleting`), neither
-  `show_instance` nor `list_instances` returns it, as Vast's instances vanish once destroyed. A delete that fails puts
-  the group back (`Succeeded`), where the sweep finds and destroys it again.
+- **One resource group for all of a Krater's machines**, which an admin made and Krater never creates or deletes
+  (`KRATER_AZURE_RESOURCE_GROUP`). Krater's role is on that group alone, so it reaches nothing else in the
+  subscription, and another Krater's group is out of its reach.
+- **A machine is a template deployment** in that group, named after Krater's label (which is the instance id), that
+  makes the machine's parts, each named `<label>-<part>` (`krater.azure.types.Names`). A retried or half-answered
+  create converges on the same machine, and a lost answer is found by label.
+- **The deployment record is what says the machine exists.** A destroy deletes the VM (its disk and network interface
+  go with it) and then the record; from the moment Azure accepts that, neither `show_instance` nor `list_instances`
+  returns the machine. What is left of it (the public IP, the network, the security group, a VM whose delete failed)
+  is deleted by the next listings, in order, until nothing with its name is left (`_clean_up`).
 - Calls that start work on Azure's side (create, deallocate, start, delete) return once Azure has accepted it; the
   scheduler watches the machine's phase on later passes instead of polling the operation.
 - A sign-in token (client credentials, scope `https://management.azure.com/.default`) is cached until five minutes
@@ -45,20 +48,24 @@ from krater.azure.errors import (
 from krater.azure.prices import EGRESS_MICROUSD_PER_GB, PUBLIC_IP_HOURLY, PriceBook, SizePrice, disk_tier
 from krater.azure.types import (
     COMPUTE_API,
-    DEPLOYMENT_NAME,
+    DEPLOYMENT_UNDER_WAY,
+    DISK_API,
     LABEL_TAG,
+    NETWORK_API,
     PRIORITY_TAG,
+    REGION_TAG,
     RESOURCE_GRAPH_API,
     RESOURCES_API,
     SIZE_TAG,
-    VM_NAME,
     AzureInstance,
     CreateVm,
     Credentials,
+    Names,
+    check_label,
     failure_message,
-    group_name,
     instance_view_states,
-    is_group_name,
+    is_label,
+    label_of,
     offer_id,
     parse_offer_id,
     phase_for,
@@ -83,6 +90,17 @@ EVICTION_SECONDS = 24 * 3600.0
 EVICTION_RETRY_SECONDS = 3600.0
 #: Azure's codes for "another operation on this resource is under way": try again on a later pass.
 IN_PROGRESS_CODES = frozenset({"AnotherOperationInProgress", "OperationPreempted", "RetryableError"})
+#: The order in which what is left of a destroyed machine goes: a part can't be deleted while one before it uses it.
+CLEAN_UP_ORDER = (("vm",), ("nic",), ("ip", "nsg", "disk"), ("net",))
+#: Each part's resource type and the API version Krater deletes it with.
+_PART_API = {
+    "microsoft.compute/virtualmachines": COMPUTE_API,
+    "microsoft.compute/disks": DISK_API,
+    "microsoft.network/networkinterfaces": NETWORK_API,
+    "microsoft.network/publicipaddresses": NETWORK_API,
+    "microsoft.network/networksecuritygroups": NETWORK_API,
+    "microsoft.network/virtualnetworks": NETWORK_API,
+}
 
 
 class AzureClient:
@@ -93,6 +111,7 @@ class AzureClient:
         self,
         credentials: Credentials,
         *,
+        resource_group: str,
         regions: tuple[str, ...],
         prices: PriceBook,
         http_client: httpx.Client | None = None,
@@ -100,7 +119,10 @@ class AzureClient:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
+        if not resource_group.strip():
+            raise ValueError("an Azure client needs the resource group its machines go in")
         self._credentials = credentials
+        self._resource_group = resource_group.strip()
         self._regions = tuple(regions)
         self._prices = prices
         self._http = http_client if http_client is not None else httpx.Client(timeout=timeout_seconds)
@@ -116,20 +138,28 @@ class AzureClient:
         self.search_quota: SearchQuota | None = None
 
     def __repr__(self) -> str:
-        return f"AzureClient(subscription={self._credentials.subscription_id!r}, regions={self._regions!r})"
+        return (
+            f"AzureClient(subscription={self._credentials.subscription_id!r}, "
+            f"resource_group={self._resource_group!r}, regions={self._regions!r})"
+        )
 
     @property
-    def _subscription(self) -> str:
-        return f"/subscriptions/{self._credentials.subscription_id}"
+    def resource_group(self) -> str:
+        return self._resource_group
 
-    def _group_path(self, group: str) -> str:
-        return f"{self._subscription}/resourcegroups/{group}"
+    @property
+    def _group(self) -> str:
+        return f"/subscriptions/{self._credentials.subscription_id}/resourceGroups/{self._resource_group}"
 
-    def _vm_path(self, group: str) -> str:
-        return f"{self._group_path(group)}/providers/Microsoft.Compute/virtualMachines/{VM_NAME}"
+    def _vm_path(self, label: str) -> str:
+        return f"{self._group}/providers/Microsoft.Compute/virtualMachines/{Names(label).vm}"
 
-    def _deployment_path(self, group: str) -> str:
-        return f"{self._group_path(group)}/providers/Microsoft.Resources/deployments/{DEPLOYMENT_NAME}"
+    @property
+    def _deployments(self) -> str:
+        return f"{self._group}/providers/Microsoft.Resources/deployments"
+
+    def _deployment_path(self, label: str) -> str:
+        return f"{self._deployments}/{label}"
 
     # -- Offers ----------------------------------------------------------------------------------------
 
@@ -218,96 +248,134 @@ class AzureClient:
     # -- Machines --------------------------------------------------------------------------------------
 
     def create_instance(self, offer_id: str, request: Any) -> str:
-        """Create the machine for `request` (a `CreateVm`) on the offer `<size>@<region>`, and return its id (the
-        resource group's name) once Azure has accepted the deployment. A refused deployment deletes the group it
-        left (best effort: the sweep removes it otherwise)."""
+        """Create the machine for `request` (a `CreateVm`) on the offer `<size>@<region>`, and return its id (its
+        label) once Azure has accepted the deployment. One call: an answer that never came may still have made the
+        machine, which a listing then finds by label."""
         if not isinstance(request, CreateVm):
             raise TypeError("AzureClient.create_instance takes a CreateVm")
         size_name, region = parse_offer_id(offer_id)
         size = skus.size(size_name)
         if size is None or region not in self._regions:
             raise AzureRequestFailedError(f"Krater doesn't rent {size_name} in {region}", error="unknown_offer")
-        group = group_name(request.label)
-        tags = {
-            LABEL_TAG: request.label,
-            SIZE_TAG: size.name,
-            PRIORITY_TAG: "spot" if request.spot else "on-demand",
-        }
-        try:
-            self._request(
-                "PUT", self._group_path(group), api_version=RESOURCES_API, json={"location": region, "tags": tags}
-            )
-        except AzureUnavailableError as exc:
-            exc.not_done = True  # at most an empty group, which costs nothing and which the sweep deletes
-            raise
+        label = check_label(request.label)
         body = {
+            "tags": {
+                LABEL_TAG: label,
+                SIZE_TAG: size.name,
+                REGION_TAG: region,
+                PRIORITY_TAG: "spot" if request.spot else "on-demand",
+            },
             "properties": {
-                "mode": "Incremental",
+                "mode": "Incremental",  # never Complete: that would delete every other machine in the group
                 "template": template(request, size=size, region=region),
                 "parameters": {
                     "customData": {"value": request.custom_data},
                     "sshPublicKey": {"value": request.ssh_public_key},
                 },
-            }
+            },
         }
         try:
-            self._request("PUT", self._deployment_path(group), api_version=RESOURCES_API, json=body)
-        except (AzureRequestFailedError, AzureRateLimitedError) as exc:
-            if isinstance(exc, AzureRateLimitedError):
-                exc.not_done = True  # turned away unread
-            try:
-                self._request("DELETE", self._group_path(group), api_version=RESOURCES_API)
-            except AzureError:
-                logger.warning("krater.azure: could not delete group %s after a refused create", group)
+            self._request("PUT", self._deployment_path(label), api_version=RESOURCES_API, json=body)
+        except AzureRateLimitedError as exc:
+            exc.not_done = True  # turned away unread
             raise
-        return group
+        except AzureRequestFailedError:
+            # Refused before anything was made (a quota, say). A record may still be there: without one, the
+            # listing's clean-up takes care of anything the deployment left.
+            try:
+                self._request("DELETE", self._deployment_path(label), api_version=RESOURCES_API, allow_404=True)
+            except AzureError:
+                logger.warning("krater.azure: could not delete the deployment %s after a refused create", label)
+            raise
+        return label
 
     def show_instance(self, instance_id: str) -> AzureInstance | None:
-        """The machine, or `None` once its group is gone or being deleted."""
-        if not is_group_name(instance_id):
+        """The machine, or `None` once its deployment record is gone or being deleted."""
+        if not is_label(instance_id):
             return None
-        group = self._get(self._group_path(instance_id), api_version=RESOURCES_API)
-        if group is None or _deleting(group):
+        record = self._get(self._deployment_path(instance_id), api_version=RESOURCES_API)
+        if record is None or not _ours(record):
             return None
         vm = self._get(self._vm_path(instance_id), api_version=COMPUTE_API, params={"$expand": "instanceView"})
-        deployment = (
-            None if vm is not None else self._get(self._deployment_path(instance_id), api_version=RESOURCES_API)
-        )
-        return self._instance(group, vm, deployment)
+        return self._instance(record, vm)
 
     def list_instances(self, *, label_prefix: str | None = None) -> list[AzureInstance]:
-        """Every Krater machine in the subscription (groups tagged `krater-label`), whose label starts with
-        `label_prefix` if given. Two listings (groups, and every VM with its power state), plus one deployment read
-        for each group that has no VM yet."""
-        groups = [
-            g
-            for g in self._pages(
-                f"{self._subscription}/resourcegroups",
-                api_version=RESOURCES_API,
-                params={"$filter": f"tagName eq '{LABEL_TAG}'"},
+        """Every Krater machine in the resource group (deployments tagged `krater-label`), whose label starts with
+        `label_prefix` if given: one listing of the group's resources, one of its deployments, and one VM read for
+        each machine. Then deletes what is left of machines already destroyed (`_clean_up`)."""
+        # The resources first: Azure writes a deployment's record before it makes any part, so a part listed here has
+        # a record in the listing after, unless its machine was destroyed.
+        try:
+            resources: list[dict[str, Any]] | None = list(
+                self._pages(f"{self._group}/resources", api_version=RESOURCES_API, params={})
             )
-            if not _deleting(g) and (label_prefix is None or _tags(g).get(LABEL_TAG, "").startswith(label_prefix))
-        ]
-        if not groups:
-            return []
-        vms: dict[str, dict[str, Any]] = {}
-        for vm in self._pages(
-            f"{self._subscription}/providers/Microsoft.Compute/virtualMachines",
-            api_version=COMPUTE_API,
-            params={"statusOnly": "true"},
-        ):
-            group = _group_of(vm.get("id"))
-            if group is not None and str(vm.get("name", "")).lower() == VM_NAME:
-                vms[group.lower()] = vm
+        except AzureRequestFailedError as exc:
+            # Refused (a role without `resources/read`, say): the machines are still listed, nothing is cleaned up.
+            logger.warning("krater.azure: could not list the resource group to clean up: %s", exc)
+            resources = None
+        records = [r for r in self._pages(self._deployments, api_version=RESOURCES_API, params={}) if _ours(r)]
         found = []
-        for group in groups:
-            name = str(group.get("name"))
-            vm = vms.get(name.lower())
-            deployment = None
-            if vm is None:
-                deployment = self._get(self._deployment_path(name), api_version=RESOURCES_API)
-            found.append(self._instance(group, vm, deployment))
+        for record in records:
+            label = _label(record)
+            if label_prefix is not None and not label.startswith(label_prefix):
+                continue
+            vm = self._get(self._vm_path(label), api_version=COMPUTE_API, params={"$expand": "instanceView"})
+            found.append(self._instance(record, vm))
+        if resources is not None:
+            self._clean_up(resources, label_prefix, live={_label(r).lower() for r in records})
         return found
+
+    def _clean_up(self, resources: list[dict[str, Any]], label_prefix: str | None, *, live: set[str]) -> None:
+        """Delete what is left of machines whose deployment record is gone: a destroy deletes the VM and the record,
+        and the rest goes here, a step on each listing (`CLEAN_UP_ORDER`). Only parts named after a label, and never
+        those of a machine whose record is there. Failures wait for the next listing. With `label_prefix`, only
+        those labels."""
+        left: dict[str, dict[str, dict[str, Any]]] = {}
+        for resource in resources:
+            named = label_of(str(resource.get("name", "")))
+            if named is None or str(resource.get("type", "")).lower() not in _PART_API:
+                continue
+            label, part = named
+            if label.lower() in live or (label_prefix is not None and not label.startswith(label_prefix)):
+                continue
+            left.setdefault(label, {})[part] = resource
+        for label, parts in left.items():
+            if not self._record_gone(label):
+                continue
+            for step in CLEAN_UP_ORDER:
+                now = [parts[p] for p in step if p in parts]
+                if now:
+                    for resource in now:
+                        self._delete_part(label, resource)
+                    break  # the next step waits until these are gone
+
+    def _record_gone(self, label: str) -> bool:
+        """Whether Azure says itself that `label`'s deployment record is gone or being deleted, asked once more before
+        anything of it is deleted: a listing that left it out (a record whose tag went, an answer behind the times)
+        must never cost a machine that runs."""
+        try:
+            record = self._get(self._deployment_path(label), api_version=RESOURCES_API)
+        except AzureError as exc:
+            logger.warning("krater.azure: could not check the deployment of %s before cleaning up: %s", label, exc)
+            return False
+        return record is None or _state(record).lower() == "deleting"
+
+    def _delete_part(self, label: str, resource: dict[str, Any]) -> None:
+        resource_id = resource.get("id")
+        api_version = _PART_API.get(str(resource.get("type", "")).lower())
+        if not isinstance(resource_id, str) or not resource_id.lower().startswith(self._group.lower() + "/"):
+            return
+        vm = str(resource.get("type", "")).lower() == "microsoft.compute/virtualmachines"
+        if vm:
+            # A VM with no record: its delete failed, or it came after its deployment was cancelled. It bills.
+            logger.warning("krater.azure: deleting the VM %s of %s, whose machine was destroyed", resource_id, label)
+        try:
+            self._request("DELETE", resource_id, api_version=api_version or NETWORK_API, allow_404=True)
+        except AzureError as exc:
+            # In use by a part still being deleted, or Azure is busy: the next listing tries again.
+            (logger.warning if vm else logger.info)(
+                "krater.azure: %s of %s is not deleted yet: %s", resource.get("name"), label, exc
+            )
 
     def change_bid(self, instance_id: str, price: Decimal) -> None:
         del instance_id, price
@@ -324,18 +392,36 @@ class AzureClient:
         self._vm_action(instance_id, "start")
 
     def destroy_instance(self, instance_id: str) -> bool:
-        """Delete the machine's group and everything in it. `False` when it's already gone or being deleted. Callers
-        confirm with `show_instance`, which is `None` from the moment Azure accepts the delete."""
-        if not is_group_name(instance_id):
+        """Delete the VM and then the machine's deployment record; listings delete the rest (`_clean_up`). `False`
+        when it's already gone. A deployment still under way is cancelled first, since Azure deletes no running
+        deployment. Callers confirm with `show_instance`, which is `None` from the moment Azure accepts the record's
+        delete."""
+        if not is_label(instance_id):
             return False
-        group = self._get(self._group_path(instance_id), api_version=RESOURCES_API)
-        if group is None or _deleting(group):
+        record = self._get(self._deployment_path(instance_id), api_version=RESOURCES_API)
+        if record is None or not _ours(record):
             return False
-        response = self._request("DELETE", self._group_path(instance_id), api_version=RESOURCES_API, allow_404=True)
-        return response.status_code not in (204, 404)
+        if _state(record) in DEPLOYMENT_UNDER_WAY:
+            try:
+                self._request("POST", f"{self._deployment_path(instance_id)}/cancel", api_version=RESOURCES_API)
+            except AzureRequestFailedError as exc:
+                logger.info("krater.azure: could not cancel the deployment %s: %s", instance_id, exc)
+        # A refusal here raises, and the record stays, so the machine is still there to destroy on a later pass.
+        self._request("DELETE", self._vm_path(instance_id), api_version=COMPUTE_API, allow_404=True)
+        try:
+            response = self._request(
+                "DELETE", self._deployment_path(instance_id), api_version=RESOURCES_API, allow_404=True
+            )
+        except AzureRequestFailedError as exc:
+            if exc.status_code in (400, 409):
+                raise AzureUnavailableError(
+                    f"Azure is still ending the deployment of {instance_id}: try again ({exc.error})"
+                ) from exc
+            raise
+        return response.status_code != 404
 
     def _vm_action(self, instance_id: str, action: str) -> None:
-        if not is_group_name(instance_id):
+        if not is_label(instance_id):
             raise AzureRequestFailedError(
                 f"no Azure machine {instance_id!r}", status_code=404, error="ResourceNotFound"
             )
@@ -356,11 +442,9 @@ class AzureClient:
         """`None`: Azure has no API for a sponsorship's balance. Admins watch it in Azure's portal."""
         return None
 
-    def _instance(
-        self, group: dict[str, Any], vm: dict[str, Any] | None, deployment: dict[str, Any] | None
-    ) -> AzureInstance:
-        name, tags = str(group.get("name")), _tags(group)
-        region = str(group.get("location") or "")
+    def _instance(self, record: dict[str, Any], vm: dict[str, Any] | None) -> AzureInstance:
+        name, tags = _label(record), _tags(record)
+        region = tags.get(REGION_TAG, "")
         deployment_state = vm_state = power = failure = status_msg = None
         message = ""
         if vm is not None:
@@ -372,9 +456,9 @@ class AzureClient:
                 failure = (view_state or "").partition("/")[2] or "Failed"
                 message = failure_message(properties.get("instanceView"))
                 status_msg = f"Azure couldn't start the VM {_why(failure, message)}"
-        elif deployment is not None:
-            properties = deployment.get("properties") or {}
-            deployment_state = str(properties.get("provisioningState"))
+        else:
+            properties = record.get("properties") or {}
+            deployment_state = _state(record)
             if deployment_state in ("Failed", "Canceled"):
                 code, message = reason(properties.get("error"))
                 failure = code or deployment_state
@@ -388,7 +472,7 @@ class AzureClient:
             no_capacity=full,
         )
         if phase is Phase.GONE and status_msg is None:
-            status_msg = "Azure took the Spot VM back" if deployment is not None else "the VM was never made"
+            status_msg = "Azure took the Spot VM back" if deployment_state == "Succeeded" else "the VM was never made"
         spot, size = tags.get(PRIORITY_TAG) == "spot", tags.get(SIZE_TAG)
         return AzureInstance(
             id=name,
@@ -402,7 +486,7 @@ class AzureClient:
             ssh_host=None,
             ssh_port=None,
             public_ipaddr=None,
-            current_hourly=self._spot_price(size, region) if spot and size else None,
+            current_hourly=self._spot_price(size, region) if spot and size and region else None,
             size=size,
             region=region,
             spot=spot,
@@ -571,24 +655,28 @@ def _retry_after(response: httpx.Response) -> float | None:
         return None
 
 
-def _deleting(group: dict[str, Any]) -> bool:
-    return str((group.get("properties") or {}).get("provisioningState", "")).lower() == "deleting"
+def _state(record: dict[str, Any]) -> str:
+    return str((record.get("properties") or {}).get("provisioningState", ""))
 
 
-def _tags(group: dict[str, Any]) -> dict[str, str]:
-    tags = group.get("tags")
+def _tags(record: dict[str, Any]) -> dict[str, str]:
+    tags = record.get("tags")
     return {k: v for k, v in tags.items() if isinstance(v, str)} if isinstance(tags, dict) else {}
 
 
-def _group_of(resource_id: Any) -> str | None:
-    """The resource group in a resource id. Azure may change the group name's case in ids."""
-    if not isinstance(resource_id, str):
-        return None
-    parts = resource_id.split("/")
-    for i, part in enumerate(parts[:-1]):
-        if part.lower() == "resourcegroups":
-            return parts[i + 1]
-    return None
+def _label(record: dict[str, Any]) -> str:
+    return str(record.get("name", ""))
+
+
+def _ours(record: dict[str, Any]) -> bool:
+    """A machine's deployment record, not being deleted: named after a label, which its tag repeats. Other
+    deployments in the group (an admin's, say) are left alone."""
+    name = _label(record)
+    return (
+        is_label(name)
+        and _tags(record).get(LABEL_TAG, "").lower() == name.lower()
+        and _state(record).lower() != "deleting"
+    )
 
 
 #: Subscription and object ids, which Azure's messages quote. A machine's status and a refusal can reach the job's page.

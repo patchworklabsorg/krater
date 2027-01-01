@@ -14,6 +14,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Annotated
+from urllib.parse import quote as url_quote
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
@@ -57,6 +58,7 @@ from krater.services import (
     job_files,
     job_moves,
     live_prices,
+    machine_fit,
     model_requests,
     partner_usage,
     people,
@@ -76,7 +78,14 @@ from krater.services import projects as project_service
 from krater.services import starter as starter_job
 from krater.services.actor import Actor
 from krater.services.compute_jobs import JobSpec
-from krater.services.errors import ConfirmationRequired, InvalidState, NotAllowed, NotFound, ValidationFailed
+from krater.services.errors import (
+    ConfirmationRequired,
+    InvalidState,
+    NotAllowed,
+    NotFound,
+    TooFewMachines,
+    ValidationFailed,
+)
 from krater.services.launch_rules import LAUNCHABLE_STATUSES, hourly_cap_cents
 from krater.storage import StorageError, get_compute_store
 from krater.weave import WeaveClient, get_weave_client
@@ -91,6 +100,7 @@ from krater.web.money import InvalidDollarAmount, parse_dollars
 from krater.web.routers import inputs as input_pages
 from krater.web.routers import sifs
 from krater.web.templates import templates
+from krater.web.textfmt import format_size
 from krater.worker.app import after_copy, after_override, kick_compute, kick_model_fetch
 
 #: A job, or a cluster, in one of these states changes no more: its page needn't update itself.
@@ -460,6 +470,9 @@ def _form_page(
     posted=None,
     status_code=200,
     transfer_warning: str | None = None,
+    fit: machine_fit.Fit | None = None,
+    fit_ask: machine_fit.Fit | None = None,
+    fit_names: bool = False,
     estimate=None,
     source: ComputeJob | None = None,
     quote: dict | None = None,
@@ -509,6 +522,9 @@ def _form_page(
                 compute_settings.FIELDS_BY_NAME["transfer_cap_microusd_per_gb"], policy.transfer_cap_microusd_per_gb
             ),
             "transfer_warning": transfer_warning,
+            "fit": fit,
+            "fit_ask": fit_ask,
+            "fit_names": fit_names,
             "estimate": estimate,
             "quote": quote,
             "live_table": live_table,
@@ -1024,12 +1040,18 @@ def submit_job(
             )
             spec = replace(spec, min_cuda_major=report.min_cuda_major)
             policy = compute_settings.effective_policy(db_session, project)
+            files_bytes = compute_jobs.inputs_size(store, project, spec)
+            queued = 1 if spec.smoke_minutes else sweep.jobs
+            now = datetime.now(UTC)
+            fit = compute_jobs.machine_fit_of(
+                db_session, project, spec, report, files_bytes=files_bytes, jobs=queued, now=now
+            )
             estimate = job_costs.estimate(
                 db_session,
                 spec,
                 transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb,
                 now=datetime.now(UTC),
-                inputs_bytes=compute_jobs.inputs_size(store, project, spec),
+                inputs_bytes=files_bytes,
             )
             quote = None if estimate.fixed else live_quote.start(db_session, project, spec)
             live_table = live_quote.start_table(db_session)
@@ -1043,7 +1065,9 @@ def submit_job(
                 quote=quote,
                 live_table=live_table,
                 image_warnings=report.warnings,
-                estimate_jobs=1 if spec.smoke_minutes else sweep.jobs,
+                estimate_jobs=queued,
+                fit=fit,
+                fit_names=actor.is_admin,
             )
         jobs = compute_jobs.submit_jobs(
             db_session,
@@ -1055,8 +1079,14 @@ def submit_job(
             now=datetime.now(UTC),
             weave_client=weave_client,
             confirm_transfer_cost=posted.get("confirm_transfer_cost") == "on",
+            ask_fit=posted.get("confirm_fit") != "on",
             store=store,
             registry=registry,
+        )
+    except TooFewMachines as exc:
+        db_session.rollback()
+        return _form_page(
+            request, db_session, project, weave_client, posted=posted, fit_ask=exc.fit, fit_names=actor.is_admin
         )
     except ConfirmationRequired as exc:
         db_session.rollback()
@@ -1262,6 +1292,7 @@ def job_page(
     charged = [row.transfer_charged_microusd for row in job.instances if row.transfer_charged_microusd is not None]
     is_team = _is_team(actor, project)
     policy = compute_settings.effective_policy(db_session, project)
+    fit = machine_fit.of_waiting(db_session, job, now=now)
     estimate = job_costs.estimate(
         db_session, job, transfer_cap_microusd_per_gb=policy.transfer_cap_microusd_per_gb, now=now
     )
@@ -1324,8 +1355,11 @@ def job_page(
             and job.provider == partner_usage.PROVIDER
             and job.cluster.state in (ComputeClusterState.QUEUED, ComputeClusterState.REPLACING)
             else 0,
+            "fit": fit,
+            "fit_names": actor.is_admin,
             "without_disk": partner_usage.without_disk(db_session, job, now=now)
             if actor.is_admin
+            and fit is None  # which says that too
             and job.provider == partner_usage.PROVIDER
             and (
                 job.cluster.state in (ComputeClusterState.QUEUED, ComputeClusterState.REPLACING)
@@ -1396,6 +1430,8 @@ def job_page(
             "download_name": _file_name(job.name, job.id),
             "download_kinds": [area for area in compute_files.AREAS if any(file.area == area for file in files)],
             "files_error": files_error,
+            **(_delete_context(db_session, actor, job) if files and not files_error else {}),
+            "files_deleted": compute_files.deletion(db_session, job) if can_read_files else None,
             # Of an ended job whose last files aren't all stored: what there is to go on from.
             "stored_checkpoint_at": max(
                 (f.modified for f in files if f.area == "checkpoints" and f.modified is not None), default=None
@@ -1411,6 +1447,215 @@ def job_page(
             "machine_use": _machine_use(db_session, job, now=now) if can_read_files else None,
         },
     )
+
+
+def _delete_context(session: Session, actor: Actor, job: ComputeJob) -> dict:
+    """For the job page's "Delete files": whether to offer it, why it can't be now, which kinds of files a job still
+    to finish reads, and the finished jobs that started from its checkpoints."""
+    if not compute_files.can_delete(actor, job.project):
+        return {}
+    blocked = compute_files.not_yet(job) or compute_files.finished_note(job.project)
+    # An admin may delete whatever the rules say, with a reason: they see what would stop the team, as warnings.
+    show = blocked is None or actor.is_admin
+    return {
+        "can_delete_files": True,
+        "delete_blocked": blocked,
+        "can_override": actor.is_admin,
+        "files_in_use": {area: jobs for area, jobs in compute_files.in_use(session, job).items() if jobs}
+        if show
+        else {},
+        "started_from_this": compute_files.started_from(session, job)
+        if show and job.kind is ComputeJobKind.JOB
+        else [],
+        "archive_note": _archive_note(session, job),
+    }
+
+
+def _archive_note(session: Session, job: ComputeJob) -> str | None:
+    """What deleting a job's files means for the result archive, where it would copy them."""
+    if job.kind is not ComputeJobKind.JOB or job.smoke_minutes:
+        return None
+    project = job.project
+    if project.finished_at is None:
+        if not result_archive.enabled():
+            return None
+        return (
+            "When the project is completed, Krater's admins keep a copy of its jobs' results: what you delete now "
+            "isn't in it."
+        )
+    if result_archive.is_kept(session, project):
+        return (
+            "Krater's admins keep a copy of this project's results, made on its file deletion date: what you delete "
+            "before then isn't in it."
+        )
+    return None
+
+
+#: The most rows a folder of a job's files shows on its page; `krater download` gets everything. A form posts at most
+#: 1,000 fields (Starlette's limit, which FastAPI applies before a route runs), so every row of a page ticked, with the
+#: form's other fields, must stay below it.
+JOB_FILE_ROWS_SHOWN = 990
+
+
+def _job_file_rows(
+    files: list[compute_files.JobFile], folder: str, readers: dict[tuple[str, str], list[ComputeJob]]
+) -> list[dict]:
+    """What is directly in `folder` of a job's files ("" is the top, with a folder for each kind): subfolders with how
+    many files and bytes are under each, then files. Each row has the jobs still to finish that read it or something
+    under it: those can't be deleted now."""
+    prefix = f"{folder}/" if folder else ""
+    dirs: dict[str, dict] = {}
+    others = []
+    for f in files:
+        path = compute_files.path_of(f)
+        if not path.startswith(prefix):
+            continue
+        name, sep, _ = path[len(prefix) :].partition("/")
+        users = readers.get((f.area, f.name), [])
+        if sep:
+            row = dirs.setdefault(
+                name,
+                {
+                    "kind": "dir",
+                    "name": name,
+                    "path": prefix + name + "/",
+                    "files": 0,
+                    "size_bytes": 0,
+                    "modified": None,
+                    "readers": [],
+                },
+            )
+            row["files"] += 1
+            row["size_bytes"] += f.size_bytes
+            if f.modified and (row["modified"] is None or f.modified > row["modified"]):
+                row["modified"] = f.modified
+            row["readers"] += [job for job in users if job not in row["readers"]]
+            continue
+        others.append(
+            {
+                "kind": "file",
+                "name": name,
+                "path": path,
+                "area": f.area,
+                "file": f.name,
+                "files": 1,
+                "size_bytes": f.size_bytes,
+                "modified": f.modified,
+                "readers": users,
+            }
+        )
+    by_name = lambda row: row["name"].casefold()  # noqa: E731
+    top = [dirs[area] for area in compute_files.AREAS if area in dirs] if not folder else []
+    return top or sorted(dirs.values(), key=by_name) + sorted(others, key=by_name)
+
+
+@router.get("/projects/{project_id}/compute/{job_id}/files")
+def job_files_page(
+    request: Request,
+    project_id: uuid.UUID,
+    job_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],  # it shows and signs the job's files
+    path: str = "",
+):
+    """A job's stored files a folder at a time (`?path=checkpoints/step-100`), to download, or to tick and delete."""
+    _require_compute()
+    project = _project(db_session, actor, project_id)
+    job = _job(db_session, project, job_id)
+    compute_files.require_read(actor, project)
+    folder = path.strip("/")
+    files, files_error = [], False
+    try:
+        files = compute_files.list_files(get_compute_store(), actor, job=job)
+    except StorageError:
+        files_error = True
+    can_delete = compute_files.can_delete(actor, project) and bool(files)
+    blocked = (compute_files.not_yet(job) or compute_files.finished_note(project)) if can_delete else None
+    # An admin may tick anything, with a reason; the team only what no rule keeps.
+    selectable = can_delete and (blocked is None or actor.is_admin)
+    readers = compute_files.readers(db_session, job, files) if selectable else {}
+    rows = _job_file_rows(files, folder, readers)
+    parts = folder.split("/") if folder else []
+    crumbs = [{"name": part, "path": "/".join(parts[: i + 1])} for i, part in enumerate(parts)]
+    return templates.TemplateResponse(
+        request,
+        "compute/job_files.html",
+        {
+            "project": project,
+            "job": job,
+            "folder": folder,
+            "crumbs": crumbs,
+            "rows": rows[:JOB_FILE_ROWS_SHOWN],
+            "more": max(0, len(rows) - JOB_FILE_ROWS_SHOWN),
+            "file_count": len(files),
+            "stored_bytes": sum(f.size_bytes for f in files),
+            "files_error": files_error,
+            "can_delete": can_delete,
+            "selectable": selectable,
+            "can_override": actor.is_admin,
+            "delete_blocked": blocked,
+            "files_deleted": compute_files.deletion(db_session, job),
+            "started_from_this": compute_files.started_from(db_session, job)
+            if selectable and job.kind is ComputeJobKind.JOB
+            else [],
+            "archive_note": _archive_note(db_session, job),
+            "download_url": f"/projects/{project.id}/compute/{job.id}/downloads",
+            "download_name": _file_name(job.name, job.id),
+            "download_kinds": [area for area in compute_files.AREAS if any(f.area == area for f in files)],
+        },
+    )
+
+
+@router.post("/projects/{project_id}/compute/{job_id}/files/delete", dependencies=[Depends(verify_csrf_token)])
+def delete_job_files(
+    request: Request,
+    project_id: uuid.UUID,
+    job_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    areas: Annotated[list[str], Form()] = [],  # noqa: B006 - FastAPI copies a form default
+    paths: Annotated[list[str], Form()] = [],  # noqa: B006
+    folder: Annotated[str | None, Form()] = None,  # posted from the files page: go back to that folder
+    confirm: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",  # an admin's, to delete whatever the rules say
+):
+    """Delete a finished job's outputs, checkpoints and logs: whole kinds from the job page (`areas`), or the files and
+    folders ticked on its files page (`paths`). `compute_files.delete_files` has the rules."""
+    _require_compute()
+    project = _project(db_session, actor, project_id)
+    job = _job(db_session, project, job_id)
+    if folder is None:
+        back = f"/projects/{project.id}/compute/{job.id}#files"
+    else:
+        back = f"/projects/{project.id}/compute/{job.id}/files" + (
+            f"?path={url_quote(folder.strip('/'))}" if folder else ""
+        )
+    if not areas and not paths:
+        flash(request, "Choose which of its files to delete.", "error")
+        return RedirectResponse(back, status_code=303)
+    if confirm != "on":
+        flash(request, "Tick the box to confirm, then delete.", "error")
+        return RedirectResponse(back, status_code=303)
+    try:
+        gone = compute_files.delete_files(
+            db_session,
+            get_compute_store(),
+            actor,
+            job=job,
+            areas=areas or None,
+            paths=paths or None,
+            reason=reason if actor.is_admin else None,
+            now=datetime.now(UTC),
+        )
+    except (InvalidState, ValidationFailed) as exc:
+        db_session.rollback()
+        message = exc.message if isinstance(exc, InvalidState) else "; ".join(exc.errors.values())
+        flash(request, message, "error")
+        return RedirectResponse(back, status_code=303)
+    db_session.commit()
+    noun = "file" if gone.files == 1 else "files"
+    flash(request, f"Deleted {gone.files:,} stored {noun} ({format_size(gone.bytes)}) of {job.whole.name}.", "success")
+    return RedirectResponse(back, status_code=303)
 
 
 @router.get("/projects/{project_id}/compute/{job_id}/metrics.csv")
@@ -1476,6 +1721,7 @@ def project_files_page(
             "project": project,
             "files": files,
             "is_team": _is_team(actor, project),
+            "is_admin": actor.is_admin,
             "areas": project_files.JOB_AREAS,
             "finished_files_days": compute_settings.org_limits(db_session).finished_files_days,
             # The notice for a project still going, and for one that finished: only a completed one is archived.
@@ -1535,6 +1781,7 @@ def workspace_page(
             "files_error": files_error,
             "can_continue": _is_team(actor, project) and actor.is_member,
             "can_delete": _is_team(actor, project) or actor.is_admin,
+            "is_admin": actor.is_admin,
             "download_url": f"/projects/{project.id}/files/workspaces/{workspace.id}/downloads",
             "download_name": _file_name(workspace.name, workspace.id),
         },
@@ -1602,6 +1849,7 @@ def delete_workspace(
     db_session: Annotated[Session, Depends(get_session)],
     actor: Annotated[Actor, Depends(fresh_actor)],
     confirm: Annotated[str, Form()] = "",
+    reason: Annotated[str, Form()] = "",  # an admin's, to delete one that a box holds
 ):
     _require_compute()
     project, workspace = _workspace(db_session, actor, project_id, workspace_id)
@@ -1610,10 +1858,17 @@ def delete_workspace(
         flash(request, "Tick the box to confirm, then delete.", "error")
         return RedirectResponse(back, status_code=303)
     try:
-        count = workspaces.delete(db_session, get_compute_store(), actor, workspace=workspace, now=datetime.now(UTC))
-    except InvalidState as exc:
+        count = workspaces.delete(
+            db_session,
+            get_compute_store(),
+            actor,
+            workspace=workspace,
+            now=datetime.now(UTC),
+            reason=reason if actor.is_admin else None,
+        )
+    except (InvalidState, ValidationFailed) as exc:
         db_session.rollback()
-        flash(request, exc.message, "error")
+        flash(request, exc.message if isinstance(exc, InvalidState) else "; ".join(exc.errors.values()), "error")
         return RedirectResponse(back, status_code=303)
     db_session.commit()
     flash(request, f"Deleted the workspace {workspace.name} ({count:,} stored files).", "success")
@@ -1621,10 +1876,17 @@ def delete_workspace(
 
 
 def _copy_page(
-    request: Request, job: ComputeJob, *, posted: dict, errors: dict[str, str], ask: str | None = None, code: int = 200
+    request: Request,
+    job: ComputeJob,
+    *,
+    posted: dict,
+    errors: dict[str, str],
+    ask: str | None = None,
+    fit_ask: machine_fit.Fit | None = None,
+    code: int = 200,
 ):
     """The form of an admin's changed copy (`krater.services.job_copies`), filled in from the job or as it was sent.
-    `ask`: what a costly data transfer needs a tick for."""
+    `ask`, `fit_ask`: what a costly data transfer, or too few machines, needs a tick for."""
     return templates.TemplateResponse(
         request,
         "compute/copy.html",
@@ -1636,6 +1898,7 @@ def _copy_page(
             "ran_before": job_copies.ran_before(job),
             "waits": job.whole.state.value == "queued",
             "transfer_warning": ask,
+            "fit_ask": fit_ask,
         },
         status_code=code,
     )
@@ -1693,7 +1956,7 @@ def copy_job(
         # Sent twice, or from an old page: the job that it would have replaced is over, and this would be one more copy.
         flash(request, "The job changed since you opened that page, so nothing was queued. Look at it again.", "error")
         return RedirectResponse(f"/projects/{project_id}/compute/{source}", status_code=303)
-    errors, ask, code = {}, None, 422
+    errors, ask, fit_ask, code = {}, None, None, 422
     try:
         changes = job_copies.Changes(
             machines=_int(posted.get("machines") or str(job.machines), "machines", "machines"),
@@ -1715,11 +1978,14 @@ def copy_job(
             weave_client=weave_client,
             confirm_restart=posted.get("confirm_restart") == "on",
             confirm_transfer_cost=posted.get("confirm_transfer_cost") == "on",
+            ask_fit=posted.get("confirm_fit") != "on",
             store=get_compute_store() if job_copies.needs_store(job, changes) else None,
             registry=registry,
         )
     except job_copies.RestartRequired as exc:
         errors = {"confirm_restart": exc.message}
+    except TooFewMachines as exc:
+        fit_ask, code = exc.fit, 200
     except ConfirmationRequired as exc:
         ask, code = exc.message, 200
     except ValidationFailed as exc:
@@ -1736,7 +2002,8 @@ def copy_job(
         flash(request, f"{summary} The team is told.", "success")
         return RedirectResponse(f"/projects/{project_id}/compute/{new.id}", status_code=303)
     db_session.rollback()
-    return _copy_page(request, db_session.get(ComputeJob, source), posted=posted, errors=errors, ask=ask, code=code)
+    job = db_session.get(ComputeJob, source)
+    return _copy_page(request, job, posted=posted, errors=errors, ask=ask, fit_ask=fit_ask, code=code)
 
 
 _ACTIONS = {

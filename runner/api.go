@@ -38,6 +38,9 @@ type StartInfo struct {
 	HeartbeatSeconds      int      `json:"heartbeat_seconds"`
 	CheckpointSyncSeconds int      `json:"checkpoint_sync_seconds"`
 	LogSyncSeconds        int      `json:"log_sync_seconds"`
+	// How long the command may take to save and end after Krater or the agent asks it to stop (a SIGTERM), before it
+	// is killed. 0 (and from an older Krater): stopWait. A sooner moment that the machine must be clear wins.
+	StopGraceSeconds int `json:"stop_grace_seconds"`
 	// With no answer from Krater for this long, stop this machine (selfstop.go).
 	SelfStopAfterSeconds int `json:"self_stop_after_seconds"`
 	// How to stop it, whatever the provider (nil from an older Krater, which sends only the two Vast fields below).

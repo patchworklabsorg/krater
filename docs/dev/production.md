@@ -82,6 +82,13 @@ without `server_default`, or SQL with `DROP TABLE|COLUMN|CONSTRAINT|TYPE|SCHEMA|
 DROP`, `RENAME TO|COLUMN|CONSTRAINT`, a type change, `SET NOT NULL`, `TRUNCATE` or `DELETE FROM`. It does not
 check data changes or what code reads, so the rules above still need review.
 
+The old release serves while migrations run, so a migration can lose a lock to live traffic. It then lets go of its
+locks and tries again, for up to 5 minutes (`alembic/env.py`). Each migration file is one transaction. Change one busy
+table in each file: a file that changes two holds the first lock while it waits for the second.
+
+A failed deploy can leave the first migrations of a release in the database. Do not edit, renumber or delete them
+afterwards. Fix the one that failed, or add a new one.
+
 Before a release that changes or deletes data, check that the pre-deploy dump exists, or ask for a manual one:
 `sudo systemctl start krater-prod-backup` on weft. To restore, someone with skein access runs `pg_restore --clean
 --schema=krater` from that dump.
@@ -159,8 +166,8 @@ order, before going back to a release without the import worker:
 them. Such a release doesn't know that a job runs a definition file. It reads the file's label as an image name.
 
 1. Set `KRATER_COMPUTE_DEFINITION_FILES=false` for the portal and every worker, and restart them. The build tickets stop
-   working. With automatic builds, the worker then deletes their machines within a few minutes. Check in Azure that no
-   resource group that starts with `build-` is left: the older release doesn't know them.
+   working. With automatic builds, the worker then deletes their machines within a few minutes. Check in Azure that
+   nothing whose name starts with `build-` is left in the Krater's resource group: the older release doesn't know them.
 2. Leave every compute provider on, and wait for one pass of the scheduler (it runs each minute). It fails each queued
    job on a definition file, and the team sees why. It doesn't reach a job that waits for a funding hold or for its
    team's verification: cancel each queued job on a definition file that is left.
@@ -289,8 +296,9 @@ itself starts at boot. `migrate` runs once per `up` and is safe to re-run.
 
 The worker posts to `KRATER_SLACK_ALERTS_CHANNEL_ID` when something keeps failing: Quilt delivery, Stash archiving,
 Slack tasks, draft reminders, the compute scheduler, spend reconciliation, background jobs ending in errors, stuck waiting or cut off
-by a worker that died, prices not refreshed for two days, or storage that doesn't take writes
-(`krater/services/ops_alerts.py`). It posts again every 6 hours while a problem lasts, and once when it clears, with how
+by a worker that died, prices not refreshed for two days, storage that doesn't take writes, or partner machines that stopped polling
+(`krater/services/ops_alerts.py`). It posts again every 6 hours while a problem lasts (once a day for partner
+machines), and once when it clears, with how
 long it lasted. Each failure names its root cause (`krater/net_errors.py`) and is kept for 14 days
 (`ops_alert_failures`) for the Problems card on `/admin/compute`.
 

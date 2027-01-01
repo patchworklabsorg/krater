@@ -42,6 +42,11 @@ class ResultArchive(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     archived_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     removed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
+    # What Stash has of this archive (`krater.stash.results`), and the retries. Only that module writes them.
+    stash_record: Mapped[str | None] = mapped_column(sa.String(16), nullable=True)
+    stash_attempts: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0, server_default="0")
+    stash_next_attempt_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True), nullable=True)
+    stash_last_error: Mapped[str | None] = mapped_column(sa.Text, nullable=True)
 
     project: Mapped[Project] = relationship()
 

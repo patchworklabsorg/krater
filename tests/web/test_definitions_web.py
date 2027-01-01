@@ -563,7 +563,7 @@ def test_an_admins_approval_starts_the_build_and_the_page_follows_it(
     assert client.post("/build/v1/progress", headers=headers, json={"stage": "building"}).status_code == 403
     worker_app.definition_build_machines(0)
     azure.fake.settle()
-    assert azure.fake.groups == {}
+    assert azure.fake.live() == []
 
 
 def test_a_machines_failure_is_on_the_page_in_kraters_words(
@@ -615,7 +615,7 @@ def test_a_build_that_cant_start_says_why(
     db_session.expire_all()
 
     assert "know how big the storage for images is" in client.get(_url(definition)).text
-    assert azure.fake.groups == {}
+    assert azure.fake.live() == []
 
 
 def test_a_waiting_build_becomes_the_admins_own_once_krater_builds_by_hand_again(

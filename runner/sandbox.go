@@ -45,6 +45,9 @@ type StopRequest struct {
 	Shared bool
 	// When the machine must be clear: the last uploads end before it. Zero: no such moment.
 	By time.Time
+	// The job may have its grace (StartInfo.StopGraceSeconds): the agent asked, because Krater did or the partner uses
+	// the machine, and By is only the agent's own time for the stop, not a moment the machine must be clear.
+	Grace bool
 }
 
 // Exit codes of the runner where a machine's agent started it. The agent reads them; Krater never sees them as a

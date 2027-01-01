@@ -189,6 +189,10 @@ class MovingProvider(ComputeProvider, Protocol):
         """Whether the machine has this SIF already."""
         ...
 
+    def machines_with_image(self, sha256: str) -> set[str]:
+        """All machines that have it."""
+        ...
+
 
 #: The longest max runtime a job may ask for, unless its provider or an admin says otherwise: a week.
 DEFAULT_MAX_RUNTIME_MINUTES = 7 * 24 * 60

@@ -187,7 +187,8 @@ unlimited free compute and grant reports can say what it was worth.
 An agent on each partner machine polls `POST /partner/v1/poll` every 30 seconds, or more often when Krater says so
 (`poll_seconds`), with its machine's own token in `Authorization: Bearer` ("Tokens" below). Nothing connects into the
 partner's network. The site's machines connect to each other for a cluster ([clusters.md](clusters.md)) and, if an admin
-turns it on, to pass models on ([models.md](models.md#between-the-machines-of-a-site)). This section is the contract between Krater and an agent. "The machine agent" below describes the one that we have.
+turns it on, to pass models and images on ([models.md](models.md#between-the-machines-of-a-site)): then the site must
+allow one TCP port between its machines. This section is the contract between Krater and an agent. "The machine agent" below describes the one that we have.
 
 **What a machine must reach.** The agent and the runner need outbound HTTPS and DNS from the machine, and nothing
 inbound from outside the site:
@@ -243,9 +244,9 @@ The request:
   images that are whole on its disk.
 - `relays` (optional) is how many servers of the relay the machine's configuration names. Left out: one.
 - `fetches_models` (optional) is `true` when the agent can download a model in advance and gives jobs shared folders.
-- `shares_models` (optional) is `true` when the agent can pass models on to the site's other machines. Once the answer has
+- `shares_models` (optional) is `true` when the agent can pass models on to the site's other machines, and from 1.9.0 images. Once the answer has
   `share`, the agent listens on that TCP port and says how in `share`: `port`, `cert` (its certificate's sha256), `key` (for
-  tickets), its private `addresses` as for clusters, and the ids of its `files`, of those that are `coming`, and of the `idle` ones, which no job uses and it can delete. Krater
+  tickets), its private `addresses` as for clusters, and the ids of its `files` (an image has the sha256 of `image/<its sha256>`), of those that are `coming`, and of the `idle` ones, which no job uses and it can delete. Krater
   shows the key and the addresses nowhere.
 - `loan` (optional) says where a machine is that Krater can lend to staging (["Shared with staging"](#shared-with-staging)):
   `home`, `leaving` (its own jobs still save), `lent` or `returning`. Only at `home` can it be `available`.
@@ -295,7 +296,7 @@ The answer:
   only the first ("More than one server for the relay" below).
 - `prefetch_model` is a model that a waiting job of `project` will probably need here, or `null`. The agent puts its
   large files into that project's shared folder ([models.md](models.md#while-a-job-waits)). The links last an hour.
-- `share` is `{"port": 21099}` while the machine should pass models on to the site's others, or `null`: then it closes
+- `share` is `{"port": 21099}` while the machine should pass models and images on to the site's others, or `null`: then it closes
   the port.
 - `models` in a job are the files of its public model that may be in the machine's store. An older agent ignores it.
 - `forget_files` are ids of `idle` files that other machines of the site have too ([models.md](models.md#stored-once)). The
@@ -363,11 +364,14 @@ A partner machine runs a job from one SIF file, which Krater builds and keeps in
 - Whoever has the link can read a private image until it expires. Krater never stores or logs it, and the agent must
   not either. Only the machine that has the live job gets it, and those named in advance (below). No storage key ever
   goes to a machine.
-- **In advance.** Up to two machines that would replace one of a running cluster
-  ([clusters.md](clusters.md#the-image-in-advance)) also get the image, before they have the job: `prefetch` names its
+- **In advance.** Up to two machines that would replace one of a running cluster, the machine that a job moves to, and one
+  machine for a queued job ([clusters.md](clusters.md#the-image-in-advance)) also get the image, before they have the job: `prefetch` names its
   `sha256`, `bytes` and a `url` that works for 5 minutes. Krater sends it only while the machine is available, its
   site's window is open and its poll reported `images` without this one, with a new link each time. On the machine only
   the agent's own account can read the file, and it goes like any other image that no job needs.
+- **From another machine.** While the site's machines pass files on, the agent first asks `POST /partner/v1/source` with
+  `{"image": "<sha256>", "failed": []}`. The answer names a machine that has the image, or `{"from": null}` for the link
+  ([models.md](models.md#images)). `failed` are machines that it can't have it from.
 - **An older agent** reports no `images` and no `clusters`, and ignores the fields that it doesn't know. So it gets no
   image in advance and keeps no checkpoint copies. Its cluster jobs still run, and can get copies from other machines.
 - `sif` is `null` when Krater has no SIF for the job. The agent then reports `interrupted`.
@@ -547,6 +551,32 @@ must cancel the old one and approve that. If the file is there and can't be read
 disk is split between them. The agent keeps the order of the GPUs in `machines.json`, because Krater names a GPU by its
 position. If a GPU stops answering, the machine is not available until it is back. A driver that hangs counts the same,
 and polls and stops go on without it.
+
+### Before a job is queued
+
+`krater.partner.fit` counts the machines that can run a job and says what keeps the others out, before it is queued
+(`krater.services.machine_fit`). It makes the scheduler's own search (`offers.shape_query`) and asks the scheduler's own
+functions which machines can take the job now, so the two can't disagree. Each other machine has one reason:
+
+| `fit` in the API | Meaning | Can run it as it is |
+| --- | --- | --- |
+| `ready` | free now | yes |
+| `busy` | its GPUs are taken, or the jobs there have the disk, or production may take it back from staging | later |
+| `resting` | the partner uses it, its hours are over, it is lent for a fixed time, or a job failed there a short while ago | later |
+| `disk` | nothing runs there, and its disk is too small | no |
+| `closed` | it says that it takes no new jobs, or it gets no cluster work until an admin says so | no |
+| `offline` | silent for over 2 minutes. After 7 days it isn't counted at all | no |
+| `unsuited` | not the GPUs, their memory or the CUDA version | no |
+
+- **A cluster** never runs across sites, so the counts are those of the one site that serves it best. The text doesn't say
+  so to the team.
+- **Too few.** When fewer machines can run it, now or later, than it needs (`can_start` is false), the web form asks for a
+  tick (`TooFewMachines`). The API never asks: it queues the job and says so in `fit`.
+- **A smaller disk** is suggested only when the same count, made again with it, is higher (for a cluster: high enough),
+  and when it holds the job's model, inputs and checkpoints with 10 GB to spare, and its image. A machine that lately had no room for a job
+  is left out: how much would fit there isn't known.
+- **What it can't see:** the jobs ahead in the queue, and machines that are kept free for a cluster.
+- A page shows the names of machines to admins only. The API has only the counts, for everybody.
 
 ### Checkpoint copies and images in advance
 
@@ -799,6 +829,8 @@ each machine. The notional value is what the rental accrued at its stored rate.
   (`krater.services.partner_usage.clear`). It goes only by what happened before: if a job fails there again, the 6 hours
   start again. It can't give a job a machine that has too little free disk by its own account, isn't approved, or is
   taken back by the partner.
+- **A machine that isn't polling** shows since when, and how many jobs it had at its last poll. The alerts channel
+  hears of it too: see "A machine that stops polling" below.
 - **The grant report** is `/admin/compute/partner?format=csv`: GPU-hours and notional value per month, totals only,
   with no site codes. `&by=site` splits it by site code. Keep that one inside Patchwork: it shows how many partners
   there are. Each row is rounded on its own (GPU-hours to 0.1, the value up to a cent), so the rows of a month may not
@@ -857,3 +889,27 @@ once" (step 12) doesn't count a cluster's machines.
 
 To turn it off, set the site's `"ended": true`, or take `partner` out of `KRATER_COMPUTE_PROVIDERS` once no partner job
 is running.
+
+## A machine that stops polling
+
+`krater.services.partner_silence` tells admins, in the ops alerts (`krater.services.ops_alerts`), when a machine hasn't
+polled for 15 minutes, and when it is back. An admin changes the 15 minutes on `/admin/compute` (10 to 1440).
+
+- **One message for all that stop together.** Machines whose silence began at most 5 minutes later join it. If it is a
+  whole site, it says so: that is most likely the site's network. Another machine that goes silent later gets a message
+  of its own. While machines stay silent, admins hear once a day.
+- **Back** means that it polled again for 15 minutes. A machine that went silent three times in 24 hours counts as back
+  only after 6 hours, so one that comes and goes sends no stream of messages.
+- **Not when Krater was the cause.** The worker opens no alert before agents could reach Krater for 10 minutes without a
+  break: after a start of the worker, which each deploy restarts, after a gap in its own checks, and while Krater's network
+  check fails (`krater.services.network_watch`). Where `KRATER_EDGE_PING_EXPECTED` is off, it doesn't notice that only
+  the portal was down, and that can give one message for all machines.
+- **Not for a machine that is away on purpose:** its last poll said that Krater can't use it, the site's window is closed
+  (silence counts from its start), its token was cancelled, or its site has ended. A machine that is lent to staging
+  still polls here, so its silence counts.
+- **Not on a staging whose machines are lent** (`KRATER_COMPUTE_PARTNER_USE=testing`): they stop polling there after
+  each loan.
+
+**What a poll can't say.** `available: false` is all the agent says when the partner pauses or uses the machine, and also
+when a GPU is lost, the escape test failed or the relay is away. So a machine that has such a fault first, and then goes
+silent, gives no alert. An agent that a person stops says no goodbye: that looks like a fault, and gives one.

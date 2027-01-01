@@ -6,9 +6,12 @@ import json
 import uuid
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
 
 from krater.config import get_settings
+from krater.models import AuditEvent
+from krater.services import compute_inputs
 from krater.storage import FakeObjectStore
 from tests.conftest import ADMIN_SUB, MEMBER_SUB, OTHER_MEMBER_SUB, REVIEWER_SUB, get_csrf_token
 
@@ -144,12 +147,14 @@ def test_who_sees_and_changes_inputs(client: TestClient, login_as, project, stor
     base = f"/projects/{project.id}/inputs"
     _stored(store, project, "a.csv")
 
-    for sub in (REVIEWER_SUB, ADMIN_SUB):  # they look, and only the team changes
+    for sub in (REVIEWER_SUB, ADMIN_SUB):  # they look, and only the team changes (an admin may delete: below)
         login_as(sub)
         page = client.get(base).text
-        assert "a.csv" in page and "data-input-upload" not in page and f"{base}/delete" not in page
+        assert "a.csv" in page and "data-input-upload" not in page
+        assert (f"{base}/delete" in page) is (sub == ADMIN_SUB)
         assert _begin(client, base, [{"name": "x", "size": 1}]).status_code == 403
-        client.post(f"{base}/delete", data={"name": "a.csv", "csrf_token": _token(client, "/")})
+    login_as(REVIEWER_SUB)
+    client.post(f"{base}/delete", data={"name": "a.csv", "csrf_token": _token(client, "/")})
     login_as(OTHER_MEMBER_SUB)
     assert client.get(base).status_code == 404 and client.get(f"{base}/stored").status_code == 404
     assert _begin(client, base, [{"name": "x", "size": 1}]).status_code == 404
@@ -163,3 +168,18 @@ def test_no_page_without_compute_or_a_project(client: TestClient, project, store
     assert client.get(f"/projects/{uuid.uuid4()}/inputs").status_code == 404
     monkeypatch.setattr(get_settings(), "compute_mode", "off")
     assert client.get(f"/projects/{project.id}/inputs").status_code == 404
+
+
+def test_an_admin_deletes_a_teams_input_on_the_record(client: TestClient, login_as, project, store, db_session) -> None:
+    base = f"/projects/{project.id}/inputs"
+    _stored(store, project, "a.csv")
+    _stored(store, project, "b.csv")
+    login_as(ADMIN_SUB)
+
+    client.post(f"{base}/delete", data={"name": "a.csv", "csrf_token": _token(client, "/")})
+
+    assert [item.key for item in store.list_prefix("projects/")] == [f"projects/{project.id}/inputs/b.csv"]
+    event = db_session.scalars(
+        sa.select(AuditEvent).where(AuditEvent.action == compute_inputs.AUDIT_INPUT_DELETED)
+    ).one()
+    assert event.payload == {"name": "a.csv", "objects": 1, "paths": ["a.csv"]}

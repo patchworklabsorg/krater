@@ -74,9 +74,13 @@ class World:
         )
 
     def refs(self) -> list[str]:
-        """The machines that Azure still has, once it has finished what it does."""
+        """The machines that Azure still has anything of (a VM, a disk, an IP ...), once it has finished what it does
+        and the build task's listings have cleaned up after destroyed ones."""
+        for _ in range(4):
+            self.azure.settle()
+            self.machines.machines()  # the listing each build pass starts with
         self.azure.settle()
-        return sorted(self.azure.groups)
+        return self.azure.left()
 
     def script(self, build) -> str:
         self.azure.settle()
@@ -236,7 +240,7 @@ def _waits(db_session, world, definition, text: str) -> None:
     result = world.run(6)
     db_session.refresh(definition)
     assert result.started == 0 and text in definition.build_wait, definition.build_wait
-    assert definition.build_wanted_at is not None and world.azure.groups == {}
+    assert definition.build_wanted_at is not None and world.azure.live() == []
 
 
 def test_a_build_waits_for_each_gate_says_why_and_starts_when_it_opens(
@@ -276,7 +280,7 @@ def test_a_build_nobody_may_start_any_more_is_dropped_with_the_reason(
     db_session.commit()
     world.run()
     assert approved.build_wanted_at is None and "completed" in approved.build_wait
-    assert world.azure.groups == {}
+    assert world.azure.live() == []
 
 
 def test_an_admin_can_take_a_waiting_build_back(db_session, admin, member, world, approved) -> None:
@@ -490,9 +494,9 @@ def test_a_build_in_the_jobs_subscription_gets_no_credential(db_session, world, 
 
 def test_a_machine_krater_doesnt_know_goes_and_others_stay(db_session, world, approved) -> None:
     build = _started(db_session, world, approved)
-    world.azure.make_group(f"{PREFIX}0123456789ab-1")
-    world.azure.make_group("build-another-krater-1")
-    world.azure.make_group("krater-test-job-1")
+    world.azure.make_record(f"{PREFIX}0123456789ab-1")
+    world.azure.make_record("build-another-krater-1")
+    world.azure.make_record("krater-test-job-1")
 
     assert world.run().destroyed == [f"{PREFIX}0123456789ab-1"]
     assert world.refs() == sorted([build.builder_ref, "build-another-krater-1", "krater-test-job-1"])
@@ -523,7 +527,7 @@ def test_nothing_is_rented_while_krater_cant_see_its_machines(db_session, world,
     monkeypatch.setattr(world.machines, "machines", fails)
     with pytest.raises(ProviderError):
         world.run()
-    assert world.azure.groups == {} and approved.build_wanted_at is not None
+    assert world.azure.live() == [] and approved.build_wanted_at is not None
 
 
 def test_a_funding_hold_ends_the_machine_and_the_build_starts_again_after_it(
@@ -671,7 +675,7 @@ def test_the_monthly_limit_holds_new_builds_and_new_machines(db_session, admin, 
     world.run(compute_build_monthly_limit_cents=230)
     build = _build(db_session, approved)
     assert build.builder_ref is None and "This month's limit" in auto_build.describe(build)
-    assert world.azure.groups == {}
+    assert world.azure.live() == []
 
     world.run(compute_build_monthly_limit_cents=240)
     assert build.builder_ref is not None
@@ -746,6 +750,7 @@ def test_builds_need_a_subscription_of_their_own(tmp_path, caplog) -> None:
         azure_build_credentials_file=str(builds),
         compute_definition_builder="azure",
         compute_label_prefix="krater-prod-",
+        azure_resource_group="rg-ganymede-prod",
         azure_regions="eastus2",
         azure_build_regions="westus3",
     )
@@ -758,6 +763,11 @@ def test_builds_need_a_subscription_of_their_own(tmp_path, caplog) -> None:
     # What is left there still goes once Krater builds by hand again.
     assert providers.build_machines(settings.model_copy(update={"compute_definition_builder": "by_hand"}))
     assert providers.build_machines(settings.model_copy(update={"azure_build_credentials_file": ""})) is None
+    # The jobs' resource group, unless builds have one of their own; with none at all, no builds.
+    assert machines._client.resource_group == "rg-ganymede-prod"
+    own = settings.model_copy(update={"azure_build_resource_group": "rg-builds"})
+    assert providers.build_machines(own)._client.resource_group == "rg-builds"
+    assert providers.build_machines(settings.model_copy(update={"azure_resource_group": ""})) is None
 
 
 def test_the_fake_builds_only_where_it_may(monkeypatch) -> None:

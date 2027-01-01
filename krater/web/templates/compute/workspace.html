@@ -77,13 +77,24 @@
 {% if can_delete %}
   <section class="card" id="delete">
     <div class="card-head"><h2>Delete this workspace</h2></div>
-    {% if holder %}
+    {% if holder and not is_admin %}
       <p class="muted">The box {{ holder.name }} uses it. End that box first, then delete it here.</p>
     {% else %}
+      {% if holder %}
+        <p class="notice notice--warn">The box {{ holder.name }} uses it. As an admin you can delete it anyway, with a
+          reason: the box then can't save /workspace any more, and loses what it hasn't saved.</p>
+      {% endif %}
       <p class="muted">Deletes its {{ "{:,}".format(file_count) }} files ({{ stored_bytes | filesize }}) from Krater's
         storage for good, which frees the project's storage. Download anything you want to keep first.</p>
       <form method="post" action="/projects/{{ project.id }}/files/workspaces/{{ workspace.id }}/delete" class="form">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        {% if holder %}
+          <div class="field">
+            <label class="field-label" for="delete-reason">Reason</label>
+            <input id="delete-reason" type="text" name="reason" maxlength="1000" required>
+            <p class="field-hint">Recorded with the delete in Krater's audit log.</p>
+          </div>
+        {% endif %}
         <label class="choice"><input type="checkbox" name="confirm" required> I understand its files can't be brought back</label>
         <button type="submit" class="button button--danger">Delete workspace</button>
       </form>

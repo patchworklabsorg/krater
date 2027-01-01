@@ -154,11 +154,13 @@ func runInBox(folder string, spec *JobSpec, cfg Config, box *apptainerBox) int {
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT)
 	go func() {
 		<-signals
-		end := time.Now().Add(stopLead)
+		// The agent's time for a stop is stopLead. When the machine must be clear sooner than that, the job has no
+		// time for its grace; otherwise it may have it within stopLead (killBy).
+		end, grace := time.Now().Add(stopLead), true
 		if by, err := readDeadline(deadline); err == nil && by.Before(end) {
-			end = by
+			end, grace = by, false
 		}
-		stop(StopRequest{Why: "stopping the command: this machine is needed", Interrupted: true, By: end})
+		stop(StopRequest{Why: "stopping the command: this machine is needed", Interrupted: true, By: end, Grace: grace})
 	}()
 	go watchDeadline(deadline, stop)
 

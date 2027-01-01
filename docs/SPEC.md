@@ -440,7 +440,8 @@ once a week (`krater.services.draft_reminders`, issue #126). It is **off** until
 7. **Progress updates and top-ups.** While a project is approved (or its completion is in review) its team posts
    progress updates (`project_updates`, Markdown): the team, reviewers and admins read them on the project page, and
    Krater posts each to the project's channel (from the worker, and the periodic Slack job posts any it missed for 3
-   days). Each records the ceiling, the spend and the jobs and boxes started since the previous update. A **top-up
+   days). An update can list published work (`links`: datasets, models, demos), and Stash copies each one again every
+   time an update lists it (`docs/stash-integration.md`). Each records the ceiling, the spend and the jobs and boxes started since the previous update. A **top-up
    request** is an update with an amount and a reason (the progress is optional, though that's what it's for): it
    opens and submits an amendment with the approved answers unchanged and a new total of the ceiling plus the amount
    (`revision_id`), so it is reviewed and granted exactly like an amendment (step 6), with the reason and progress
@@ -492,7 +493,8 @@ Krater no longer takes it out of a reviewer channel: an admin does that in Slack
 
 **Admin alerts channel:** the worker posts there when something behind the portal keeps failing (Quilt delivery,
 Slack tasks, the compute scheduler, background jobs ending in errors or stuck, prices not refreshed, storage
-that takes no writes), again every 6 hours while it lasts, and when it clears (`krater.services.ops_alerts`). A dead
+that takes no writes, partner machines that stopped polling), again every 6 hours while it lasts (once a day for partner
+machines), and when it clears (`krater.services.ops_alerts`). A dead
 worker can't post: `/healthz/worker` answers 503 once its heartbeat is 5 minutes old, for an uptime check outside Krater.
 
 **Master feed channel:** one top-level post per new submission, for visibility across Ganymede. It carries no decisions.
@@ -628,6 +630,15 @@ served publicly.
 - **Files of another job** (added Dec 25, 2026; [compute/runner.md](compute/runner.md)). A finished job's outputs and
   checkpoints can be inputs of a later job, and a job on one machine can start from another one's checkpoints. Both only
   within one project. The earlier job's files stay as they are, and use no storage quota a second time.
+- **Deleting a job's files** (added Dec 30, 2026; [guides/compute-jobs.md](guides/compute-jobs.md#delete-job-files)).
+  The team, or an admin, can delete a finished job's outputs, checkpoints and logs, all, by kind, or file by file and
+  folder by folder, while the project
+  goes on: never while a job still to finish reads them or its machine may still upload, and not once the project has
+  finished (its files then stay until their deletion date, if there is one). Each delete is in the audit log.
+  **Admins can delete any project's files no matter what** (decided Dec 30, 2026: admins are all powerful): job files,
+  inputs, workspaces and uploaded SIFs, past every rule above, a box holding its workspace and a job using a SIF. Where
+  a rule would stop the team, the admin gives a reason, which the audit event keeps with the rules set aside. A box
+  whose workspace an admin deleted can't save it any more. Krater's own short hold on a SIF it is reading still waits.
 - **Partner machines' use** (decided Dec 23, 2026). A partner machine's agent reports the machine's own CPU, memory,
   disk, network and GPU use, and nothing while the partner uses the machine or outside the site's hours. Admins see the newest figures and charts of
   the last 24 hours, one reading per 5 minutes, deleted with job metrics. Admins also see on a cluster job's page how

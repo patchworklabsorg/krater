@@ -43,6 +43,7 @@ from krater.services import (
     job_copies,
     job_costs,
     job_moves,
+    machine_fit,
     model_requests,
     people,
     price_history,
@@ -51,6 +52,7 @@ from krater.services import (
     project_updates,
     provider_settings,
     saved_files,
+    sweeps,
     teams,
     workspaces,
 )
@@ -239,6 +241,8 @@ def _job_json(job: ComputeJob, *, detail: bool = False, session: Session | None 
                     for row in job.cluster.members
                 ],
             }
+        # While it waits for its model or image: how many machines can run it (`krater.services.machine_fit`).
+        data["fit"] = _fit_json(machine_fit.of_waiting(session, job, now=datetime.now(UTC)))
         why_not = job_shell.why_not_now(session, job, now=datetime.now(UTC))
         # Whether a shell can open in it now (`POST /jobs/{id}/shell`), and else why not.
         data["shell"] = {"ready": why_not is None, "why_not": why_not}
@@ -373,6 +377,11 @@ def _estimate_json(session: Session, project: Project, shape, *, inputs_bytes: i
         inputs_bytes=inputs_bytes,
     )
     return {**estimate.as_json(), "summary": estimate.summary()}
+
+
+def _fit_json(fit: machine_fit.Fit | None) -> dict | None:
+    """Counts only: a machine's name is for admins."""
+    return None if fit is None else fit.as_json()
 
 
 def _spec(body: dict, *, session: Session, project: Project, weave_client: WeaveClient) -> JobSpec:
@@ -699,6 +708,9 @@ def submit(
     shown = {**_job_json(job), "estimate": _estimate_json(db_session, project, job)}
     # What the image's checks warn of (`krater.services.image_checks`); the job's history keeps them too.
     shown["warnings"] = list(getattr(job, "image_warnings", []))
+    # Never a question here, which would stop the scripts that submit jobs: it is queued, and this says if too few
+    # machines can run it.
+    shown["fit"] = _fit_json(getattr(job, "machine_fit", None))
     return shown
 
 
@@ -711,7 +723,8 @@ def estimate(
     registry: Annotated[Registry, Depends(get_registry)],
     body: ApiBody,
 ):
-    """What a job with this body may cost, and what its shape cost in the last day. Queues nothing."""
+    """What a job with this body may cost, what its shape cost in the last day, and how many machines can run it (`fit`,
+    on partner compute). `jobs`: how many such jobs a sweep has. Queues nothing."""
     project = _project(db_session, actor, project_id)
     if not _is_team(actor, project):
         return _error(403, "Only the project's team can run jobs on its budget.")
@@ -730,12 +743,16 @@ def estimate(
         )
         spec = replace(spec, min_cuda_major=report.min_cuda_major)
         inputs_bytes = compute_jobs.inputs_size(store, project, spec)
+        jobs, now = _int(body, "jobs", None) or 1, datetime.now(UTC)
     except ValidationFailed as exc:
         return _error(422, "Check the job's fields.", fields=exc.errors)
     except StorageError:
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
     shown = _estimate_json(db_session, project, spec, inputs_bytes=inputs_bytes)
     shown["warnings"] = report.warnings
+    jobs = max(1, min(jobs, sweeps.MAX_JOBS))
+    fit = compute_jobs.machine_fit_of(db_session, project, spec, report, files_bytes=inputs_bytes, jobs=jobs, now=now)
+    shown["fit"] = _fit_json(fit)
     fixed = provider_settings.machine_rate(db_session, spec.provider or "vast") is not None
     quote = None if fixed else live_quote.start(db_session, project, spec)
     if quote is not None:
@@ -822,11 +839,13 @@ def complete_input_upload(project_id: uuid.UUID, body: ApiBody, actor: Me, db_se
 def delete_input(project_id: uuid.UUID, name: str, actor: Me, db_session: Db):
     project = _project(db_session, actor, project_id)
     try:
-        deleted = compute_inputs.delete_input(get_compute_store(), actor, project=project, name=name)
+        deleted = compute_inputs.delete_input(db_session, get_compute_store(), actor, project=project, name=name)
     except ValidationFailed as exc:
         return _error(404, exc.errors.get("name", "No such input."))
     except StorageError:
+        db_session.rollback()
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
+    db_session.commit()
     return {"deleted": deleted}
 
 
@@ -880,6 +899,62 @@ def job_files(job_id: uuid.UUID, actor: Me, db_session: Db):
         }
     except StorageError:
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
+
+
+def _strings(body: dict, key: str) -> list[str] | None:
+    value = body.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(each, str) for each in value):
+        raise ValidationFailed({key: f"Give {key} as a list of strings."})
+    return value
+
+
+@router.post("/jobs/{job_id}/files/delete")
+def delete_job_files(job_id: uuid.UUID, actor: Me, db_session: Db, body: ApiBody):
+    """Delete some of a finished job's stored files (`krater delete-files`): `{"paths": ["outputs/model.bin",
+    "checkpoints/step-100/"]}` (a folder ends in /), or whole kinds, `{"areas": ["outputs", "checkpoints", "logs"]}`.
+    Exactly one of the two, not empty, and nothing else but an admin's `"reason"`: a body that names nothing deletes
+    nothing, never everything. Refused while a job still to finish reads any of them, unless an admin gives the reason
+    (`compute_files.delete_files`)."""
+    job = _job(db_session, actor, job_id)
+    if body is None:
+        return _error(422, 'Send a JSON object: {"paths": [...]} or {"areas": [...]}.')
+    asked = [key for key in ("paths", "areas") if key in body]
+    if len(asked) != 1 or set(body) - {"paths", "areas", "reason"}:
+        return _error(
+            422,
+            "Check which files to delete.",
+            fields={"paths": 'Send exactly one of "paths" or "areas", and nothing else but an admin\'s "reason".'},
+        )
+    reason = body.get("reason")
+    if reason is not None and not isinstance(reason, str):
+        return _error(422, "Check which files to delete.", fields={"reason": "Give the reason as a string."})
+    try:
+        values = _strings(body, asked[0])
+        if not values:
+            raise ValidationFailed({asked[0]: "Name at least one."})
+        gone = compute_files.delete_files(
+            db_session,
+            get_compute_store(),
+            actor,
+            job=job,
+            areas=values if asked[0] == "areas" else None,
+            paths=values if asked[0] == "paths" else None,
+            reason=reason,
+            now=datetime.now(UTC),
+        )
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _error(422, "Check which files to delete.", fields=exc.errors)
+    except InvalidState as exc:
+        db_session.rollback()
+        return _error(409, exc.message)
+    except StorageError:
+        db_session.rollback()
+        return _error(503, "Krater's storage didn't answer; try again in a minute.")
+    db_session.commit()
+    return {"deleted": gone.files, "bytes": gone.bytes}
 
 
 # -- Stored files and workspaces (`project_files`, `workspaces`) ---------------------------------------------------
@@ -979,14 +1054,21 @@ def workspace_files(project_id: uuid.UUID, workspace_id: uuid.UUID, actor: Me, d
 
 
 @router.delete("/projects/{project_id}/workspaces/{workspace_id}")
-def delete_workspace(project_id: uuid.UUID, workspace_id: uuid.UUID, actor: Me, db_session: Db):
-    """Delete a workspace and its stored files, unless a box uses it."""
+def delete_workspace(
+    project_id: uuid.UUID, workspace_id: uuid.UUID, actor: Me, db_session: Db, reason: str | None = None
+):
+    """Delete a workspace and its stored files, unless a box uses it; an admin's `?reason=` deletes it anyway."""
     try:
         _, workspace = _workspace(db_session, actor, project_id, workspace_id)
-        count = workspaces.delete(db_session, get_compute_store(), actor, workspace=workspace, now=datetime.now(UTC))
+        count = workspaces.delete(
+            db_session, get_compute_store(), actor, workspace=workspace, now=datetime.now(UTC), reason=reason
+        )
     except InvalidState as exc:
         db_session.rollback()
         return _error(409, exc.message)
+    except ValidationFailed as exc:
+        db_session.rollback()
+        return _error(422, "Check the reason.", fields=exc.errors)
     except StorageError:
         db_session.rollback()
         return _error(503, "Krater's storage didn't answer; try again in a minute.")
@@ -1002,6 +1084,7 @@ def _update_json(view: project_updates.UpdateView, names: dict) -> dict:
         "author": names.get(update.author_id, "A former team member"),
         "created_at": update.created_at.isoformat(),
         "body": update.body,
+        "links": update.links,
         "topup_cents": update.topup_cents,
         "topup_reason": update.topup_reason,
         "topup_outcome": revision.outcome.value if revision is not None else None,
@@ -1038,8 +1121,11 @@ def post_update(project_id: uuid.UUID, body: ApiBody, actor: Me, db_session: Db)
     project = _project(db_session, actor, project_id)
     if body is None or not isinstance(body.get("body"), str):
         return _error(400, 'Send a JSON object with the update as "body".')
+    links = body.get("links", [])
+    if not isinstance(links, list) or not all(isinstance(link, str) for link in links):
+        return _error(400, 'Send "links" as a list of URLs.')
     try:
-        update = project_updates.post(db_session, actor, project=project, body=body["body"])
+        update = project_updates.post(db_session, actor, project=project, body=body["body"], links=links)
     except InvalidState as exc:
         db_session.rollback()
         return _error(409, exc.message)
@@ -1211,7 +1297,8 @@ def copy_job(
     summary = copied.summary
     db_session.commit()
     after_copy(copied.job, actor, reason=reason.strip(), what=summary)
-    return {**_job_json(copied.job), "copy_of": str(job_id), "summary": summary}
+    fit = _fit_json(getattr(copied.job, "machine_fit", None))
+    return {**_job_json(copied.job), "copy_of": str(job_id), "summary": summary, "fit": fit}
 
 
 @router.post("/jobs/{job_id}/{action}")
@@ -1387,13 +1474,20 @@ def complete_sif_upload(project_id: uuid.UUID, sif_id: uuid.UUID, body: ApiBody,
 
 
 @router.delete("/projects/{project_id}/sifs/{sif_id}")
-def delete_sif(project_id: uuid.UUID, sif_id: uuid.UUID, actor: Me, db_session: Db, unfinished: bool = False):
+def delete_sif(
+    project_id: uuid.UUID,
+    sif_id: uuid.UUID,
+    actor: Me,
+    db_session: Db,
+    unfinished: bool = False,
+    reason: str | None = None,
+):
     """Delete it. With `unfinished=true` only if it isn't complete, for a client that gave up; the answer says what it
-    is now."""
+    is now. An admin's `?reason=` deletes it even while a job uses it."""
     project = _project(db_session, actor, project_id)
     upload = sif_upload.get(db_session, project, sif_id)
     try:
-        sif_upload.delete(db_session, actor, upload=upload, now=datetime.now(UTC), unfinished=unfinished)
+        sif_upload.delete(db_session, actor, upload=upload, now=datetime.now(UTC), unfinished=unfinished, reason=reason)
     except DomainError as exc:
         return _sif_refused(db_session, exc)
     db_session.commit()

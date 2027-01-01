@@ -265,20 +265,25 @@ class Settings(BaseSettings):
     lambda_timeout_seconds: float = 30.0
     # Azure, for Krater Compute's jobs with no GPU (docs/compute/azure.md). Like Vast's key, only the worker reads the
     # service principal: `azure_credentials_file` is JSON with `tenant_id`, `client_id`, `client_secret` and
-    # `subscription_id`. `azure_regions` are the regions Krater rents in. `fake` serves an in-memory Azure
-    # (`krater.azure.fake.FakeAzure`) and nothing at all in production. Used only when KRATER_COMPUTE_PROVIDERS names
-    # `azure`.
+    # `subscription_id`. `azure_resource_group` is the resource group, made by an admin, that all of this Krater's
+    # machines go in, and the only place its service principal's role reaches (docs/compute/azure.md "One resource
+    # group"): live mode without one has no Azure. `azure_regions` are the regions Krater rents in. `fake` serves an
+    # in-memory Azure (`krater.azure.fake.FakeAzure`) and nothing at all in production. Used only when
+    # KRATER_COMPUTE_PROVIDERS names `azure`.
     azure_mode: Literal["fake", "live"] = "fake"
     azure_credentials_file: str = ""
+    azure_resource_group: str = ""
     azure_regions: Annotated[list[str], NoDecode] = Field(default=["eastus2"], min_length=1)
     azure_timeout_seconds: float = 30.0
-    # The same for the machines that build definition files. `azure_build_regions` is `azure_regions` when blank.
+    # The same for the machines that build definition files. `azure_build_regions` is `azure_regions` when blank, and
+    # `azure_build_resource_group` is `azure_resource_group`: builds and jobs then share the group, told apart by label.
     # Builds are in a subscription of their own unless `azure_builds_share_jobs_subscription` is on: then Krater lets
     # them run in the jobs' one, and with `azure_build_credentials_file` blank it uses the jobs' credentials file
     # (docs/compute/azure.md "One subscription"). Off by default, so a build file that names the jobs' subscription by
     # mistake is still refused.
     azure_build_credentials_file: str = ""
     azure_build_regions: Annotated[list[str], NoDecode] = []
+    azure_build_resource_group: str = ""
     azure_builds_share_jobs_subscription: bool = False
     # Partner compute (docs/compute/partner.md): the private file of partner sites, their agent tokens' hashes and the
     # windows when their machines are free (`krater.partner.sites`). Both the portal (agents authenticate) and the

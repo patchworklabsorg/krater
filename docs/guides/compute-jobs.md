@@ -561,6 +561,29 @@ nothing queued. It shows:
   still a moment's price: the job rents what's cheapest when it starts. With several GPU models allowed, Krater rents
   the best performance per dollar, which may cost more than the cheapest. `krater submit ... --estimate` prints the
   same. If Krater is saving Vast searches for starting jobs, it says so and shows the hourly prices only.
+- **Machines**, on partner compute: how many machines can run this job, and what keeps the others out. See
+  [Can enough machines run it?](#can-enough-machines-run-it)
+
+### Can enough machines run it?
+
+On partner compute Krater knows every machine, so it can tell you before you queue the job. **Estimate the cost** and
+`krater submit ... --estimate` say, for example:
+
+> 10 machines can take this job now, but it needs 12. 2 more have too little free disk for 64 GB. 1 is offline. As it is,
+> at most 10 machines can run it, so it can't start. With 48 GB of disk, 12 could.
+
+| Words | What they mean |
+| --- | --- |
+| "can take this job now" | They fit and are free. Jobs ahead of yours in the queue still go first |
+| "busy now", "not open to jobs right now" | They can take it later, once other jobs there end or their hours begin. You only have to wait |
+| "too little free disk", "offline", "don't have the GPUs" | They can't run the job as it is. Waiting may not help |
+| "With 48 GB of disk, 12 could" | A smaller disk helps, and it still holds the model and your inputs. Krater doesn't know how much your job writes: choose it only if that fits too |
+
+- **More machines than can run it.** The form warns you and asks for a tick before it queues the job. You may queue it all
+  the same: it waits until machines come back. `krater submit` queues it and prints the warning, so your scripts go on.
+- **A sweep.** Krater also says how many of its jobs can run at once now, within your project's limit.
+- **While the model comes.** The page of a job that waits for its model or its image shows the same, and so does
+  `krater show`. You don't have to wait for the download to find out.
 
 ## Choosing a price
 
@@ -909,8 +932,44 @@ with what it cost and how long it ran.
 <a id="files"></a>
 Files stay in Krater's storage and count against the project's storage quota (`krater files <project>` shows it).
 Krater keeps no backup of them, so download what you need to keep. When the quota is full, saves of `/workspace` and
-jobs' uploads fail: delete workspaces you no longer need. Files built from your definition files count for new builds and
-for inputs you upload, and never stop a running job's uploads.
+jobs' uploads fail: delete workspaces, inputs and finished jobs' files you no longer need. Files built from your
+definition files count for new builds and for inputs you upload, and never stop a running job's uploads.
+
+<a id="delete-job-files"></a>
+**Deleting a job's files.** Once a job has finished, its team can delete its outputs, checkpoints and logs. They are
+gone for good, and the project's storage is free at once.
+
+- **Whole kinds:** **Delete files** on the job's page, or `krater delete-files <job>` (`--only checkpoints` for just
+  those; give `--only` again for another kind).
+- **Some files or folders**, such as all but the newest checkpoints: open **its files page** from the job's page. Open
+  folders to see what is in them, tick files and folders (the box at the top ticks the whole folder, and shift-click
+  ticks every box between two), then **Delete selected**. From a terminal, name them as `krater download` lays them
+  out, a folder ending in `/`, or a pattern in quotes:
+
+```bash
+krater delete-files <job> outputs/tmp/ checkpoints/step-100/ checkpoints/step-200/
+```
+
+A pattern needs quotes, and its `*` matches anything: `'checkpoints/step-1*/'` takes `step-1000/` as well as
+`step-100/`. `krater delete-files` lists what it matched before it asks, so read the list first.
+
+Krater refuses, and deletes nothing of what you chose:
+
+- while the job is queued, running or stopped: it still uploads them, or needs them to go on. Also for a few minutes
+  after it ends, until its machine is given back;
+- while a job still to finish reads any of them, through `--checkpoints-from` or an input such as `job:ID/outputs/`.
+  The files page greys those out and names the job. Delete them once that job has ended, or leave them out;
+- once the project has finished: its files stay as they are until the date its **Stored files** page gives, if it
+  gives one.
+
+Krater's admins can delete any project's files whatever these rules say, with a reason that goes in Krater's audit
+log: a job's files, inputs, workspaces (even one a box uses, which then can't save it) and uploaded SIFs (even one a
+job uses). A job that reads what they delete fails, and a running job may lose its progress.
+
+A job that started from another one's checkpoints stored only what it changed. So if you delete the first job's
+checkpoints, a job that later starts from the second one gets only the second one's part. The job's page says when
+that is so. On a job on one machine, deleting a file inside the running job doesn't free storage: the stored copy
+stays until you delete it here.
 
 **After the project ends** (completed or withdrawn), its checkpoints, outputs, logs and workspaces are deleted 30 days
 later by default, and so are the images Krater built for its jobs. The exact date is posted in the project's channel
@@ -1510,6 +1569,10 @@ everything.** The example already does this right. If you write your own, these 
 
 Don't keep checkpoints only in `$KRATER_SHARED_DIR`: a new machine doesn't have those files.
 
+When the job is cancelled or reaches a limit, each machine's command gets SIGTERM and then **2 minutes** to finish the
+step under way and write a last checkpoint, before it is killed. One that needs longer loses the work since its last
+saved step. A machine that its partner needs back at short notice gives only 30 seconds, so save often anyway.
+
 #### When something goes wrong
 
 | What you see | What to do |
@@ -1667,6 +1730,7 @@ answer so far as a checkpoint, as above: after a loss, the job reads it again an
 | Queued, "waiting on verification" | A team member isn't verified in Weave yet. The page lists who |
 | Queued for a long time | Nothing is free at your price. Check [price history](/pricing/history), accept more GPU models, raise the limit, or choose "accept offers up to my max price" |
 | Queued, "Waiting for a free machine" | Every machine that fits is busy. Jobs start by the priority that Krater's admins set, then by the longest wait |
+| "Too few machines can run it" | The job asks for more machines than there are for it now or later. The text says why: [Can enough machines run it?](#can-enough-machines-run-it) |
 | Queued, "... too little free disk" | Those machines would fit otherwise. Ask for less disk if the job can do with less, or wait until other jobs end |
 | Queued, "Waiting for budget" | Not enough budget left for an hour at your price, or other running jobs hold it. Lower the max runtime, wait for them, or ask for more |
 | Queued, "Waiting: the project is awaiting funding" | A funding hold. An admin clears it |
@@ -1689,7 +1753,7 @@ answer so far as a checkpoint, as above: after a loss, the job reads it again an
 | Packages gone after a box restart | Only `/workspace` is kept. Install into `/workspace` or into your image |
 | A stopped box is still spending | Its disk bills until it's resumed or destroyed. End it to stop that now (its workspace stays), or let Krater destroy it after 24 hours |
 | My old box's files are gone | Its workspace keeps them: continue it in a new box (**Workspace** on the form, or `--workspace`), or download it from **Stored files**. A box that ended before 18 November 2026 kept its last save too |
-| "Workspace isn't saving" on the job page | Saves are failing; the box keeps running. Usually the storage quota is full: delete old workspaces or files under **Stored files**. The box's log says why |
+| "Workspace isn't saving" on the job page | Saves are failing; the box keeps running. Usually the storage quota is full: delete old workspaces under **Stored files**, or finished jobs' files on their pages. The box's log says why |
 | Can't continue a workspace: "in use by" | Another box uses it. Stop or end that box first (both save), or tick **end that box** if it's stopped |
 | A warning about data transfer | Your estimate could cost a big share of your budget. Check the numbers before you confirm |
 | All machines stopped at once | The budget ran out. Ask for more with an amendment |

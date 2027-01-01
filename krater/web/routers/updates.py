@@ -17,12 +17,13 @@ from krater.config import get_settings
 from krater.db import get_session
 from krater.models import Project
 from krater.services import budget as budget_service
-from krater.services import demographics, grants, project_updates
+from krater.services import demographics, grants, project_updates, projects
 from krater.services.actor import Actor
 from krater.services.demographics import DemographicsCheckUnavailable, DemographicsRequired
 from krater.services.errors import InvalidState, NotFound, ValidationFailed
 from krater.weave import WeaveClient, get_weave_client
 from krater.weave.links import demographics_form_url
+from krater.web.application_form import link_lines
 from krater.web.csrf import verify_csrf_token
 from krater.web.deps import fresh_actor
 from krater.web.money import InvalidDollarAmount, parse_dollars
@@ -63,6 +64,7 @@ def _form_context(
         "posted": posted or {},
         "errors": errors or {},
         "body_max": project_updates.BODY_MAX_CHARS,
+        "max_links": projects.MAX_LINKS,
         "reason_max": project_updates.REASON_MAX_CHARS,
         # Set when Weave's demographics form is unanswered: it brings the member back to this form.
         "demographics_url": demographics_url,
@@ -99,13 +101,14 @@ def post_update(
     actor: Annotated[Actor, Depends(fresh_actor)],
     weave_client: Weave,
     body: Annotated[str, Form()] = "",
+    links: Annotated[str, Form()] = "",
     amount: Annotated[str, Form()] = "",
     reason: Annotated[str, Form()] = "",
     criteria_read: Annotated[str, Form()] = "",
     topup: Annotated[str, Form()] = "",
 ):
     project = _postable_project(db_session, actor, project_id)
-    posted = {"body": body, "amount": amount, "reason": reason}
+    posted = {"body": body, "links": links, "amount": amount, "reason": reason}
     wants_topup = topup == "1" or bool(amount.strip()) or bool(reason.strip())
 
     def _refuse(errors: dict[str, str], demographics_url: str | None = None):
@@ -122,7 +125,7 @@ def post_update(
 
     if not wants_topup:
         try:
-            update = project_updates.post(db_session, actor, project=project, body=body)
+            update = project_updates.post(db_session, actor, project=project, body=body, links=link_lines(links))
         except ValidationFailed as exc:
             return _refuse(exc.errors)
         except InvalidState as exc:
@@ -162,6 +165,7 @@ def post_update(
             amount_cents=amount_cents,
             reason=reason,
             body=body,
+            links=link_lines(links),
             criteria_read=criteria_read == "yes",
         )
     except ValidationFailed as exc:

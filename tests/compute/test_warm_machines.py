@@ -127,12 +127,12 @@ def _fetching(site: Fleet) -> dict[str, str]:
 def busy(project, submit, site) -> tuple[Fleet, str, str]:
     """Two machines, each with a job, and which of them has the longer and the shorter one."""
     _only(site, "m-01", "m-02")
+    for machine in site.machines.values():
+        machine.fetches_models = True
     longer = submit(project, model=None, max_runtime_minutes=600)
     site.run(2)
     shorter = submit(project, model=None, max_runtime_minutes=120)
     site.run(2)
-    for machine in site.machines.values():
-        machine.fetches_models = True
     return site, site.where(longer), site.where(shorter)
 
 

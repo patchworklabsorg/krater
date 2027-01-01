@@ -418,6 +418,7 @@ there, as the job can.
 - **Partner machines** (`/admin/compute/partner`): after a job fails to start on a machine, Krater keeps new jobs off it
   for 6 hours. The page says so. If the machine is fine again, press **Use this machine again** there and give a reason. That also
   lets jobs on several machines use one that they lost too often. A machine with too little free disk still gets no job.
+  A machine that is "Not polling" shows since when, and whether a job ran on it. The [alerts](#alerts) tell you too.
 - **Live compute** (`/admin/live`) lists every queued job and every machine Krater holds, on every project.
 - **Spend and storage** (`/admin/compute/overview`) shows, for the last 7 or 30 days, this month or all time, what
   each project spent, its budget left, its machines and queue, its storage against its quota, and its last check
@@ -457,7 +458,14 @@ failure of the last 24 hours, kept for 14 days. It covers:
 - compute stopped, by an admin's stop switch or a spending cap;
 - Vast charging for machines labelled as Krater's that Krater never rented;
 - the Vast account's credit under the low credit alert, or out (always on);
-- storage 80% full (when the server knows the store's size).
+- storage 80% full (when the server knows the store's size);
+- a partner's machine that hasn't polled for 15 minutes, and a note once it has polled again for 15 minutes. Machines
+  that stop together are one message, repeated once a day while they stay silent. It says since when, and whether a job
+  was on them. You hear nothing of a machine that the partner paused or uses, that is outside its site's hours, or whose
+  token you cancelled. One that comes and goes is announced at most three times a day, then only once it has polled for
+  6 hours without a break. Change the 15 minutes under **Providers** on `/admin/compute`: "Alert when a machine hasn't
+  polled for". Krater can't tell a machine that somebody switched off from one that broke: if it stays away on purpose,
+  cancel its token.
 - alastor's every-minute ping no longer reaching Krater: runners likely can't either, so Krater holds actions on
   silent machines until it's back. Only where `KRATER_EDGE_PING_EXPECTED` is on.
 

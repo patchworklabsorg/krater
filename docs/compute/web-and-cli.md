@@ -63,6 +63,8 @@ file (`krater.services.job_files`). Their tests run the command's own code on th
 | `copy`, `copy --reason`, `copy --machines`, `copy --disk`, `copy --max-runtime`, `copy --command`, `copy --command-for`, `copy --from-checkpoints`, `copy --yes` | For admins, **Start a changed copy** on a job's page: `GET /projects/{project_id}/compute/{job_id}/copy` |
 | `download`, `download --only`, `download --machine` | **Download as a ZIP file** on the job's page, or on the machine's own: `GET /projects/{project_id}/compute/{job_id}/downloads` |
 | `download --skip-existing` | Terminal only: a page can't look into the folder. Single files can be downloaded one by one |
+| `delete-files`, `delete-files --only`, `delete-files --machine`, `delete-files --reason` | **Delete files** on the job's page, or on the machine's own: `POST /projects/{project_id}/compute/{job_id}/files/delete`. Some files or folders (`delete-files <job> PATH ...`): tick them on the job's files page (`GET /projects/{project_id}/compute/{job_id}/files`), then **Delete selected**. A pattern such as `'checkpoints/step-1*/'` is terminal only: the page ticks a whole folder, or every box between two with shift-click. An admin's `--reason` is the **Reason** field both pages show admins |
+| `delete-files --yes` | Terminal only: it answers a question ahead for a script. The page has a tick box |
 | `cancel`, `end`, `stop`, `resume`, `move`, `cancel --reason`, `end --reason`, `stop --reason`, `resume --reason`, `move --reason` | `POST /projects/{project_id}/compute/{job_id}/{action}` |
 | `move --wait`, `move --machine`, `move --yes`, `move --stop` | **Move to another machine** and **Stop the move** on a running job's page: `POST /projects/{project_id}/compute/{job_id}/{action}` |
 | `ssh` | Terminal only: a box, or a running job that can have a shell, is a place to log in to with the member's own SSH key. The page of a box shows the command to copy, which needs no `krater`. The page of a job says whether one can open, and who has one open, and can end it |
@@ -78,10 +80,11 @@ file (`krater.services.job_files`). Their tests run the command's own code on th
 | `sifs list` | `GET /projects/{project_id}/sifs` |
 | `sifs upload`, `sifs upload --as` | `POST /projects/{project_id}/sifs` |
 | `sifs rm` | `POST /projects/{project_id}/sifs/{upload_id}/delete` |
+| `sifs rm --reason` | An admin's **Reason** box beside **Delete** on the SIFs page (the `reason` of `POST /projects/{project_id}/sifs/{upload_id}/delete`), needed while a job uses the file |
 | `inputs list` | `GET /projects/{project_id}/inputs` |
 | `inputs upload`, `inputs upload --as`, `inputs upload --allow-private-keys`, `inputs upload --replace` | `POST /projects/{project_id}/inputs/begin` |
 | `inputs rm` | `POST /projects/{project_id}/inputs/delete` |
-| `update`, `update --message`, `update --file` | `POST /projects/{project_id}/updates` |
+| `update`, `update --message`, `update --file`, `update --link` | `POST /projects/{project_id}/updates` |
 | `updates` | `GET /projects/{project_id}` |
 | `files` | `GET /projects/{project_id}/files` |
 | `workspaces list` | `GET /projects/{project_id}/files` |
@@ -89,4 +92,5 @@ file (`krater.services.job_files`). Their tests run the command's own code on th
 | `workspaces download --skip-existing` | Terminal only: a page can't look into the folder. Single files can be downloaded one by one |
 | `workspaces rm` | `POST /projects/{project_id}/files/workspaces/{workspace_id}/delete` |
 | `workspaces rm --yes` | Terminal only: it answers a question ahead for a script. The page has a tick box |
+| `workspaces rm --reason` | An admin's **Reason** on the workspace's page (the `reason` of `POST /projects/{project_id}/files/workspaces/{workspace_id}/delete`), shown while a box uses it |
 | `prices`, `prices --all`, `prices --gpu` | `GET /pricing/history` |

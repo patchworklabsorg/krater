@@ -27,7 +27,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from krater.azure.prices import disk_tier
-from krater.azure.types import CreateVm, group_name
+from krater.azure.types import CreateVm, check_label
 from krater.providers import vm_script
 from krater.providers.launch import Launch
 
@@ -129,7 +129,7 @@ def create_request(launch: Launch) -> CreateVm:
     if tier is None:
         raise ValueError(f"Azure has no disk for {launch.disk_gb} GB")
     return CreateVm(
-        label=group_name(launch.label),
+        label=check_label(launch.label),
         disk_gb=tier[0],
         custom_data=custom_data(job_script(launch)),
         ssh_public_key=throwaway_ssh_key(),

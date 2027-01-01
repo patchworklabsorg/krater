@@ -14,12 +14,14 @@ from sqlalchemy.orm import Session
 
 from krater.models import (
     ProjectStatus,
+    ProjectUpdate,
     StashArchive,
     StashArchiveState,
     StashEvent,
     StashFollow,
     StashFollowAction,
     StashLastArchive,
+    StashOutputArchive,
 )
 from krater.services import stash_archives, stash_events
 from krater.services.actor import Actor
@@ -328,3 +330,30 @@ def test_an_event_reads_the_last_archive_of_a_stopped_follow(
 
     assert stash.read == ["arc_last"]
     assert (last.archive_status, last.refresh_due_at) == ("partial", None)
+
+
+def test_an_event_reads_the_archive_of_published_work(
+    db_session: Session, stash: FakeStash, run: Callable[..., DeliveryResult], project, member: Actor
+) -> None:
+    update = ProjectUpdate(
+        project_id=project.id, author_id=member.user.id, ceiling_cents=0, spent_cents=0, jobs_since=0
+    )
+    db_session.add(update)
+    db_session.flush()
+    output = StashOutputArchive(
+        project_id=project.id,
+        update_id=update.id,
+        url=REPO,
+        state=StashArchiveState.ARCHIVED,
+        archive_id="arc_out",
+        archive_status="done",
+        updated_at=NOW,
+    )
+    db_session.add(output)
+    _event(db_session, "archive.finished", archive="arc_out", follow=None)
+    stash.answers["arc_out"] = (200, {"status": "partial"})
+
+    run()
+
+    assert stash.read == ["arc_out"]
+    assert (output.archive_status, output.refresh_due_at) == ("partial", None)

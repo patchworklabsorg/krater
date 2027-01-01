@@ -28,14 +28,15 @@ import (
 	"time"
 )
 
-// The machines of a site pass public models on to each other, whatever job or project they are for, so that a model comes
-// from Krater's storage about once for each site (docs/compute/models.md "Between the machines of a site"). This file is
-// the agent's part, which gives files, and sitefetch.go gets them.
+// The machines of a site pass public models and job images on to each other, whatever job or project they are for, so
+// that each comes from Krater's storage about once for each site (docs/compute/models.md "Between the machines of a
+// site"). This file is the agent's part, which gives files. sitefetch.go gets models, and imageshare.go images.
 //
 // The agent listens on the machine's private addresses only, and only while Krater says so and may use the machine. It
 // gives one thing: the kept file with the id in the request, whole or as far as it came. The request needs a ticket for
-// that id, which only Krater can make, and Krater makes tickets for files of public models only. What a job may have put
-// there in its place is the asker's to find out: it checks every block against Krater's sums.
+// that id, which only Krater can make. Krater makes tickets for files of public models, and for images (imageshare.go) only
+// for a machine that may have the image. What a job may have put there in a file's place is the asker's to find out: it
+// checks every block of a model against Krater's sums, and an image as a whole.
 
 const (
 	shareNewKey  = 30 * time.Minute // a ticket works for one to two of these
@@ -71,6 +72,7 @@ type shareOrder struct {
 type fileShare struct {
 	places func() []string // the folders whose kept files it gives
 	open   func() bool     // whether Krater may use the machine now
+	images *imageCache     // it gives these too (imageshare.go); nil: none
 
 	mu        sync.Mutex
 	orders    map[string]int // the port, by the id of the machine that Krater told: a host can poll as several
@@ -153,6 +155,9 @@ func private(address string) bool {
 
 var shareLoopback = false // for the tests
 
+// on: it listens, because Krater said so.
+func (s *fileShare) on() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.listening) > 0 }
+
 func (s *fileShare) say(format string, args ...any) {
 	if text := fmt.Sprintf(format, args...); text != s.said {
 		s.said = text
@@ -196,6 +201,10 @@ func (s *fileShare) report(addresses []localAddress) *shareReport {
 		}
 	}
 	r.Files, r.Coming = keptIDs(s.places(), 1000)
+	if s.images != nil { // first: Krater reads so many
+		whole, coming := s.images.sharedIDs(maxImages)
+		r.Files, r.Coming = append(whole, r.Files...), append(coming, r.Coming...)
+	}
 	return r
 }
 
@@ -241,7 +250,14 @@ func (s *fileShare) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var f *os.File
+	grows := func() bool { return true } // a runner may be getting it, and the agent doesn't know
 	for end := time.Now().Add(shareAppear); ; {
+		if s.images != nil {
+			if image, more := s.images.openShared(id, from, size); image != nil {
+				f, grows = image, more
+				break
+			}
+		}
 		if f = openKept(s.places(), id, from, size); f != nil {
 			break
 		}
@@ -261,6 +277,7 @@ func (s *fileShare) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	for at < size && s.open() {
 		_ = out.SetWriteDeadline(time.Now().Add(shareIdle)) // a machine that takes nothing holds no place
+		more := grows()                                     // before the read: what came until then is in it
 		n, err := io.Copy(w, io.NewSectionReader(f, at, min(size-at, 8<<20)))
 		if at += n; err != nil {
 			return
@@ -270,7 +287,7 @@ func (s *fileShare) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		_ = out.Flush()
-		if time.Since(moved) > shareIdle || !waitFor(r.Context(), shareLook) {
+		if !more || time.Since(moved) > shareIdle || !waitFor(r.Context(), shareLook) {
 			return
 		}
 	}

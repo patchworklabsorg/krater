@@ -233,6 +233,7 @@ def copy(
     weave_client: WeaveClient,
     confirm_restart: bool = False,
     confirm_transfer_cost: bool = False,
+    ask_fit: bool = False,
     store: ObjectStore | None = None,
     registry: Registry | None = None,
 ) -> Copied:
@@ -261,6 +262,7 @@ def copy(
         now=now,
         weave_client=weave_client,
         confirm_transfer_cost=confirm_transfer_cost,
+        ask_fit=ask_fit,
         store=store,
         registry=registry,
     )

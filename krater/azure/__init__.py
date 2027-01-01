@@ -55,10 +55,18 @@ def read_credentials(path: str) -> Credentials | None:
 _prices: RetailPrices | None = None
 
 
-def live_client(credentials: Credentials, *, regions: list[str], timeout_seconds: float) -> AzureClient:
+def live_client(
+    credentials: Credentials, *, resource_group: str, regions: list[str], timeout_seconds: float
+) -> AzureClient:
     global _prices
     _prices = _prices or RetailPrices()
-    return AzureClient(credentials, regions=tuple(regions), prices=_prices, timeout_seconds=timeout_seconds)
+    return AzureClient(
+        credentials,
+        resource_group=resource_group,
+        regions=tuple(regions),
+        prices=_prices,
+        timeout_seconds=timeout_seconds,
+    )
 
 
 #: The worker's client and what it was built from, so that a new secret takes effect without a restart, and the
@@ -67,8 +75,8 @@ _cached: tuple[object, AzureClient] | None = None
 
 
 def get_azure_client(settings: Settings) -> AzureClient | None:
-    """The worker's client, or `None` when Krater has no usable Azure account: live mode without credentials, or the
-    fake in production (fake machines must never land in production's tables)."""
+    """The worker's client, or `None` when Krater has no usable Azure account: live mode without credentials or
+    without a resource group, or the fake in production (fake machines must never land in production's tables)."""
     global _cached
     if settings.azure_mode == "fake":
         if settings.env == "production":
@@ -78,13 +86,21 @@ def get_azure_client(settings: Settings) -> AzureClient | None:
             _cached = (key, FakeAzure().client(regions=tuple(settings.azure_regions)))
         return _cached[1]
     credentials = read_credentials(settings.azure_credentials_file)
-    if credentials is None:
+    group = settings.azure_resource_group.strip()
+    if credentials is not None and not group:
+        logger.error("krater.azure: KRATER_AZURE_RESOURCE_GROUP is blank: Krater has no resource group to rent in")
+    if credentials is None or not group:
         _cached = None
         return None
-    key = (credentials, tuple(settings.azure_regions))
+    key = (credentials, group, tuple(settings.azure_regions))
     if _cached is None or _cached[0] != key:
         _cached = (
             key,
-            live_client(credentials, regions=settings.azure_regions, timeout_seconds=settings.azure_timeout_seconds),
+            live_client(
+                credentials,
+                resource_group=group,
+                regions=settings.azure_regions,
+                timeout_seconds=settings.azure_timeout_seconds,
+            ),
         )
     return _cached[1]

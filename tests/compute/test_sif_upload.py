@@ -264,16 +264,35 @@ def test_a_queued_job_fails_once_uploads_are_off(
 # -- Uploading -----------------------------------------------------------------------------------------------------
 
 
-def test_only_the_team_uploads_completes_and_deletes(db_session, member, admin, make_actor, allowed, store) -> None:
+def test_only_the_team_uploads_and_completes(db_session, member, admin, make_actor, allowed, store) -> None:
     upload = _begin(db_session, member, allowed, store).upload
     for actor in (admin, make_actor()):
         for act in (
             lambda actor=actor: _begin(db_session, actor, allowed, store),
             lambda actor=actor: _complete(db_session, actor, upload, store),
-            lambda actor=actor: sif_upload.delete(db_session, actor, upload=upload, now=NOW),
         ):
             with pytest.raises(NotAllowed):
                 act()
+    with pytest.raises(NotAllowed):
+        sif_upload.delete(db_session, make_actor(), upload=upload, now=NOW)
+    assert upload.state == SIF_UPLOADING
+
+
+def test_an_admin_deletes_any_teams_sif_on_the_record(db_session, member, admin, allowed, store) -> None:
+    upload = _begin(db_session, member, allowed, store).upload
+
+    sif_upload.delete(db_session, admin, upload=upload, now=NOW)
+
+    assert upload.state == SIF_DELETED and upload.error == sif_upload.DELETED_BY_ADMIN
+    event = db_session.scalars(sa.select(AuditEvent).where(AuditEvent.action == sif_upload.AUDIT_SIF_DELETED)).one()
+    assert event.payload == {"sif_id": str(upload.id), "name": upload.name} and event.reason is None
+
+
+def test_a_member_cant_give_a_reason_to_delete_a_sif(db_session, member, allowed, store) -> None:
+    upload = _begin(db_session, member, allowed, store).upload
+
+    with pytest.raises(NotAllowed):
+        sif_upload.delete(db_session, member, upload=upload, now=NOW, reason="mine")
     assert upload.state == SIF_UPLOADING
 
 
@@ -834,3 +853,19 @@ def test_an_upload_is_scanned_again_each_week_like_any_stored_image(db_session, 
     assert worker.next(idle=True) is None
     worker.now += HOUR
     assert worker.next(idle=True) is not None
+
+
+def test_an_admin_with_a_reason_deletes_a_sif_a_job_uses(db_session, member, admin, allowed, store) -> None:
+    upload = _ready(db_session, member, allowed, store)
+    job = _submit(db_session, member, allowed, upload)
+
+    with pytest.raises(InvalidState, match="As an admin you can delete it anyway"):
+        sif_upload.delete(db_session, admin, upload=upload, now=NOW)
+    with pytest.raises(InvalidState, match=job.name):
+        sif_upload.delete(db_session, member, upload=upload, now=NOW)
+    sif_upload.delete(db_session, admin, upload=upload, now=NOW, reason="leaked a secret")
+
+    assert upload.state == SIF_DELETED
+    event = db_session.scalars(sa.select(AuditEvent).where(AuditEvent.action == sif_upload.AUDIT_SIF_DELETED)).one()
+    assert event.reason == "leaked a secret"
+    assert event.payload["overrode"] == ["used_by_job"] and event.payload["used_by"] == job.name

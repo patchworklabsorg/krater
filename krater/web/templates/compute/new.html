@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "compute/_machine_fit.html" as machine_fit %}
 
 {% block title %}New job: {{ project.title or "Untitled proposal" }}{% endblock %}
 
@@ -55,7 +56,7 @@
 <section class="card form-card">
   {% if errors.form %}<p class="flash flash--error" role="alert">Not queued: {{ errors.form }}</p>
   {% elif errors %}<p class="flash flash--error" role="alert">Not queued yet: fix what's marked below.</p>{% endif %}
-  <form method="post" action="/projects/{{ project.id }}/compute" class="form" data-steps data-providers="{{ provider_shapes | tojson | forceescape }}"{% if posted.name %} data-start="last"{% endif %} data-keep-typing{% if errors or estimate or transfer_warning %} data-unsaved{% endif %}>
+  <form method="post" action="/projects/{{ project.id }}/compute" class="form" data-steps data-providers="{{ provider_shapes | tojson | forceescape }}"{% if posted.name %} data-start="last"{% endif %} data-keep-typing{% if errors or estimate or transfer_warning or fit_ask %} data-unsaved{% endif %}>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
     <fieldset class="form-fieldset" data-step="What to run">
@@ -421,6 +422,7 @@
 
     <div class="form-step" data-step="Check and queue">
     <dl class="job-summary" data-role="job-summary" hidden></dl>
+    {% if fit_ask %}{{ machine_fit.ask(fit_ask, fit_names, "them" if posted.sweep or (posted.copies or "1") != "1" else "the job") }}{% endif %}
     {% if transfer_warning %}
       <div class="notice notice--warn" role="alert" id="transfer-warning">
         <p><strong>Check the data transfer cost.</strong> {{ transfer_warning }}</p>
@@ -444,6 +446,7 @@
         {% elif posted.gpu and not estimate.fixed %}
           <p class="muted">No recent prices for these GPU models: see the <a href="/pricing/history">price history</a>.</p>
         {% endif %}
+        {% if fit %}{{ machine_fit.line(fit, fit_names) }}{% endif %}
         {% if image_warnings %}
           <p><strong>Check the image first.</strong></p>
           <ul data-role="image-warnings">

@@ -208,10 +208,10 @@ def ops_watch(timestamp: int) -> None:
     now = max(datetime.now(UTC), datetime.fromtimestamp(timestamp, tz=UTC))
     session = get_sessionmaker()()
     try:
-        ops_alerts.check(session, settings, now=now)
+        ops_alerts.check(session, settings, now=now, up_since=STEADY_NETWORK.up_since(session, now=now))
         session.commit()
         channel = settings.slack_alerts_channel_id or None
-        ops_alerts.deliver(session, get_slack_client() if channel else None, channel, now=now)
+        ops_alerts.deliver(session, get_slack_client() if channel else None, channel, now=now, settings=settings)
         session.commit()
     except Exception:
         logger.exception("krater.ops_watch failed")
@@ -345,6 +345,8 @@ SEARCH_PACER = SearchPacer()
 #: Whether Krater's own network is up, asked before acting on a silent runner (`krater.services.network_watch`). One
 #: for the process: it remembers whether its outbound test has ever passed here.
 NETWORK_CHECK = network_watch.LiveNetworkCheck(edge_ping_expected=get_settings().edge_ping_expected)
+#: Since when partners' machines could reach Krater, asked before `ops_watch` says that one went silent.
+STEADY_NETWORK = network_watch.SteadyNetwork(NETWORK_CHECK)
 
 #: Whether each box's direct SSH port takes connections (`krater.compute.ssh_reach`). One for the process: it
 #: remembers each answer, so a box is tested once.
@@ -1481,6 +1483,8 @@ _STASH_STOPPED = {
 }
 _STASH_STOPPED_HTTP = "Stash answered {}: check KRATER_STASH_URL and the `stash` scope on Krater's app in Weave."
 
+_STASH_REFUSED = "Records refused for good: {}. See `stash_last_error` in `result_archives`. The archives are safe."
+
 
 def _stash_archive() -> None:
     with _session("stash_archive", "stash") as session:
@@ -1491,6 +1495,8 @@ def _stash_archive() -> None:
         elif result is not None and result.follows_stopped and result.follows_stopped not in ("unavailable", "down"):
             # The archives went on, but the follows wait on the setup.
             _report_failure("stash", _STASH_STOPPED_HTTP.format(result.follows_stopped))
+        if result is not None and result.results_refused:
+            _report_failure("stash_result_refused", _STASH_REFUSED.format(result.results_refused))
         if result is not None and (
             result.archived
             or result.retried
@@ -1499,10 +1505,12 @@ def _stash_archive() -> None:
             or result.follows_sent
             or result.follows_retried
             or result.follows_refreshed
+            or result.results_sent
+            or result.results_retried
         ):
             logger.info(
                 "krater stash_archive: archived %d, retry %d, failed %d, refreshed %d; "
-                "follows sent %d, retry %d, refreshed %d",
+                "follows sent %d, retry %d, refreshed %d; results sent %d, retry %d",
                 result.archived,
                 result.retried,
                 result.failed,
@@ -1510,6 +1518,8 @@ def _stash_archive() -> None:
                 result.follows_sent,
                 result.follows_retried,
                 result.follows_refreshed,
+                result.results_sent,
+                result.results_retried,
             )
 
 

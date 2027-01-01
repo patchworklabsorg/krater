@@ -129,3 +129,26 @@ class LiveNetworkCheck:
         if not self._outbound_ever_passed:
             return None  # blocked here from the start: a firewall, not an outage
         return f"the server's own internet connection is down: {outbound}"
+
+
+class SteadyNetwork:
+    """Since when machines could reach Krater without a break, as far as this process saw. One instance lives for the
+    worker's process, and a new one starts from nothing: a deploy restarts the worker and the portal together."""
+
+    #: The longest gap between two looks (every 5 minutes). After a longer one, what happened in between isn't known:
+    #: the worker or the database was away.
+    MAX_GAP = timedelta(minutes=8)
+
+    def __init__(self, check: NetworkCheck) -> None:
+        self._check = check
+        self._since: datetime | None = None
+        self._looked: datetime | None = None
+
+    def up_since(self, session: Session, *, now: datetime) -> datetime | None:
+        """`None` while Krater's network is down."""
+        if self._check.problem(session, now=now) is not None:
+            self._since = None
+        elif self._since is None or now - self._looked > self.MAX_GAP:
+            self._since = now
+        self._looked = now
+        return self._since

@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from krater.models import Project, ProjectStatus, StashFollow
-from krater.services import stash_archives, stash_follows
+from krater.services import project_updates, stash_archives, stash_follows
 from krater.services.actor import Actor
 from krater.stash import StashClient
 from krater.stash.follows import LEASE
@@ -302,3 +302,23 @@ def test_unfinished_last_archives_do_not_hold_up_the_submitted_links(
     assert (submitted.archive_status, last.archive_status) == ("queued", "queued")
 
     assert next_unfinished(db_session, set(), now=NOW + timedelta(hours=1)) is submitted  # looked at longest ago
+
+
+def test_published_work_listed_again_is_copied_again(
+    db_session: Session, stash: FakeStash, run, project: Project, member: Actor
+) -> None:
+    dataset = "https://huggingface.co/datasets/someone/rover-data"
+    update = project_updates.post(db_session, member, project=project, body="Published.", links=[dataset])
+    db_session.commit()
+    run(NOW + timedelta(minutes=1))
+    stash.head = "more rows"
+    again = project_updates.post(db_session, member, project=project, body="More rows.", links=[dataset])
+    db_session.commit()
+    run(NOW + timedelta(minutes=2))
+
+    assert {key: archive["revision"] for key, archive in stash.archives.items() if key[1] == dataset} == {
+        (f"{project.id}/update/{update.id}", dataset): "first",
+        (f"{project.id}/update/{again.id}", dataset): "more rows",
+    }
+    shown = [stash_archives.display(row) for row in stash_archives.outputs_for_project(db_session, project)]
+    assert all(line.page_url for line in shown)

@@ -1,6 +1,11 @@
+import logging
+import time
 from logging.config import fileConfig
 
-from sqlalchemy import engine_from_config, pool
+from psycopg import errors
+from sqlalchemy import engine_from_config, pool, text
+from sqlalchemy.engine import Connection
+from sqlalchemy.exc import DBAPIError
 
 # Import every model module so they're registered on `Base.metadata` before autogenerate runs.
 import krater.models  # noqa: F401
@@ -18,6 +23,17 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
+
+log = logging.getLogger("alembic.env")
+
+# The old release serves while these run, so a migration competes with it for locks. After LOCK_TIMEOUT a migration lets
+# go of its locks and starts again, until LOCK_WINDOW_SECONDS have passed. LOCK_TIMEOUT is under half of Postgres's
+# deadlock_timeout (1 s), so a migration that waits for two locks in a row gives way before Postgres ends a query of the
+# old release. Slow work between two locks, or a third lock, can still cost a query: change one busy table in each
+# migration. The window is well under the 10 minutes that a deploy on weft gives a release to start.
+LOCK_TIMEOUT = "400ms"
+LOCK_WINDOW_SECONDS = 300
+LOCK_PAUSE_SECONDS = 2
 
 
 def include_name(name, type_, parent_names) -> bool:
@@ -53,11 +69,36 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
 
-    with connectable.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata, include_name=include_name)
+    # `downgrade -2` counts from where the database is now, so a second try would go too far.
+    relative = str(getattr(config.cmd_opts, "revision", "")).startswith(("+", "-"))
+    give_up_at = time.monotonic() + LOCK_WINDOW_SECONDS
+    while True:
+        try:
+            with connectable.connect() as connection:
+                _migrate(connection)
+            return
+        except DBAPIError as exc:
+            lost_a_lock = isinstance(exc.orig, errors.DeadlockDetected | errors.LockNotAvailable)
+            if not lost_a_lock or relative or time.monotonic() >= give_up_at:
+                raise
+            log.warning("A migration lost a lock to live traffic and tries again: %s", exc.orig)
+        time.sleep(LOCK_PAUSE_SECONDS)
 
-        with context.begin_transaction():
-            context.run_migrations()
+
+def _migrate(connection: Connection) -> None:
+    connection.execute(text(f"SET lock_timeout = '{LOCK_TIMEOUT}'"))
+    # Alembic commits only a transaction that it began itself, so end the one that the SET began.
+    connection.commit()
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        include_name=include_name,
+        # A commit after each migration, so none holds its locks while the next one waits for its own. A new try starts
+        # at the first migration that is not committed.
+        transaction_per_migration=True,
+    )
+    with context.begin_transaction():
+        context.run_migrations()
 
 
 if context.is_offline_mode():

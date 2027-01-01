@@ -33,7 +33,7 @@
   <p>
     <progress max="100" value="{{ files.percent_used }}" aria-label="Storage used">{{ files.percent_used }}%</progress>
     <span class="muted">{{ files.percent_used }}% of the project's storage.{% if files.percent_used >= 90 %} When its
-      files fill it, saves of <code>/workspace</code> and job outputs fail: delete workspaces you no longer need.{% endif %}</span>
+      files fill it, saves of <code>/workspace</code> and job outputs fail: delete workspaces, inputs and finished jobs' files you no longer need.{% endif %}</span>
   </p>
 
   <section class="card" id="workspaces">
@@ -82,7 +82,8 @@
   <section class="card" id="jobs">
     <div class="card-head"><h2>Jobs' files</h2></div>
     <p class="muted">What jobs left: outputs (<code>$KRATER_OUTPUT_DIR</code>), checkpoints and logs. Open a job to
-      download them, one by one or all in one ZIP file.</p>
+      download them, one by one or all in one ZIP file{% if not project.finished_at %}, or, once it has finished, to
+      delete them{% elif is_admin %}, or, as an admin, to delete them with a reason{% endif %}.</p>
     {% if files.jobs %}
       <div class="table-scroll">
         <table class="table">
@@ -97,11 +98,11 @@
             {% for item in files.jobs %}
               <tr>
                 <td class="cell-title">
-                  <a href="/projects/{{ project.id }}/compute/{{ item.job.id }}#output">{{ item.job.name }}</a>
+                  <a href="/projects/{{ project.id }}/compute/{{ item.job.id }}/files">{{ item.job.name }}</a>
                   <span class="cell-sub">{{ "Box" if item.job.kind.value == "box" else "Job" }}, {{ item.job.state.value }}</span>
                 </td>
                 {% for area in areas %}
-                  <td class="num">{% if item.areas[area] %}{{ item.areas[area].bytes | filesize }}{% else %}<span class="muted">&ndash;</span>{% endif %}</td>
+                  <td class="num">{% if item.areas[area] %}<a href="/projects/{{ project.id }}/compute/{{ item.job.id }}/files?path={{ area }}">{{ item.areas[area].bytes | filesize }}</a>{% else %}<span class="muted">&ndash;</span>{% endif %}</td>
                 {% endfor %}
                 <td class="num">{{ item.total.bytes | filesize }}</td>
               </tr>

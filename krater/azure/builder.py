@@ -1,10 +1,11 @@
 """Azure's machines that build definition files (`krater.providers.builds`; docs/compute/azure.md "Definition builds").
 
 The same client, template and fake as for jobs. A build runs code that a team wrote, as a job does, so its machine is
-as closed as a job's: a resource group and a network of its own, no identity in Azure, no credential on the disk, and a
+as closed as a job's: a network of its own, no identity in Azure, no credential on the disk, and a
 firewall that refuses Azure's own addresses. It can run in a subscription of its own, or with
 `KRATER_AZURE_BUILDS_SHARE_JOBS_SUBSCRIPTION` in the jobs' one, with their service principal (docs/compute/azure.md,
-"One subscription"). Its labels start with `build-` and Krater's label prefix, so neither the jobs' scheduler nor
+"One subscription"), and in the jobs' resource group unless `KRATER_AZURE_BUILD_RESOURCE_GROUP` names another.
+Its labels start with `build-` and Krater's label prefix, so neither the jobs' scheduler nor
 another Krater's builds take its machines for their own (`krater.providers.labels`). The machine has no Docker and no
 job. Its first boot's script is Krater's, and says all that the machine does."""
 
@@ -91,8 +92,8 @@ _cached: tuple[object, AzureBuildMachines] | None = None
 
 
 def get_build_machines(settings: Settings) -> AzureBuildMachines | None:
-    """The worker's build machines, or `None` when there are none it may use: no credentials, the jobs' own
-    subscription without `azure_builds_share_jobs_subscription`, or the fake in production.
+    """The worker's build machines, or `None` when there are none it may use: no credentials, no resource group, the
+    jobs' own subscription without `azure_builds_share_jobs_subscription`, or the fake in production.
 
     With that setting, the build credentials file may be left blank, and then builds use the jobs' one. A build file
     that is named but can't be read is still `None`: never the jobs' by mistake."""
@@ -124,9 +125,15 @@ def get_build_machines(settings: Settings) -> AzureBuildMachines | None:
                 "KRATER_AZURE_BUILDS_SHARE_JOBS_SUBSCRIPTION=true to allow it (docs/compute/azure.md)"
             )
             return None
-    key = (credentials, tuple(regions), prefix)
+    group = (settings.azure_build_resource_group or settings.azure_resource_group).strip()
+    if not group:
+        logger.error("krater.azure: no resource group for definition builds: set KRATER_AZURE_RESOURCE_GROUP")
+        return None
+    key = (credentials, group, tuple(regions), prefix)
     if _cached is None or _cached[0] != key:
-        client = live_client(credentials, regions=regions, timeout_seconds=settings.azure_timeout_seconds)
+        client = live_client(
+            credentials, resource_group=group, regions=regions, timeout_seconds=settings.azure_timeout_seconds
+        )
         _cached = (key, AzureBuildMachines(client, prefix=prefix))
     return _cached[1]
 

@@ -65,6 +65,12 @@ HEARTBEAT_SECONDS = 60
 CHECKPOINT_SYNC_SECONDS = 600
 #: How often the job's output log goes up, so its team can watch it on the job page.
 LOG_SYNC_SECONDS = 60
+#: How long a cluster's command may take to save and end after Krater (a cancel, a limit) or the machine's agent asks
+#: it to stop, before the runner kills it; other jobs get the runner's 30 seconds. A cluster can only stop a step under
+#: way after its other machines have finished what is in flight, and then write its last step. Within the 4 minutes
+#: that the agent of a partner machine gives a job it stops (`runner/jobspec.go` stopLead and 30 seconds), with 90
+#: seconds left for the last uploads (`runner/main.go` uploadReserve). Not when the machine must be clear sooner.
+CLUSTER_STOP_GRACE_SECONDS = 120
 #: Uploads at most this big go up in one PUT; bigger ones in parts of this size. Under Cloudflare's 100 MB cap on a
 #: proxied request body.
 PART_BYTES = 64 * 1024 * 1024
@@ -127,6 +133,8 @@ class StartInfo:
     heartbeat_seconds: int = HEARTBEAT_SECONDS
     checkpoint_sync_seconds: int = CHECKPOINT_SYNC_SECONDS
     log_sync_seconds: int = LOG_SYNC_SECONDS
+    # How long the command may take to end after a stop before it is killed; 0: the runner's own 30 seconds.
+    stop_grace_seconds: int = 0
     # With no answer from Krater for this long, the runner stops its own machine (the policy's
     # `runner_self_stop_minutes`), through Vast's API with the instance's own key, which Vast puts in the container.
     # -1 turns the switch off, for a provider whose machines can't stop themselves (`Capabilities.self_stop`).
@@ -303,6 +311,7 @@ def start(
         if job.cluster is not None
         else None,
         heartbeat_seconds=clusters.HEARTBEAT_SECONDS if job.cluster is not None else HEARTBEAT_SECONDS,
+        stop_grace_seconds=CLUSTER_STOP_GRACE_SECONDS if job.cluster is not None else 0,
         shell={"offered": True} if with_shell else None,
     )
 
@@ -782,6 +791,9 @@ def _writable(instance: ComputeInstance, area: str) -> None:
     _no_inputs(area)
     if area == WORKSPACE and instance.job.state in FINISHED_JOB_STATES:
         raise NotAllowed("This box has ended: its machine can't change the workspace any more.")
+    if area == WORKSPACE and instance.job.workspace is not None and instance.job.workspace.deleted_at is not None:
+        # An admin deleted it while this box held it (`workspaces.delete`): a save would leave files no row owns.
+        raise NotAllowed("An admin deleted this box's workspace: its machine can't save to it any more.")
 
 
 def begin_upload(

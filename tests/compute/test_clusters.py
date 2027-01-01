@@ -209,6 +209,14 @@ def _running(db_session, member, project, fleet, machines: int, spares: int, **o
     return site, cluster
 
 
+def test_a_clusters_machines_have_time_to_save_when_they_are_stopped(db_session, member, project, fleet) -> None:
+    site, _ = _running(db_session, member, project, fleet, 2, 0)
+    for number in (1, 2):
+        info = site.runner(number).info
+        assert info.stop_grace_seconds == runner_api.CLUSTER_STOP_GRACE_SECONDS == 120
+        assert info.wire()["stop_grace_seconds"] == 120
+
+
 def test_a_lost_machine_is_replaced_and_the_others_keep_theirs(db_session, member, project, fleet) -> None:
     site, cluster = _running(db_session, member, project, fleet, 3, 1)
     before = {job.cluster_number: site.where(job) for job in cluster.members}
@@ -1008,9 +1016,9 @@ def test_a_machine_that_would_have_to_make_room_gets_the_image_too(
 ) -> None:
     """The one that a lost machine's place would go to is known before, also when a small job runs there."""
     site = fleet(3)
-    site.machines["m-03"].images = []
     cluster = _cluster(db_session, member, project, 2)
     site.run(3)
+    site.machines["m-03"].images = []
     _job(db_session, member, project, now=site.now)
     site.run(3)
     assert site.machines["m-03"].jobs and cluster.spares == ["PTN-4821/m-03"] and site.machines["m-03"].ahead
@@ -1052,11 +1060,11 @@ def test_machines_get_the_images_of_the_next_queued_jobs(db_session, member, pro
     for at, name in enumerate(("first", "second", "third")):  # jobs of the same moment have no order
         _job(db_session, member, project, name=name, now=site.now + timedelta(seconds=at))
     site.run(1)
-    assert _ahead(site, images) == [{"first", "second"}] * 3
+    assert _ahead(site, images) == [{"first", "second"}, set(), set()]
     # One that has an image gets no more links to it, nor the third job's image instead.
     site.machines["m-01"].images = [images["first"].sha256]
     site.run(1)
-    assert _ahead(site, images) == [{"second"}, {"first", "second"}, {"first", "second"}]
+    assert _ahead(site, images) == [{"second"}, set(), set()]
 
 
 def test_a_queued_job_that_a_machine_cant_run_sends_no_image_there(db_session, member, project, fleet, images) -> None:
@@ -1065,7 +1073,7 @@ def test_a_queued_job_that_a_machine_cant_run_sends_no_image_there(db_session, m
     _job(db_session, member, project, name="more-memory", min_gpu_ram_gb=80, now=site.now)
     fits = _job(db_session, member, project, name="fits", now=site.now)
     site.run(1)
-    assert _ahead(site, images) == [{"fits"}] * 3
+    assert _ahead(site, images) == [{"fits"}, set(), set()]
     fits.min_cuda_major = 99
     db_session.flush()
     site.run(1)
@@ -1076,7 +1084,7 @@ def test_no_image_comes_for_a_job_that_may_not_start(db_session, admin, member, 
     site = _full_site(db_session, member, project, fleet)
     _cluster(db_session, member, project, 2, name="several", now=site.now)
     site.run(1)
-    assert _ahead(site, images) == [{"several"}] * 3
+    assert _ahead(site, images) == [{"several"}, set(), set()]
     row = db_session.get(ComputeProviderSettings, "partner")
     was, row.max_cluster_machines = row.max_cluster_machines, None
     db_session.flush()

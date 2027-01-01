@@ -131,3 +131,27 @@ def test_a_topup_review_message_shows_the_ask(db_session, member, reviewer, weav
     assert "$25.00 more" in text and "$75.00" in text
     assert "Two more runs." in text and "It trains." in text
     assert review["blocks"][-1]["elements"][0]["value"] == str(update.revision.id)
+
+
+def test_an_update_shows_the_published_work(db_session, member, reviewer, weave) -> None:
+    project = _approved_with_channel(db_session, member, reviewer, weave)
+    links = ["https://huggingface.co/someone/rover", *(f"https://e.com/{n}/{'x' * 1900}" for n in range(3))]
+    update = project_updates.post(db_session, member, project=project, body="Done.", links=links)
+    slack = FakeSlackClient()
+
+    slack_notify.post_project_update(db_session, slack, update_id=update.id)
+
+    [message] = slack.messages.values()
+    [block] = [b for b in message["blocks"] if "Published work" in json.dumps(b)]
+    assert "• https://huggingface.co/someone/rover" in block["text"]["text"]
+    assert block["text"]["text"].endswith("\nand 2 more on the project page")  # no link is cut
+    assert len(block["text"]["text"]) < 3000  # Slack's limit for one section
+
+
+def test_a_long_published_link_does_not_hide_the_short_ones() -> None:
+    long = f"https://e.com/?{'a=1&' * 480}"  # escaped, it is over the limit
+
+    assert slack_notify._published_work([long, "https://e.com/short"]) == (
+        "*Published work:*\n• https://e.com/short\nand 1 more on the project page"
+    )
+    assert slack_notify._published_work([long]) == "*Published work:*\n1 on the project page"

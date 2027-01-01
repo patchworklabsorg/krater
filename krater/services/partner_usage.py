@@ -40,6 +40,7 @@ from krater.partner.room import Need, Room, could_run, short_of_disk
 from krater.services import audit
 from krater.services.actor import Actor
 from krater.services.errors import InvalidState, NotAllowed, NotFound, ValidationFailed
+from krater.services.partner_silence import jobs_at_last_poll
 
 logger = logging.getLogger(__name__)
 
@@ -210,6 +211,8 @@ class MachineLine:
     disk_one_gb: int | None = None
     #: It gave a job back lately because it had no room for that much disk.
     refused_gb: int | None = None
+    #: For one that doesn't poll: how many jobs it had at its last poll.
+    last_jobs: int = 0
 
     @property
     def free_gpus(self) -> int:
@@ -264,6 +267,7 @@ def machines(session: Session, *, now: datetime) -> list[MachineLine]:
     used = set(session.scalars(sa.select(PartnerAssignment.machine_id).distinct()))
     room = Room(session, rows, now=now)
     kept_out = _kept_out(session, now)
+    last_jobs = jobs_at_last_poll(session, [row.id for row in rows if not polling(row, now)])
     lines = []
     for row in rows:
         jobs, in_use = live.get(row.id, (0, 0))
@@ -281,6 +285,7 @@ def machines(session: Session, *, now: datetime) -> list[MachineLine]:
                 disk_gb=room.disk_gb(row, free) if gets_jobs else None,
                 disk_one_gb=room.disk_gb(row, 1) if gets_jobs else None,
                 refused_gb=room.refused.get(row.id),
+                last_jobs=last_jobs.get(row.id, 0),
             )
         )
     return lines
@@ -315,6 +320,8 @@ class MachineUse:
     fresh: bool
     #: The last USE_HOURS, oldest first. It has no times when the partner used the machine.
     rows: list[PartnerMachineMetric]
+    #: How many jobs it had at its last poll.
+    last_jobs: int = 0
 
 
 def use_of(session: Session, machine_id: uuid.UUID, *, now: datetime) -> MachineUse:
@@ -328,6 +335,7 @@ def use_of(session: Session, machine_id: uuid.UUID, *, now: datetime) -> Machine
         latest=machine.use if machine.available else None,
         fresh=fresh(machine, now),
         rows=machine_use.history(session, machine, since=now - timedelta(hours=USE_HOURS)),
+        last_jobs=jobs_at_last_poll(session, [machine.id]).get(machine.id, 0),
     )
 
 

@@ -116,7 +116,8 @@ With agents from 1.5.0 a public model is stored once on a machine, and once at a
 ### While a job waits
 
 While a job waits for a partner machine, one machine downloads its model in advance (`krater/partner/models_ahead.py`,
-`runner/ahead.go`, agents from 1.3.0): the one that has enough free GPUs first, if its jobs run as long as they may. The
+`runner/ahead.go`, agents from 1.3.0): the one that has enough free GPUs first, if its jobs run as long as they may, or
+the one that gets the job's image ([clusters.md](clusters.md#the-image-in-advance), `krater/partner/ahead.py`). The
 scheduler prefers that machine, but the job takes another one that is free earlier. Nothing is downloaded when a machine
 that could run the job probably has the model, nor for a split model, since a machine's layers aren't known before the
 cluster has its machines. The agent leaves the disk that running jobs may still need, and stops while a job gets ready.
@@ -146,6 +147,26 @@ machines.
 - **Who may ask.** The agent (`runner/share.go`) listens on private addresses only, over TLS with a certificate whose sum
   Krater tells the asker. Each file needs a ticket that Krater makes with a key that the agent changes every 30 minutes. It
   gives nothing while the partner uses the machine or outside the site's hours.
+
+### Images
+
+With agents from 1.9.0 job images go the same way (`runner/imageshare.go`), over the same port, with the same
+certificates and kind of ticket. So machines that start with one image at once, such as a cluster's, bring it from
+Krater's storage about once. Machines without shared folders pass images on too.
+
+- **Only a machine that may have the image gets a ticket.** An image can be private to a project. Krater makes a ticket
+  for exactly those machines that it would send the same image from storage now (`_may_have` in
+  `krater/partner/agent.py`): one with a live job that still needs it, or one that gets it in advance
+  ([clusters.md](clusters.md#the-image-in-advance)). It names the machine that has the image or began earlier, else
+  storage. A ticket is for one image and is none for a model's file.
+- **On both sides only the agent has it.** It serves its own image cache, whole images and what has come so far. The
+  files stay readable for its account only, and are in no sandbox.
+- **Checked as a whole.** The receiver reads all of the file and compares its sha256 with Krater's before any use, as
+  always, so stored images need no sums of blocks. A copy with a wrong sum is deleted and comes again, not from a machine
+  that gave a part of it.
+- **When a machine goes away,** the next one that Krater names goes on from the byte where it was, in the end storage. An
+  agent that stops its own download ends what it passes on at once, so nobody waits for it.
+- Older agents get their images from storage and pass none on, and so do all without a port.
 
 A model from before this gets its sums when a job uses it (`model_fetch.add_sums`): the worker reads it once from storage,
 one file at a time, no faster than `KRATER_COMPUTE_MODEL_FETCH_MBYTES_PER_SECOND`, and only while sharing is on. A split

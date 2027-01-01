@@ -33,6 +33,8 @@ krater submit <project> --name notebook --image ubuntu:24.04 --box --gpu "RTX 30
 krater ssh <job> -- -L 8888:localhost:8888
 krater ssh <job>                       # a terminal in your own running job; --machine 2 for another one of several
 krater download <job> results/         # outputs, checkpoints and logs, under results/<kind>/ (--skip-existing)
+krater delete-files <job>              # delete a finished job's stored files for good (--only checkpoints)
+krater delete-files <job> checkpoints/step-100/ outputs/tmp/   # or only some files and folders
 krater open <job|project>              # the web page, in your browser
 krater secrets set <project> HF_TOKEN
 krater models fetch <project> Qwen/Qwen3-8B   # before a job needs it; `models list` shows how far it is
@@ -101,7 +103,12 @@ queues nothing. It then waits up to 30 seconds for Krater's live check of Vast f
 cheapest offer that fits right now (`live` in the API's answer, polled at its `poll` path while `status` is
 `checking`; `krater/services/live_prices.py`). A queued job prints the same line, and `krater show <job>` splits the spend into GPU, disk and data,
 with Vast's figure for each where it has one. `POST /api/v1/projects/{id}/jobs/estimate` takes the same body as a
-submit.
+submit, and `"jobs"`, how many such jobs a sweep has.
+
+On partner compute the answer also has `fit`: how many machines can run the job, and what keeps the others out
+([partner.md](partner.md#before-a-job-is-queued)). `--estimate` prints its text, and so does `krater show` for a job that
+waits for its model or image. A submit queues the job in any case, and from 0.13.0 `krater` prints a warning when too few
+machines can run it (`can_start` is false). It asks nothing, so that scripts go on.
 
 ### Job files, sweeps and reruns
 
@@ -324,10 +331,25 @@ fetching fresh URLs when they run out), then symlinks, and gives folders their m
 absolute one, or one that would land outside the folder through an existing symlink is skipped. Where a symlink
 can't be made (Windows without developer mode) it writes `NAME.symlink` saying where it pointed.
 
+`krater delete-files <job> [PATH ...]` lists the job's files (`GET /jobs/{id}/files`), says how many of each kind go
+and asks (`--yes` doesn't), then calls `POST /jobs/{id}/files/delete`: `{"areas": [...]}` for whole kinds (the
+`--only` ones, all three by default), or `{"paths": [...]}` with each file that the PATHs matched. A PATH is laid out as
+`krater download` writes them: `outputs/model.bin`, a folder ending in / (`checkpoints/step-100/`), or a shell-style
+pattern in quotes, matched on the terminal, whose `*` matches anything, across folders too (`'checkpoints/step-1*/'`
+takes `step-1000/` as well as `step-100/`, so it lists what it matched before asking). One that matches nothing stops
+it before anything is deleted. The server takes up to 10,000 paths, each a file or a folder ending in /, and answers
+422 for one that names nothing. `--machine N` picks one machine of a job on several. Krater answers 409 while the job hasn't
+finished or its machine hasn't been given back, while a job still to finish reads the kinds asked for
+(`--checkpoints-from`, a `job:ID/...` input), and once the project has finished
+(`krater.services.compute_files.delete_files`). An admin's `--reason` (`"reason"` in the body) sets those rules aside
+and goes in the audit log; `krater workspaces rm --reason` and `krater sifs rm --reason` do the same for a workspace a
+box uses and a SIF a job uses (`?reason=`). For a job on several machines, it deletes one machine's files: machine
+1's without `--machine`, and it says so.
+
 ### Progress updates
 
 `krater update <project> -m TEXT` (or `-f FILE`, `-` for standard input) posts a progress update with
-`POST /projects/{id}/updates {"body": ...}`; `krater updates <project>` lists them from `GET /projects/{id}/updates`
+`POST /projects/{id}/updates {"body": ...}`, with `"links": [...]` for each `--link URL` (published work); `krater updates <project>` lists them from `GET /projects/{id}/updates`
 (newest first, each with the budget when it was posted and any top-up's outcome). A top-up request is made on the web
 (`topup_url` in the listing): it submits an amendment, which asks for the Submission Criteria box and passes the same
 Slack and demographics checks as a submission.

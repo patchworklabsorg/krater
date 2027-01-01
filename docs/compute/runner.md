@@ -49,7 +49,8 @@ The runner then:
    about it to the job's log, saves the files as they are then, and reports the exit, after which Krater destroys the
    machine. Before this, such a job was reported as failed, with exit code -1, when that process held the output open;
 4. sends a heartbeat every minute, with the mean GPU use from `nvidia-smi` sampled every 15 s, and stops the
-   command (SIGTERM, then SIGKILL after 30 s) when Krater answers `stop`. For a smoke test `start` says
+   command (SIGTERM, then SIGKILL after 30 s, or after `stop_grace_seconds` when `start` gives more: a cluster's
+   machines get 2 minutes, `runner_api.CLUSTER_STOP_GRACE_SECONDS`) when Krater answers `stop`. For a smoke test `start` says
    `smoke_seconds` (`krater/services/smoke.py`): the command gets `KRATER_SMOKE=1` and is stopped the same way once it
    has run that long, and step 7 reports the exit with `"smoke_stopped": true`, which Krater counts as a pass (only for
    a smoke job: an ordinary job's runner saying so changes nothing). For any other batch job each answer says how long
@@ -124,6 +125,12 @@ it saw that the file has the right hash, and that an image of its own starts.
 
 The runner asks the job to stop 3.5 minutes before `stop-by`: SIGTERM, SIGKILL after 30 seconds, then up to 2 minutes of
 retries for the last checkpoints and the log. This needs no answer from Krater.
+
+A job with a grace (`stop_grace_seconds`) that the agent stops because Krater asked or the partner uses the machine,
+with no `stop-by` sooner than 3.5 minutes away, gets its grace instead of the 30 seconds, but is killed at the latest
+90 seconds (`uploadReserve`) before the end of those 3.5 minutes, so that the last uploads keep their time. When the
+machine must be clear sooner, the 30 seconds hold as before. This fits the 4 minutes after which an installed agent
+kills a job it stopped, so the agent needs no update.
 
 ### The sandbox
 

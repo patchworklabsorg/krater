@@ -1076,15 +1076,19 @@ def _build_detail_context(
     archives: list[stash_archives.ArchiveDisplay] = []
     follows: list[stash_follows.FollowDisplay] = []
     stash_problems: list[stash_archives.ArchiveDisplay] = []
+    output_problems: list[stash_archives.ArchiveDisplay] = []
     if actor.is_reviewer or actor.is_admin:
         rows = [
             *stash_archives.for_project(session, project),
+            *stash_archives.outputs_for_project(session, project),
             *stash_archives.last_for_project(session, project),
         ]
         archives = [stash_archives.display(row) for row in rows]
         follows = stash_follows.lines(session, project)
     if is_team:
         stash_problems = stash_archives.problems_for_team(session, project)
+        if project_updates.can_post(actor, project):  # the way to fix one is a new update
+            output_problems = stash_archives.output_problems_for_team(session, project)
 
     return {
         "project": project,
@@ -1093,6 +1097,7 @@ def _build_detail_context(
         "stash_archives": archives,
         "stash_follows": follows,
         "stash_problems": stash_problems,
+        "output_problems": output_problems,
         "budget_flag": budget_flag,
         "primary_image_url": image_url,
         "verification_pending": verification_pending,

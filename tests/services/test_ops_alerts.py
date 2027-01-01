@@ -17,11 +17,13 @@ from krater.models import (
     GpuPrice,
     OpsAlert,
     OpsAlertFailure,
+    ProjectUpdate,
     QuiltOutbox,
     QuiltOutboxState,
     StashArchive,
     StashArchiveState,
     StashLastArchive,
+    StashOutputArchive,
     StoredModel,
 )
 from krater.services import ops_alerts
@@ -190,6 +192,22 @@ def test_a_last_archive_that_waits_counts_for_stashs_backlog(db_session: Session
     project = new_project(db_session, member, title="Rover", write_up="A rover.", budget_requested_cents=1_000)
     at = NOW - ops_alerts.QUILT_BACKLOG_AGE - timedelta(minutes=1)
     db_session.add(StashLastArchive(project_id=project.id, url="https://example.com/repo", first_attempted_at=at))
+    db_session.flush()
+
+    assert _watch(db_session, FakeSlackClient(), NOW, Settings(stash_url="https://stash.example")) == ["stash_backlog"]
+
+
+def test_published_work_that_waits_counts_for_stashs_backlog(db_session: Session, member) -> None:
+    _fresh_prices(db_session)
+    project = new_project(db_session, member, title="Rover", write_up="A rover.", budget_requested_cents=1_000)
+    update = ProjectUpdate(
+        project_id=project.id, author_id=member.user.id, ceiling_cents=0, spent_cents=0, jobs_since=0
+    )
+    db_session.add(update)
+    db_session.flush()
+    at = NOW - ops_alerts.QUILT_BACKLOG_AGE - timedelta(minutes=1)
+    url = "https://example.com/data"
+    db_session.add(StashOutputArchive(project_id=project.id, update_id=update.id, url=url, first_attempted_at=at))
     db_session.flush()
 
     assert _watch(db_session, FakeSlackClient(), NOW, Settings(stash_url="https://stash.example")) == ["stash_backlog"]

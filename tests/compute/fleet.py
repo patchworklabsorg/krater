@@ -291,7 +291,7 @@ class Fleet:
 
     def schedule(self, *, only_clusters: bool = False) -> scheduler.PassResult:
         result = self.a_pass(only_clusters=only_clusters)
-        assert result.problems == []
+        assert result.problems == [], result.problems
         return result
 
     def a_pass(self, *, only_clusters: bool = False) -> scheduler.PassResult:
