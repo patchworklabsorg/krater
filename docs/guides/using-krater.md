@@ -295,10 +295,11 @@ In Markdown:
 In HTML:
 
 ```html
-<a href="https://patchworklabs.org"><img src="https://raw.githubusercontent.com/patchworklabsorg/krater/main/docs/assets/compute-by-patchwork-labs.svg" alt="Compute provided by Patchwork Labs" width="224" height="48"></a>
+<a href="https://patchworklabs.org"><img src="https://raw.githubusercontent.com/patchworklabsorg/krater/main/docs/assets/compute-by-patchwork-labs.svg" alt="Compute provided by Patchwork Labs" height="48"></a>
 ```
 
-To change the size, change `width` and `height` together. Please don't change the colors or the wording.
+Beside other logos, change `height` to match them, but keep it at 40 or more so the small text stays readable. The width
+follows. Please don't change the colors or the wording.
 
 **One line of text**, where an image doesn't fit:
 
