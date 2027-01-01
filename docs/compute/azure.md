@@ -28,7 +28,9 @@ There are no GPU sizes here, and no boxes.
    most machines will be in. Krater puts every machine it rents there, and never creates or deletes a group. Name it in
    `KRATER_AZURE_RESOURCE_GROUP`, on the worker: live mode without one has no Azure, and the worker's log says so.
    Keep the group for Krater alone: it deletes what it finds there named like one of its machines' parts
-   (`<label>-nic` and so on) once that machine's deployment is gone, and leaves everything else alone.
+   (`<label>-nic` and so on) once that machine's deployment is gone, and leaves everything else alone. **Don't clear
+   the group's deployment history**: a machine's deployment record is how Krater knows the machine is there, and
+   Krater takes a machine without one for a destroyed one, whose VM it deletes.
 3. **Regions.** `KRATER_AZURE_REGIONS`, `eastus2` by default, with commas or as JSON. Two or three give a job somewhere
    to go when one has no Spot capacity; a machine may be in another region than its group. Sizes are close in price:
    `Standard_D4als_v6` is $0.161 an hour on demand and $0.030 on Spot in `eastus2`, $0.172 and $0.032 in
@@ -99,8 +101,8 @@ There are no GPU sizes here, and no boxes.
    SUB=<subscription id>
    az account set --subscription "$SUB"
    az role definition create --role-definition @role.json
-   for site in staging production; do
-     group=<that site's group>  # one at a time, or read it from a list
+   for pair in staging:<staging's group> production:<production's group>; do
+     site=${pair%%:*}; group=${pair#*:}
      az ad sp create-for-rbac --name "krater-$site" --role "Krater machines" \
        --scopes "/subscriptions/$SUB/resourceGroups/$group" --years 2 \
        --query "{tenant_id: tenant, client_id: appId, client_secret: password}" -o json \
@@ -208,8 +210,13 @@ else (**unverified**).
 - **Cleaning up.** Each listing then deletes what is left of machines whose record is gone, a step at a time, since a
   part in use can't go: the VM (when its delete failed), then the network interface, then the IP, security group and
   disk, then the network. Only names of the shape `<label>-<part>`, of a machine with no record, and with a label
-  prefix, only those labels. A refusal waits for the next listing. So a leftover public IP bills for a few passes at
-  most. That Azure refuses to delete a part in use, rather than waiting, is **unverified**; either way the next pass
+  prefix, only those labels. Before it deletes anything of a label, it asks Azure for that label's record once more,
+  and goes on only if Azure says it is gone or being deleted. A refusal waits for the next listing. So a leftover
+  public IP bills for a few passes at most, and a VM whose delete failed, or that came after its deployment was
+  cancelled, is deleted by the next listing, with a warning in the worker's log. The listings are the scheduler's,
+  every minute while `KRATER_COMPUTE_PROVIDERS` names `azure`, and the build machines' task, every minute while the
+  build credentials are there: **before taking `azure` out of `KRATER_COMPUTE_PROVIDERS`, or the credentials away,
+  wait until nothing of Krater's is left in the group.** That Azure refuses to delete a part in use, rather than waiting, is **unverified**; either way the next pass
   tries again.
 - **Errors:** 429, 5xx, timeouts and "another operation in progress" are "try again later". The capacity codes come from
   Microsoft's troubleshooting pages

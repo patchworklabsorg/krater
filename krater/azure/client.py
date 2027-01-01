@@ -340,6 +340,8 @@ class AzureClient:
                 continue
             left.setdefault(label, {})[part] = resource
         for label, parts in left.items():
+            if not self._record_gone(label):
+                continue
             for step in CLEAN_UP_ORDER:
                 now = [parts[p] for p in step if p in parts]
                 if now:
@@ -347,16 +349,33 @@ class AzureClient:
                         self._delete_part(label, resource)
                     break  # the next step waits until these are gone
 
+    def _record_gone(self, label: str) -> bool:
+        """Whether Azure says itself that `label`'s deployment record is gone or being deleted, asked once more before
+        anything of it is deleted: a listing that left it out (a record whose tag went, an answer behind the times)
+        must never cost a machine that runs."""
+        try:
+            record = self._get(self._deployment_path(label), api_version=RESOURCES_API)
+        except AzureError as exc:
+            logger.warning("krater.azure: could not check the deployment of %s before cleaning up: %s", label, exc)
+            return False
+        return record is None or _state(record).lower() == "deleting"
+
     def _delete_part(self, label: str, resource: dict[str, Any]) -> None:
         resource_id = resource.get("id")
         api_version = _PART_API.get(str(resource.get("type", "")).lower())
         if not isinstance(resource_id, str) or not resource_id.lower().startswith(self._group.lower() + "/"):
             return
+        vm = str(resource.get("type", "")).lower() == "microsoft.compute/virtualmachines"
+        if vm:
+            # A VM with no record: its delete failed, or it came after its deployment was cancelled. It bills.
+            logger.warning("krater.azure: deleting the VM %s of %s, whose machine was destroyed", resource_id, label)
         try:
             self._request("DELETE", resource_id, api_version=api_version or NETWORK_API, allow_404=True)
         except AzureError as exc:
             # In use by a part still being deleted, or Azure is busy: the next listing tries again.
-            logger.info("krater.azure: %s of %s is not deleted yet: %s", resource.get("name"), label, exc)
+            (logger.warning if vm else logger.info)(
+                "krater.azure: %s of %s is not deleted yet: %s", resource.get("name"), label, exc
+            )
 
     def change_bid(self, instance_id: str, price: Decimal) -> None:
         del instance_id, price

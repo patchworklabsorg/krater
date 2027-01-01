@@ -846,3 +846,29 @@ def test_a_machine_in_another_region_than_the_groups_is_priced_there(fake: FakeA
 
     assert shown.region == listed.region == "westus2"  # the group is in eastus2; the tag says where the VM is
     assert shown.current_hourly == Decimal("0.032728")  # westus2's Spot price, not eastus2's
+
+
+def test_a_vm_that_comes_after_its_deployment_was_cancelled_is_deleted(fake: FakeAzure, client: AzureClient) -> None:
+    fake.vm_lands_after_cancel = True
+    instance_id = client.create_instance(D4, _request())
+
+    assert client.destroy_instance(instance_id) is True  # cancelled while Azure was making the VM
+    fake.settle()
+    assert fake.vm(instance_id) is not None and fake.live() == []  # it came anyway, with no record
+    for _ in range(4):
+        client.list_instances()
+        fake.settle()
+
+    assert fake.left() == []
+
+
+def test_the_clean_up_never_deletes_a_machine_whose_record_is_there(fake: FakeAzure, client: AzureClient) -> None:
+    instance_id = _running(fake, client)
+    fake.machines[instance_id.lower()].tags = {}  # its record lost its tag: the listing doesn't see it as a machine
+
+    for _ in range(3):
+        client.list_instances()
+        fake.settle()
+
+    assert fake.vm(instance_id) is not None and "vm" in _left(fake, instance_id)
+    assert _arm(fake, "DELETE") == []

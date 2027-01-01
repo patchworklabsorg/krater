@@ -135,13 +135,15 @@ class _Machine:
     #: How a failing deployment leaves the VM: absent, or present and `Failed`.
     vm_on_failure: str = "absent"
     pending_vm: dict[str, Any] | None = None
+    #: A VM that Azure was already making when its deployment was cancelled, which comes anyway on the next tick.
+    late_vm: dict[str, Any] | None = None
     vm: _Vm | None = None
     vm_delete: _Operation | None = None
     #: The parts other than the VM, by part name (`nic`, `ip` ...).
     parts: dict[str, _Part] = field(default_factory=dict)
 
     def empty(self) -> bool:
-        return not self.record and self.vm is None and not self.parts
+        return not self.record and self.vm is None and not self.parts and self.late_vm is None
 
 
 class FakeAzure:
@@ -168,6 +170,8 @@ class FakeAzure:
         self._refuse: tuple[int, str, str] | None = None
         self._fail_deployment: tuple[str, str, str, bool] | None = None
         self._fail_delete = False
+        #: A cancelled deployment's VM still comes (`_Machine.late_vm`), as when Azure was already making it.
+        self.vm_lands_after_cancel = False
         #: What Azure Resource Graph says of evictions: `{(size, region): "5-10"}`.
         self.eviction_rates: dict[tuple[str, str], str] = {}
 
@@ -214,7 +218,8 @@ class FakeAzure:
 
     def pending(self) -> bool:
         return any(
-            m.record_delete is not None
+            m.late_vm is not None
+            or m.record_delete is not None
             or m.deployment is not None
             or m.vm_delete is not None
             or (m.vm is not None and m.vm.operation is not None)
@@ -239,6 +244,10 @@ class FakeAzure:
     def live(self) -> list[str]:
         """The labels whose deployment record is there: the machines Krater sees."""
         return sorted(m.name for m in self.machines.values() if m.record)
+
+    def left(self) -> list[str]:
+        """The labels with anything at all left in Azure: a record, a VM, a disk, an IP, a network ... What bills."""
+        return sorted(m.name for m in self.machines.values())
 
     def fail_next_deployment(
         self,
@@ -467,6 +476,8 @@ class FakeAzure:
             return _error(404, "DeploymentNotFound", f"Deployment '{name}' could not be found.")
         if machine.deployment is None:
             return _error(409, "DeploymentCannotBeCancelled", "The deployment isn't running.")
+        if self.vm_lands_after_cancel and machine.vm is None and machine.pending_vm is not None:
+            machine.late_vm = machine.pending_vm
         machine.deployment, machine.pending_vm, machine.deployment_state = None, None, "Canceled"
         return httpx.Response(204)
 
@@ -544,6 +555,12 @@ class FakeAzure:
     # -- Time ------------------------------------------------------------------------------------------
 
     def _tick_machine(self, machine: _Machine) -> None:
+        if machine.late_vm is not None:
+            late, machine.late_vm = machine.late_vm, None
+            machine.vm = self._new_vm(late.get("resource") or {}, late.get("custom_data", ""))
+            machine.vm.provisioning, machine.vm.power = "Succeeded", "running"
+            for part in ("nsg", "net", "ip", "nic", "disk"):
+                machine.parts.setdefault(part, _Part())
         if machine.record_delete is not None:
             machine.record_delete.ticks -= 1
             if machine.record_delete.ticks <= 0:

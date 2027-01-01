@@ -67,6 +67,15 @@ def cloud(azure: FakeAzure, prices: Prices, monkeypatch, db_session, admin) -> A
     return azure.client(prices=prices)
 
 
+def _drain(db_session, cloud, azure: FakeAzure, start) -> None:
+    """A few more of the scheduler's passes, with Azure finishing in between: its listings clean up what destroyed
+    machines left."""
+    for minute in range(4):
+        azure.settle()
+        _run(db_session, cloud, start + minute * MINUTE)
+    azure.settle()
+
+
 def _cap(db_session, admin, cap: int | None) -> None:
     provider_settings.update(
         db_session,
@@ -155,9 +164,9 @@ def test_the_machine_is_deleted_when_the_job_ends(db_session, member, project, a
     compute_jobs.cancel_job(db_session, member, job=job, now=NOW + 5 * MINUTE)
     for minute in range(5, 12):
         _run(db_session, cloud, NOW + minute * MINUTE)
-    azure.settle()
+    _drain(db_session, cloud, azure, NOW + 12 * MINUTE)
 
-    assert row.state is ComputeInstanceState.DESTROYED and azure.live() == []
+    assert row.state is ComputeInstanceState.DESTROYED and azure.left() == []  # not a disk or an IP left
 
 
 def test_a_gpu_job_is_refused_at_submit(db_session, member, project, cloud) -> None:
@@ -201,7 +210,8 @@ def test_a_spot_vm_azure_takes_back_moves_the_job_to_another(db_session, member,
     _runner_starts(db_session, azure, second, NOW + 6 * MINUTE)
     _run(db_session, cloud, NOW + 6 * MINUTE)
     assert job.state is ComputeJobState.RUNNING
-    assert azure.live() == [second.provider_instance_id]  # nothing of the first one is left to bill
+    _drain(db_session, cloud, azure, NOW + 7 * MINUTE)
+    assert azure.left() == [second.provider_instance_id]  # nothing of the first one is left to bill
 
 
 def test_a_size_without_capacity_is_left_out_and_the_job_takes_the_next(
@@ -235,8 +245,8 @@ def test_a_used_up_quota_leaves_the_region_out_too(db_session, member, project, 
     second = _instance(db_session, job)
     assert [row.provider_offer_id for row in job.instances] == [D4, D4_WEST]
     assert job.instances[0].state is ComputeInstanceState.CREATE_FAILED
-    azure.settle()
-    assert azure.live() == [second.provider_instance_id]
+    _drain(db_session, cloud, azure, NOW + 4 * MINUTE)
+    assert azure.left() == [second.provider_instance_id]
 
 
 def test_a_quota_found_used_up_later_moves_the_job_on(db_session, member, project, azure, cloud) -> None:
@@ -276,8 +286,8 @@ def test_a_create_azure_can_never_do_ends_the_job(db_session, member, project, a
     assert job.state is ComputeJobState.FAILED and len(job.instances) <= 5
     for minute in range(120, 130):
         _run(db_session, cloud, NOW + minute * MINUTE)
-    azure.settle()
-    assert azure.live() == []
+    _drain(db_session, cloud, azure, NOW + 130 * MINUTE)
+    assert azure.left() == []
 
 
 def test_a_plain_vm_has_longer_to_set_itself_up(db_session, member, project, azure, cloud) -> None:

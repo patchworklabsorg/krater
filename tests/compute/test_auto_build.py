@@ -74,9 +74,13 @@ class World:
         )
 
     def refs(self) -> list[str]:
-        """The machines that Azure still has, once it has finished what it does."""
+        """The machines that Azure still has anything of (a VM, a disk, an IP ...), once it has finished what it does
+        and the build task's listings have cleaned up after destroyed ones."""
+        for _ in range(4):
+            self.azure.settle()
+            self.machines.machines()  # the listing each build pass starts with
         self.azure.settle()
-        return self.azure.live()
+        return self.azure.left()
 
     def script(self, build) -> str:
         self.azure.settle()
