@@ -10,6 +10,7 @@
     krater wait <job>                            (until it's done; exits with its exit code)
     krater download <job> results/               (its outputs, checkpoints and logs)
     krater files <project>                       (everything the project stores, against its quota)
+    krater delete-files <job> [checkpoints/step-100/ ...]   (a finished job's stored files, or some, for good)
     krater workspaces download <project> <workspace> ws/   (a box's saved /workspace, as it was)
     krater ssh <job> -- -L 8888:localhost:8888
     krater open <job|project>                    (the web page)
@@ -24,6 +25,7 @@ or `--target '$0.07'` both work. `--json` prints Krater's answer as JSON (with t
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import getpass
 import hashlib
 import json
@@ -36,7 +38,7 @@ import time
 import webbrowser
 from collections.abc import Callable, Sequence
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -468,6 +470,30 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="leave alone a local file that has the same size (default: fetch everything again)",
     )
+    delete_files = commands.add_parser(
+        "delete-files", help="delete a finished job's outputs, checkpoints and logs for good, to free storage"
+    )
+    delete_files.add_argument("job", help=job_help)
+    delete_files.add_argument(
+        "paths",
+        nargs="*",
+        metavar="PATH",
+        help="only these, as `krater download` lays them out: outputs/model.bin, a folder ending in / "
+        "(checkpoints/step-100/), or a pattern in quotes, whose * matches anything ('checkpoints/step-1*/'). Default: all",
+    )
+    delete_files.add_argument("--machine", type=int, metavar="N", help=machine_help)
+    delete_files.add_argument(
+        "--only",
+        action="append",
+        choices=("outputs", "checkpoints", "logs"),
+        help="just this kind (give it again for another; default: all three)",
+    )
+    delete_files.add_argument("--yes", action="store_true", help="don't ask first")
+    delete_files.add_argument(
+        "--reason",
+        help="admins: delete them whatever the rules say (a job still running, a finished project, jobs that read "
+        "them), and why, for Krater's audit log",
+    )
     for action, text in (
         ("cancel", "cancel a job, or end a box now (its machine is destroyed without a last save of /workspace)"),
         ("end", "end a running box: save /workspace, then destroy its machine (its workspace stays)"),
@@ -542,6 +568,7 @@ def _parser() -> argparse.ArgumentParser:
     sifs_rm = sif_commands.add_parser("rm", help="delete one that no job uses")
     sifs_rm.add_argument("project", help=project_help)
     sifs_rm.add_argument("sif", metavar="NAME", help="its name or id")
+    sifs_rm.add_argument("--reason", help="admins: delete it even while a job uses it, and why")
 
     inputs = commands.add_parser("inputs", help="a project's inputs: files its jobs can copy in before they start")
     input_commands = inputs.add_subparsers(dest="inputs_command", required=True)
@@ -602,6 +629,9 @@ def _parser() -> argparse.ArgumentParser:
     workspaces_rm.add_argument("project", help=project_help)
     workspaces_rm.add_argument("workspace", help=workspace_help)
     workspaces_rm.add_argument("--yes", action="store_true", help="don't ask first")
+    workspaces_rm.add_argument(
+        "--reason", help="admins: delete it even while a box uses it (the box can't save it any more), and why"
+    )
 
     prices = commands.add_parser("prices", help="what an hour cost at Krater's last hourly price check, per GPU model")
     prices.add_argument("--all", action="store_true", help="include models nobody is offering right now")
@@ -1886,6 +1916,9 @@ def run(
     elif args.command == "download":
         job_id = _of_machine(krater, resolve.resolve_job(krater, args.job), args.machine)
         return _download(krater, http, job_id, args, say)
+    elif args.command == "delete-files":
+        job_id = _of_machine(krater, resolve.resolve_job(krater, args.job), args.machine)
+        return _delete_files(krater, job_id, args, say, out, prompt)
     elif args.command == "compare":
         refs = list(args.jobs)
         if args.sweep:
@@ -2089,7 +2122,8 @@ def run(
             out(data, lambda: say(f"{data['name']} is ready: krater submit ... --sif {data['name']}"))
         elif args.sifs_command == "rm":
             found = _find_sif(krater.get(base)["sifs"], args.sif)
-            data = krater.delete(f"{base}/{found['id']}")
+            query = f"?{urlencode({'reason': args.reason})}" if args.reason else ""
+            data = krater.delete(f"{base}/{found['id']}{query}")
             out(data, lambda: say(f"Deleted {found['name']}."))
         else:
             data = krater.get(base)
@@ -2160,7 +2194,7 @@ def run(
         workspace = _find_workspace(krater.get(base)["workspaces"], args.workspace)
         if args.workspaces_command == "download":
             return _download_workspace(krater, http, f"{base}/{workspace['id']}/files", workspace, args, say)
-        if workspace["holder"]:
+        if workspace["holder"] and not args.reason:
             say(f"The box {workspace['holder']['name']} uses {workspace['name']}. End it first.")
             return 1
         if not args.yes and prompt(
@@ -2168,7 +2202,8 @@ def run(
         ).strip().lower() not in ("y", "yes"):
             say("Nothing deleted.")
             return 1
-        data = krater.delete(f"{base}/{workspace['id']}")
+        query = f"?{urlencode({'reason': args.reason})}" if args.reason else ""
+        data = krater.delete(f"{base}/{workspace['id']}{query}")
         out(data, lambda: say(f"Deleted {workspace['name']} ({data['deleted']:,} stored files)."))
     elif args.command == "prices":
         data = krater.get("/prices")
@@ -2224,6 +2259,80 @@ def _say_updates(data: dict, say: Callable[[str], None]) -> None:
         say("")
     if data.get("can_post"):
         say(f"Ask for more budget on the web: {data['topup_url']}")
+
+
+def _names(path: str, pattern: str) -> bool:
+    """Whether `pattern` names the stored file `path` (`area/name`): the path itself, a folder of it ending in /, or a
+    shell-style pattern, whose * also crosses folders (`checkpoints/step-1*/` takes what is in those folders)."""
+    if path == pattern or (pattern.endswith("/") and path.startswith(pattern)):
+        return True
+    if not any(ch in pattern for ch in "*?["):
+        return False
+    folders = [path[: i + 1] for i, ch in enumerate(path) if ch == "/"]
+    return fnmatch.fnmatchcase(path, pattern) or any(fnmatch.fnmatchcase(f, pattern.rstrip("/") + "/") for f in folders)
+
+
+def _matching(files: list[dict], pattern: str) -> list[dict]:
+    return [f for f in files if _names(f"{f['area']}/{f['name']}", pattern)]
+
+
+def _delete_files(
+    krater: Krater,
+    job_id: str,
+    args: argparse.Namespace,
+    say: Callable[[str], None],
+    out: Callable[..., None],
+    prompt: Callable[[str], str],
+) -> int:
+    """`krater delete-files`: say what goes, ask, then delete. Krater refuses while the job runs, or while a job still
+    to finish reads any of them."""
+    areas = [area for area in ("outputs", "checkpoints", "logs") if not args.only or area in args.only]
+    files = [f for f in krater.get(f"/jobs/{job_id}/files")["files"] if f["area"] in areas]
+    if args.paths:
+        chosen: dict[str, dict] = {}
+        for pattern in args.paths:
+            hits = _matching(files, pattern)
+            if not hits:
+                say(
+                    f"Job {short(job_id)} has nothing stored at {pattern}. `krater download {short(job_id)}` lays its files out the same way."
+                )
+                return 2
+            chosen.update((f"{f['area']}/{f['name']}", f) for f in hits)
+        files = list(chosen.values())
+    if not files:
+        say(f"Job {short(job_id)} has no {' or '.join(areas)} stored. Nothing deleted.")
+        return 0
+    counts = []
+    for area in areas:
+        mine = [f for f in files if f["area"] == area]
+        if mine:
+            counts.append(f"{len(mine):,} {area} ({_size(sum(f['size_bytes'] for f in mine))})")
+    cluster = krater.get(f"/jobs/{job_id}").get("cluster")
+    whose = f"job {short(job_id)}"
+    if cluster:
+        # Each machine of a job on several has files of its own: only this one's go.
+        whose = f"machine {cluster['number']} of job {short(job_id)} (the other machines' files stay; --machine N)"
+    if args.paths and not args.yes:  # what a pattern took, to read before saying yes
+        for f in files[:10]:
+            say(f"  {f['area']}/{f['name']} ({_size(f['size_bytes'])})")
+        if len(files) > 10:
+            say(f"  and {len(files) - 10:,} more")
+    if not args.yes and prompt(
+        f"Delete {', '.join(counts)} of {whose} for good? Krater keeps no other copy. [y/N] "
+    ).strip().lower() not in ("y", "yes"):
+        say("Nothing deleted.")
+        return 1
+    body: dict = {"paths": [f"{f['area']}/{f['name']}" for f in files]} if args.paths else {"areas": areas}
+    if args.reason:
+        body["reason"] = args.reason
+    data = krater.post(f"/jobs/{job_id}/files/delete", body)
+    out(
+        data,
+        lambda: say(
+            f"Deleted {data['deleted']:,} stored {'file' if data['deleted'] == 1 else 'files'} ({_size(data['bytes'])})."
+        ),
+    )
+    return 0
 
 
 def _say_files(data: dict, say: Callable[[str], None]) -> None:

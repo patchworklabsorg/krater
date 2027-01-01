@@ -3019,3 +3019,23 @@ fieldset.choice-list legend {
 .submit-checks__ready strong {
   color: var(--good);
 }
+
+/* A job's files page (compute/job_files.html): the tick box column, and the bar with "Delete selected", which stays in
+   view at the bottom while a long folder scrolls. */
+.cell-check {
+  width: 2.5rem;
+}
+
+.selection-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}

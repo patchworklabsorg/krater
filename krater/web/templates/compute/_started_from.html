@@ -1,0 +1,6 @@
+{# The finished jobs that started from this job's checkpoints (`compute_files.started_from`), warned of where its
+   checkpoints can be deleted: the job page's "Delete files" and its files page. #}
+<p class="notice notice--warn">{{ started_from_this | length }} finished {{ "job" if started_from_this | length == 1 else "jobs" }}
+        started from these checkpoints ({% for other in started_from_this[:3] %}<a href="/projects/{{ project.id }}/compute/{{ other.id }}">{{ other.whole.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% if started_from_this | length > 3 %} and more{% endif %}).
+        Each stored only what it changed, so a job that starts from one of them later gets only that part once these
+        checkpoints are gone.</p>

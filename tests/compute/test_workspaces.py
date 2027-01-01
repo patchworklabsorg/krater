@@ -487,3 +487,27 @@ def test_only_the_team_and_admins_see_the_projects_files(db_session, member, pro
     assert project_files.summary(db_session, FakeObjectStore(), admin, project).total.files == 0
     with pytest.raises(NotAllowed):
         project_files.summary(db_session, FakeObjectStore(), outsider, project)
+
+
+def test_an_admin_with_a_reason_deletes_a_workspace_a_box_holds(db_session, member, project, admin, client, fake):
+    job, row = _running_box(db_session, member, project, client, fake)
+    store = FakeObjectStore()
+    store.put(job.workspace.prefix + "a.txt", content_type="", size_bytes=5)
+
+    with pytest.raises(InvalidState, match="As an admin you can delete it anyway"):
+        workspaces.delete(db_session, store, admin, workspace=job.workspace, now=NOW)
+    with pytest.raises(NotAllowed):
+        workspaces.delete(db_session, store, member, workspace=job.workspace, now=NOW, reason="mine")
+    count = workspaces.delete(db_session, store, admin, workspace=job.workspace, now=NOW, reason="the team asked")
+
+    assert count == 1 and store.list_prefix(job.workspace.prefix) == []
+    event = db_session.scalars(
+        sa.select(AuditEvent).where(AuditEvent.action == workspaces.AUDIT_WORKSPACE_DELETED)
+    ).one()
+    assert event.reason == "the team asked"
+    assert event.payload["overrode"] == ["held_by_box"] and event.payload["box_id"] == str(job.id)
+    # The box still runs, and may no longer save there: its files would belong to no workspace.
+    with pytest.raises(NotAllowed, match="An admin deleted this box's workspace"):
+        runner_api.begin_upload(
+            db_session, store, row, "workspace", "b.txt", 1, quota_bytes=10**9, now=NOW + timedelta(minutes=3)
+        )

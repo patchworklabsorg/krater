@@ -791,6 +791,9 @@ def _writable(instance: ComputeInstance, area: str) -> None:
     _no_inputs(area)
     if area == WORKSPACE and instance.job.state in FINISHED_JOB_STATES:
         raise NotAllowed("This box has ended: its machine can't change the workspace any more.")
+    if area == WORKSPACE and instance.job.workspace is not None and instance.job.workspace.deleted_at is not None:
+        # An admin deleted it while this box held it (`workspaces.delete`): a save would leave files no row owns.
+        raise NotAllowed("An admin deleted this box's workspace: its machine can't save to it any more.")
 
 
 def begin_upload(

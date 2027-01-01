@@ -59,6 +59,10 @@ AUDIT_STOPPED = "sif_uploads_stopped"
 
 ENDED = "This upload has ended. Start a new one."
 DELETED_BY_TEAM = "The team deleted this file."
+DELETED_BY_ADMIN = "An admin deleted this file."
+#: An admin's delete of a team's uploaded SIF (`delete`).
+AUDIT_SIF_DELETED = "sif_upload_deleted"
+MAX_REASON = 1000  # as `compute_jobs.MAX_REASON`
 DELETED_WITH_PROJECT = "The project finished, so Krater deleted this file."
 #: What nobody checked about a job on an upload (`krater.services.image_checks`), for the member.
 CHECKS_SKIPPED = (
@@ -318,11 +322,29 @@ def complete(
     session.flush()
 
 
-def delete(session: Session, actor: Actor, *, upload: SifUpload, now: datetime, unfinished: bool = False) -> None:
-    """End an upload that no unfinished job uses, by the project's team, also with uploads off. The worker then deletes
-    its file, and only that frees the quota. With `unfinished` it ends only one that isn't complete, for a client that
-    gave up and can't know whether its last call still runs. The caller commits."""
-    _require_team(actor, upload.project)
+def delete(
+    session: Session,
+    actor: Actor,
+    *,
+    upload: SifUpload,
+    now: datetime,
+    unfinished: bool = False,
+    reason: str | None = None,
+) -> None:
+    """End an upload that no unfinished job uses, by the project's team or an admin, also with uploads off. The worker
+    then deletes its file, and only that frees the quota. With `unfinished` it ends only one that isn't complete, for a
+    client that gave up and can't know whether its last call still runs. The caller commits.
+
+    An admin who gives a `reason` ends it even while jobs use it (admins are all powerful): those that haven't started
+    fail when they do. An admin's delete writes an `AuditEvent`. Krater's own short hold on the row still waits."""
+    project = upload.project
+    if not (actor.is_admin or (actor.is_member and teams.on_team(project, actor.user.id))):
+        raise NotAllowed("Only the project's team and admins can delete its uploaded SIFs.")
+    reason = (reason or "").strip() or None
+    if reason is not None and not actor.is_admin:
+        raise NotAllowed("Only Krater's admins can delete a SIF that a job uses.")
+    if reason is not None and len(reason) > MAX_REASON:
+        raise ValidationFailed({"reason": f"Give a reason of up to {MAX_REASON:,} characters."})
     definition_build.lock_project(session, upload.project_id)
     # A job that is being submitted on it holds the row (`for_job`), and will want the project's: no waiting for it.
     row = sa.select(SifUpload).where(SifUpload.id == upload.id).with_for_update(skip_locked=True)
@@ -331,9 +353,24 @@ def delete(session: Session, actor: Actor, *, upload: SifUpload, now: datetime, 
     if upload.state == SIF_DELETED or (unfinished and upload.state != SIF_UPLOADING):
         return
     using = session.scalars(sa.select(ComputeJob.name).where(unfinished_jobs(upload)).limit(1)).first()
-    if using is not None:
-        raise InvalidState(f"The job {using} uses this file and hasn't ended. Cancel it first, or wait.")
-    end(upload, SIF_DELETED, DELETED_BY_TEAM, now=now)
+    if using is not None and reason is None:
+        admin = " As an admin you can delete it anyway: give a reason (krater: --reason)." if actor.is_admin else ""
+        raise InvalidState(f"The job {using} uses this file and hasn't ended. Cancel it first, or wait.{admin}")
+    by_team = actor.is_member and teams.on_team(project, actor.user.id)
+    end(upload, SIF_DELETED, DELETED_BY_TEAM if by_team else DELETED_BY_ADMIN, now=now)
+    if not by_team or reason is not None:
+        audit.record(
+            session,
+            actor,
+            AUDIT_SIF_DELETED,
+            project=project,
+            payload={
+                "sif_id": str(upload.id),
+                "name": upload.name,
+                **({"overrode": ["used_by_job"], "used_by": using} if using is not None else {}),
+            },
+            reason=reason,
+        )
     session.flush()
 
 

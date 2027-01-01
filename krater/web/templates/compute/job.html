@@ -229,7 +229,7 @@
   </p>
   <p class="muted">
     Work since the last good save ({{ box.saved_at | when if box.saved_at else "none yet" }})
-    is only on the machine's disk until a save works. A full storage quota is the usual cause: delete old files or
+    is only on the machine's disk until a save works. A full storage quota is the usual cause: delete finished jobs' files or
     workspaces on the <a href="/projects/{{ project.id }}/files">project's Files page</a>. The box's log below says more.
   </p>
 </section>
@@ -272,7 +272,7 @@
     <p class="muted">Boxes have no command output; SSH in to see what's running. The runner's own log (saves and
       restores of <code>/workspace</code>) appears here within a minute of it starting.</p>
   {% else %}
-    <p class="muted">{% if job.state.value in ("succeeded", "failed", "cancelled") and own_trouble %}Nothing: no log of it reached Krater.{% elif job.state.value in ("succeeded", "failed", "cancelled") %}Nothing: the command printed nothing that reached Krater.{% else %}Nothing yet. {% if preparing %}{{ preparing }} {% endif %}The output appears here within a minute of the command starting.{% endif %}</p>
+    <p class="muted">{% if files_deleted and "logs" in files_deleted.whole %}Its logs were deleted from Krater's storage.{% elif job.state.value in ("succeeded", "failed", "cancelled") and own_trouble %}Nothing: no log of it reached Krater.{% elif job.state.value in ("succeeded", "failed", "cancelled") %}Nothing: the command printed nothing that reached Krater.{% else %}Nothing yet. {% if preparing %}{{ preparing }} {% endif %}The output appears here within a minute of the command starting.{% endif %}</p>
   {% endif %}
 </section>
 
@@ -389,6 +389,7 @@
     <code>$KRATER_CHECKPOINT_DIR</code> (every {{ job.checkpoint_upload_minutes or checkpoint_upload_default }} minutes and at exit),
     and its output logs. A link works for 15 minutes after you click it.
     From a terminal: <code>krater download {{ job.id }}</code>.
+    {% if files %}<a href="/projects/{{ project.id }}/compute/{{ job.id }}/files">Open them by folder{% if can_delete_files and not delete_blocked %}, and delete some{% endif %}</a>.{% endif %}
   </p>
   {% if own_trouble %}<p><span class="badge badge--warn">{{ own_trouble.label }}</span> {{ own_trouble.text }}</p>{% endif %}
   {% if files %}
@@ -410,10 +411,54 @@
     {% if job.state.value in ("succeeded", "failed", "cancelled") and job.kind.value == "job" %}
       <p class="muted">Another job of the project can take them as an input: <code class="break">job:{{ job.id }}/outputs/</code> or <code class="break">job:{{ job.id }}/checkpoints/</code>.{% if job.checkpoints_from %} These are only the files that this job wrote. What it didn't change since its start is with the job it started from.{% endif %}</p>
     {% endif %}
-  {% elif not files_error %}
+  {% elif not files_error and not files_deleted %}
     <p class="muted">{{ "Krater has none of its files." if own_trouble else "It left none." if job.state.value in ("succeeded", "failed", "cancelled") else "None yet." }}</p>
   {% endif %}
+  {% if files_deleted %}
+    <p class="muted">
+      {% if files_deleted.whole %}Its {{ files_deleted.whole | join(", ") }} were deleted{% if files_deleted.some %}, and some of its other files{% endif %}{% else %}Some of its files were deleted{% endif %}
+      from Krater's storage ({{ files_deleted.last_at | when }}).</p>
+  {% endif %}
 </section>
+
+{% if can_delete_files %}
+<section class="card" id="delete-files" aria-labelledby="delete-files-head">
+  <h2 id="delete-files-head">Delete {% if cluster %}machine {{ job.cluster_number }}'s{% else %}its{% endif %} files</h2>
+  {% if delete_blocked and not can_override %}
+    <p class="muted">{{ delete_blocked }}</p>
+  {% else %}
+    {% if delete_blocked %}{% include "compute/_admin_override.html" %}{% endif %}
+    <p class="muted">Deletes them from Krater's storage for good, which frees the project's storage. Krater keeps no
+      other copy: download anything you want to keep first.{% if archive_note %} {{ archive_note }}{% endif %}</p>
+    {% if started_from_this and "checkpoints" in download_kinds %}
+      {% include "compute/_started_from.html" %}
+    {% endif %}
+    <form method="post" action="/projects/{{ project.id }}/compute/{{ job.id }}/files/delete" class="form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="field">
+      <fieldset class="choice-list choice-list--stacked">
+        <legend class="field-label">Which files</legend>
+        {% for area in download_kinds %}
+          {% set in_files = files | selectattr("area", "equalto", area) | list %}
+          {% set users = files_in_use.get(area, []) %}
+          <label class="choice">
+            <input type="checkbox" name="areas" value="{{ area }}"{% if users %}{% if not can_override %} disabled{% endif %}{% else %} checked{% endif %}>
+            {{ area | capitalize }}: {{ "{:,}".format(in_files | length) }} {{ "file" if in_files | length == 1 else "files" }}, {{ in_files | sum(attribute="size_bytes") | filesize }}
+            {% if users %}<span class="muted">(used by {% for other in users[:3] %}<a href="/projects/{{ project.id }}/compute/{{ other.id }}">{{ other.whole.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% if users | length > 3 %} and more{% endif %}, which hasn't finished)</span>{% endif %}
+          </label>
+        {% endfor %}
+      </fieldset>
+      </div>
+      {% if can_override %}{% include "compute/_override_reason.html" %}{% endif %}
+      <label class="choice"><input type="checkbox" name="confirm" required> I understand these files can't be brought back</label>
+      <button type="submit" class="button button--danger">Delete files</button>
+    </form>
+    <p class="muted">To delete only some files or folders, such as older checkpoints, tick them on
+      <a href="/projects/{{ project.id }}/compute/{{ job.id }}/files">its files page</a>. From a terminal:
+      <code>krater delete-files {{ job.id }}</code>, or name files and folders: <code>krater delete-files {{ job.id }} checkpoints/step-100/</code>.</p>
+  {% endif %}
+</section>
+{% endif %}
 {% endif %}
 
 {% if not estimate.fixed and costs.split_known and (job.spend_cents or costs.charged) %}

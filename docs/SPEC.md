@@ -630,6 +630,15 @@ served publicly.
 - **Files of another job** (added Dec 25, 2026; [compute/runner.md](compute/runner.md)). A finished job's outputs and
   checkpoints can be inputs of a later job, and a job on one machine can start from another one's checkpoints. Both only
   within one project. The earlier job's files stay as they are, and use no storage quota a second time.
+- **Deleting a job's files** (added Dec 30, 2026; [guides/compute-jobs.md](guides/compute-jobs.md#delete-job-files)).
+  The team, or an admin, can delete a finished job's outputs, checkpoints and logs, all, by kind, or file by file and
+  folder by folder, while the project
+  goes on: never while a job still to finish reads them or its machine may still upload, and not once the project has
+  finished (its files then stay until their deletion date, if there is one). Each delete is in the audit log.
+  **Admins can delete any project's files no matter what** (decided Dec 30, 2026: admins are all powerful): job files,
+  inputs, workspaces and uploaded SIFs, past every rule above, a box holding its workspace and a job using a SIF. Where
+  a rule would stop the team, the admin gives a reason, which the audit event keeps with the rules set aside. A box
+  whose workspace an admin deleted can't save it any more. Krater's own short hold on a SIF it is reading still waits.
 - **Partner machines' use** (decided Dec 23, 2026). A partner machine's agent reports the machine's own CPU, memory,
   disk, network and GPU use, and nothing while the partner uses the machine or outside the site's hours. Admins see the newest figures and charts of
   the last 24 hours, one reading per 5 minutes, deleted with job metrics. Admins also see on a cluster job's page how

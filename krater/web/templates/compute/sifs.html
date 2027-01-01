@@ -22,7 +22,7 @@
   {% if uploads %}
     <div class="table-scroll">
       <table class="table">
-        <thead><tr><th scope="col">File</th><th scope="col" class="num">Size</th><th scope="col">Uploaded</th>{% if on_team %}<th scope="col"><span class="visually-hidden">Delete</span></th>{% endif %}</tr></thead>
+        <thead><tr><th scope="col">File</th><th scope="col" class="num">Size</th><th scope="col">Uploaded</th>{% if on_team or is_admin %}<th scope="col"><span class="visually-hidden">Delete</span></th>{% endif %}</tr></thead>
         <tbody>
           {% for each in uploads %}
             <tr>
@@ -35,10 +35,11 @@
               </td>
               <td class="num nowrap">{% if each.sif_bytes or each.upload_bytes %}{{ (each.sif_bytes or each.upload_bytes) | filesize }}{% endif %}</td>
               <td class="nowrap">{{ each.created_at | when }}</td>
-              {% if on_team %}
+              {% if on_team or is_admin %}
                 <td>
                   <form method="post" action="/projects/{{ project.id }}/sifs/{{ each.id }}/delete" class="inline-form" data-confirm="Delete this file for good?">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    {% if is_admin %}<input type="text" name="reason" maxlength="1000" placeholder="Reason, if a job uses it" aria-label="Your reason as an admin, needed if a job uses {{ each.name }}">{% endif %}
                     <button type="submit" class="button button--small button--danger" aria-label="Delete {{ each.name }}">Delete</button>
                   </form>
                 </td>

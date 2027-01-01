@@ -931,8 +931,44 @@ with what it cost and how long it ran.
 <a id="files"></a>
 Files stay in Krater's storage and count against the project's storage quota (`krater files <project>` shows it).
 Krater keeps no backup of them, so download what you need to keep. When the quota is full, saves of `/workspace` and
-jobs' uploads fail: delete workspaces you no longer need. Files built from your definition files count for new builds and
-for inputs you upload, and never stop a running job's uploads.
+jobs' uploads fail: delete workspaces, inputs and finished jobs' files you no longer need. Files built from your
+definition files count for new builds and for inputs you upload, and never stop a running job's uploads.
+
+<a id="delete-job-files"></a>
+**Deleting a job's files.** Once a job has finished, its team can delete its outputs, checkpoints and logs. They are
+gone for good, and the project's storage is free at once.
+
+- **Whole kinds:** **Delete files** on the job's page, or `krater delete-files <job>` (`--only checkpoints` for just
+  those; give `--only` again for another kind).
+- **Some files or folders**, such as all but the newest checkpoints: open **its files page** from the job's page. Open
+  folders to see what is in them, tick files and folders (the box at the top ticks the whole folder, and shift-click
+  ticks every box between two), then **Delete selected**. From a terminal, name them as `krater download` lays them
+  out, a folder ending in `/`, or a pattern in quotes:
+
+```bash
+krater delete-files <job> outputs/tmp/ checkpoints/step-100/ checkpoints/step-200/
+```
+
+A pattern needs quotes, and its `*` matches anything: `'checkpoints/step-1*/'` takes `step-1000/` as well as
+`step-100/`. `krater delete-files` lists what it matched before it asks, so read the list first.
+
+Krater refuses, and deletes nothing of what you chose:
+
+- while the job is queued, running or stopped: it still uploads them, or needs them to go on. Also for a few minutes
+  after it ends, until its machine is given back;
+- while a job still to finish reads any of them, through `--checkpoints-from` or an input such as `job:ID/outputs/`.
+  The files page greys those out and names the job. Delete them once that job has ended, or leave them out;
+- once the project has finished: its files stay as they are until the date its **Stored files** page gives, if it
+  gives one.
+
+Krater's admins can delete any project's files whatever these rules say, with a reason that goes in Krater's audit
+log: a job's files, inputs, workspaces (even one a box uses, which then can't save it) and uploaded SIFs (even one a
+job uses). A job that reads what they delete fails, and a running job may lose its progress.
+
+A job that started from another one's checkpoints stored only what it changed. So if you delete the first job's
+checkpoints, a job that later starts from the second one gets only the second one's part. The job's page says when
+that is so. On a job on one machine, deleting a file inside the running job doesn't free storage: the stored copy
+stays until you delete it here.
 
 **After the project ends** (completed or withdrawn), its checkpoints, outputs, logs and workspaces are deleted 30 days
 later by default, and so are the images Krater built for its jobs. The exact date is posted in the project's channel
@@ -1716,7 +1752,7 @@ answer so far as a checkpoint, as above: after a loss, the job reads it again an
 | Packages gone after a box restart | Only `/workspace` is kept. Install into `/workspace` or into your image |
 | A stopped box is still spending | Its disk bills until it's resumed or destroyed. End it to stop that now (its workspace stays), or let Krater destroy it after 24 hours |
 | My old box's files are gone | Its workspace keeps them: continue it in a new box (**Workspace** on the form, or `--workspace`), or download it from **Stored files**. A box that ended before 18 November 2026 kept its last save too |
-| "Workspace isn't saving" on the job page | Saves are failing; the box keeps running. Usually the storage quota is full: delete old workspaces or files under **Stored files**. The box's log says why |
+| "Workspace isn't saving" on the job page | Saves are failing; the box keeps running. Usually the storage quota is full: delete old workspaces under **Stored files**, or finished jobs' files on their pages. The box's log says why |
 | Can't continue a workspace: "in use by" | Another box uses it. Stop or end that box first (both save), or tick **end that box** if it's stopped |
 | A warning about data transfer | Your estimate could cost a big share of your budget. Check the numbers before you confirm |
 | All machines stopped at once | The budget ran out. Ask for more with an amendment |

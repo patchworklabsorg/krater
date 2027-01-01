@@ -1,0 +1,7 @@
+{# An admin's reason for deleting a job's files whatever the rules say. Required where a rule keeps them; elsewhere
+   it is needed only for files that a job still to finish reads, which the server says if so. #}
+<div class="field">
+  <label class="field-label" for="delete-reason">Reason{% if not delete_blocked %}, to delete files that a job still to finish reads{% endif %}</label>
+  <input id="delete-reason" type="text" name="reason" maxlength="1000"{% if delete_blocked %} required{% endif %}>
+  <p class="field-hint">Recorded with the delete in Krater's audit log.</p>
+</div>
