@@ -8,7 +8,7 @@ name:
 | --- | --- |
 | Vast ([vast-api.md](vast-api.md)) | production, since 2026-11-12, and staging |
 | Lambda ([lambda.md](lambda.md)) | staging |
-| Partner compute ([partner.md](partner.md)) | staging, with parts of it still untested on real machines |
+| Partner compute ([partner.md](partner.md)) | production, for the projects that an admin allows, and staging |
 | Azure ([azure.md](azure.md)) | nowhere yet: it hasn't run on a live account |
 
 Design: "Krater Compute v1: design" (a Claude Doc Adam shared). The first paid round ran on staging on 2026-10-11: see

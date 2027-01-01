@@ -9,11 +9,13 @@ Things we've decided to do later, with enough context to pick each one up cold. 
   The database's nightly dump stays on skein beside the database, and the one before each production deploy on weft
   ([dev/production.md](dev/production.md#4-backups)). Where the copies should go isn't decided.
 - **A long-term storage provider.** SeaweedFS was meant to be temporary. The options are R2, B2 or S3, or keeping SeaweedFS
-  with backups. The compute files are to go to R2 while Krater runs ([dev/r2.md](dev/r2.md)); nothing is moved yet.
+  with backups. New compute files go to R2 since December 2026 ([dev/r2.md](dev/r2.md)); the end of that move is still open,
+  and pictures and job images stay in SeaweedFS.
 - **Large requests.** By default, one reviewer's approval is enough for a grant of any size
   ([dev/production.md](dev/production.md#04-open-decisions)).
-- **Partner compute in production.** It runs on staging only, and some checks on real machines are still open
-  ([compute/partner.md](compute/partner.md#turning-it-on)).
+- **Partner compute's last checks.** It runs in production. Some cases still have no planned test on a real machine
+  ([compute/partner.md](compute/partner.md#the-provider)), and a second site needs a choice of sites per project first
+  ([compute/partner.md](compute/partner.md#several-partners)).
 - **Azure's first paid run.** The code has only met a fake Azure ([compute/azure.md](compute/azure.md)).
 - **Old setting names.** Krater still reads the `KRATER_SKYPILOT_*` names of a few settings (`krater/config.py`), which was
   meant for one release only.

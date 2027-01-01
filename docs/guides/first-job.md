@@ -9,6 +9,9 @@ and choose **Try the starter job**. It fills in the form, with **Smoke test firs
 for about a cent. To change the script first, open **Start from a job file**, choose **Download the starter job**, and send
 your version under **A folder of code to run it in**.
 
+**On partner compute** this way doesn't work, because its machines don't run Docker images. Do step 2, then go on with
+[Running on partner compute](partner-compute.md), which uses the same script.
+
 When this works, [Running jobs and boxes](compute-jobs.md) has everything else: prices, boxes, inputs, secrets.
 
 ## What you need

@@ -11,6 +11,8 @@ For members:
   `krater init`, try it free, run it on a GPU for a few cents, get the results.
 - [Running jobs and boxes](compute-jobs.md): preparing an image, submitting a job, choosing a price, results, boxes,
   secrets and the `krater` command.
+- [Running on partner compute](partner-compute.md): a partner's idle machines, step by step: access, your software, a first
+  test, models and data, long runs, several machines.
 - [Run only when compute is cheap](run-when-cheap.md): make a job wait for a GPU price you choose.
 
 For reviewers and admins (Krater lists and shows these only to them, and the two about OSPool only to admins):

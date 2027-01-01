@@ -10,6 +10,9 @@ getting your results back, and working interactively in a box. Everything here w
 **New to Krater compute?** Do [Your first job](first-job.md) first: it runs a ready-made job end to end in about
 half an hour, for a few cents. This guide is the reference for everything after that.
 
+**Is your project on partner compute?** Start with [Running on partner compute](partner-compute.md): access, software and
+prices work differently there. This guide has the rest.
+
 **Basics:** [The short version](#the-short-version) · [How it works](#how-it-works) ·
 [Before your first job](#before-your-first-job) · [Preparing your image](#preparing-your-image) ·
 [What your command sees](#what-your-command-sees)
@@ -42,6 +45,10 @@ half an hour, for a few cents. This guide is the reference for everything after 
 Krater rents GPU machines from [Vast.ai](https://vast.ai), a marketplace where hosts offer GPUs at their own prices,
 and pays for them from your project's budget. You never need a Vast account or a card: Krater holds the account,
 rents the machine, runs your container on it, and destroys the machine when your job is done.
+
+Projects that an admin allows can also use **partner compute**: a partner's own GPU machines, while they are idle. It has a
+fixed price and no boxes, and it runs Apptainer instead of Docker. [Its own guide](partner-compute.md) says how to use it.
+What this guide says about bids, outbid machines and Vast doesn't hold there.
 
 There are two kinds of work:
 
@@ -182,8 +189,8 @@ the machine's startup. Run the same command in the same image on your own comput
 
 ### Definition files
 
-Some machines run Apptainer, not Docker. For those, your team can bring an Apptainer definition file: a text file that
-says which public image to start from and what to install. When Krater offers this, the project's page has a
+[Partner compute](partner-compute.md) runs Apptainer, not Docker. For it, your team brings an Apptainer definition file: a
+text file that says which public image to start from and what to install. When Krater offers this, the project's page has a
 **Definition files** button.
 
 1. **Submit it** there, or with `krater definitions submit <project> image.def`. You can do that as soon as your proposal
@@ -302,7 +309,7 @@ llama-bench -m "$model" -ngl 99 -o json > "$KRATER_OUTPUT_DIR/bench-$KRATER_SWEE
 ```
 
 ```bash
-krater submit vision --name bench --definition 2 --gpus 2 --min-vram 24 --limit 0.80 --count 15 \
+krater submit vision --name bench --provider partner --definition 2 --gpus 2 --gpu "RTX 3090" --count 15 \
   --command "$(cat job.sh)"
 ```
 
@@ -311,7 +318,7 @@ says so explicitly.
 
 ### Uploaded SIFs
 
-For machines that run Apptainer, your team can also upload a finished SIF file that it built itself. Nobody at Patchwork
+For [partner compute](partner-compute.md), your team can also upload a finished SIF file that it built itself. Nobody at Patchwork
 reviews it, so an admin has to allow it for your project first: ask one. Then the project's **Compute** page has an
 **Uploaded SIFs** button.
 
@@ -1209,8 +1216,10 @@ job is its name or the start of its id. If that matches more than one, the CLI l
 
 | Option | Meaning |
 | --- | --- |
-| `--name`, `--image` | Required (`--image` not with `--code` or `--definition`) |
-| `--definition VERSION` | Run the project's own [definition file](#definition-files) instead of an image |
+| `--name`, `--image` | Required (`--image` not with `--code`, `--definition` or `--sif`) |
+| `--provider NAME` | Where it runs, if your project can use more than one place: `vast`, or `partner` for [partner compute](partner-compute.md) |
+| `--definition VERSION` | On partner compute: run the project's own [definition file](#definition-files) instead of an image |
+| `--sif NAME` | On partner compute: run a [SIF file that your team uploaded](#uploaded-sifs) instead of an image |
 | `--code FOLDER` | Send this folder of code and run the command inside it, on Krater's PyTorch image ([how](#no-image-send-a-folder-of-code)) |
 | `--command` | What a job runs (not for a box) |
 | `--box` | A box instead of a job |
@@ -1729,6 +1738,7 @@ answer so far as a checkpoint, as above: after a loss, the job reads it again an
 | No **New job or box** button | You're not on the team, the project isn't approved, it has a funding hold, or compute isn't open yet. The project page says which |
 | Queued, "waiting on verification" | A team member isn't verified in Weave yet. The page lists who |
 | Queued for a long time | Nothing is free at your price. Check [price history](/pricing/history), accept more GPU models, raise the limit, or choose "accept offers up to my max price" |
+| "Partner compute runs only Apptainer images ..." | The job names a Docker image or uses `--code`. Give a [definition file](#definition-files): [how](partner-compute.md#2-get-your-software-approved) |
 | Queued, "Waiting for a free machine" | Every machine that fits is busy. Jobs start by the priority that Krater's admins set, then by the longest wait |
 | "Too few machines can run it" | The job asks for more machines than there are for it now or later. The text says why: [Can enough machines run it?](#can-enough-machines-run-it) |
 | Queued, "... too little free disk" | Those machines would fit otherwise. Ask for less disk if the job can do with less, or wait until other jobs end |

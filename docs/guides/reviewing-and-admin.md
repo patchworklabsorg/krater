@@ -14,6 +14,7 @@ Members' side of all this: [Using Krater](using-krater.md) and [Running jobs and
 - [The admin page](#the-admin-page)
 - [Admin overrides](#admin-overrides)
 - [Compute settings](#compute-settings)
+- [Allow partner compute](#allow-partner-compute)
 - [Allow uploaded SIFs](#allow-uploaded-sifs)
 - [Watching compute](#watching-compute)
 - [Funders](#funders)
@@ -336,9 +337,25 @@ Under **Providers**, each provider has its own stop switch and two settings, eac
 
 With more than one provider on, members choose one per job. A project's own compute settings page has a
 **Providers** section: leave it on "Every enabled provider", or tick the ones its jobs may use. Jobs already queued
-or running keep theirs.
+or running keep theirs. "Every enabled provider" leaves out partner compute: see
+[Allow partner compute](#allow-partner-compute).
 
 The page also shows Vast's daily search quota and any hourly spend check that didn't match Vast's charges.
+
+## Allow partner compute
+
+Each project needs an admin's yes for partner compute. What the team does is in
+[Running on partner compute](partner-compute.md).
+
+1. Open **Compute settings for this project** on the project's Admin card, and go to **Providers**. Choose **Only these**, tick
+   **Partner compute**, and keep **Vast.ai** ticked if the team should still be able to rent there. Give a reason.
+2. On the same page, set what the team asked for: **Machines at once** (4 by default; the machines of a job on several don't
+   count) and the **Storage quota** (50 GB by default, for the checkpoints, outputs and inputs of all its jobs).
+3. [Review its definition file](#definition-files), and [have it built](#build-a-definition-file) once the project is approved and
+   its team verified. Before that, the team can't queue a job there.
+4. Check the budget. A running job holds the price of its machines for its whole max runtime.
+
+For a job on several machines, **Most machines of one job** under **Providers** on `/admin/compute` must be on too.
 
 ## Build a definition file
 

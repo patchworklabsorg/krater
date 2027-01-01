@@ -230,8 +230,8 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
   machine (a presigned download, OSDF) and runs it (the runner on the host, `apptainer exec` with the fixed sandbox
   flags) is the provider's own launch code. Partner compute sends its agents a presigned download
   ([partner.md](partner.md#the-jobs-image)), and the runner starts it there with Apptainer
-  ([runner.md](runner.md#on-a-provider-that-runs-sif-files)). CI tests it on a virtual machine without a GPU, and on
-  staging a real partner machine has run a test job from a SIF on its GPUs. What is still untested there is in
+  ([runner.md](runner.md#on-a-provider-that-runs-sif-files)). CI tests it on a virtual machine without a GPU, and
+  partner machines run teams' jobs this way in production. What no planned test has covered is in
   [partner.md](partner.md#the-provider). See [images.md](images.md#one-image-for-every-provider).
 - A provider that pulls Docker images gets `Launch.login` with imports on: the `docker login` for `Launch.image`, which
   is Patchwork's private copy then. Its `create_request` must pass it on where no log or `repr` shows it
