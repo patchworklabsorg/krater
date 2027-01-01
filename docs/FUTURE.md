@@ -5,7 +5,8 @@ Things we've decided to do later, with enough context to pick each one up cold. 
 
 ## Loose ends
 
-- **Backups off the machine.** Screenshots, checkpoints and outputs sit in SeaweedFS on weft's own disk, with no backup.
+- **Backups off the machine.** Screenshots, job images and the compute files from before the move to R2 sit in SeaweedFS on
+  weft's own disk, with no backup.
   The database's nightly dump stays on skein beside the database, and the one before each production deploy on weft
   ([dev/production.md](dev/production.md#4-backups)). Where the copies should go isn't decided.
 - **A long-term storage provider.** SeaweedFS was meant to be temporary. The options are R2, B2 or S3, or keeping SeaweedFS

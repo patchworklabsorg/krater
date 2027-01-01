@@ -61,7 +61,8 @@ To install packages, add a `%post` section. Give versions, so that you know what
     pip install --no-cache-dir transformers==4.53.0 datasets==3.6.0
 ```
 
-Send it in on your project's page, under **Definition files**, or from a terminal (`vision` is your project's name):
+Send it in on your project's page, under **Definition files**, or from a terminal. The `krater` command needs
+[installing and a sign-in](compute-jobs.md#install-and-sign-in) once. `vision` is your project's name:
 
 ```bash
 krater definitions submit vision image.def
@@ -114,11 +115,13 @@ krater logs partner-test -f
 **On the web:** choose **Partner compute** under **Where it runs**, then your version under **Your own definition file**. Put
 the script's name under **Inputs from this project**, and tick **Smoke test first**.
 
-The first start takes longer, because the machine has to download your software. When the test passed, run the whole job:
+The first start takes longer, because the machine has to download your software. When the test passed, run the whole job, under
+a name of its own. Download its results once it has finished:
 
 ```bash
-krater rerun partner-test --no-smoke
-krater download partner-test results/ --only outputs
+krater rerun partner-test --no-smoke --name partner-run
+krater logs partner-run -f
+krater download partner-run results/ --only outputs
 ```
 
 ## 4. Bring your model and data
@@ -227,7 +230,7 @@ Krater doesn't name the partner to teams.
 | The form doesn't offer **Partner compute** | Your project isn't allowed to use it yet. Ask in your project's channel |
 | "Partner compute runs only Apptainer images, and Krater doesn't build them here" | The job names a Docker image, or uses `--code`. Give `--definition` instead |
 | "... the project has none ready yet" on the form | Your definition file isn't approved and built yet. Its page says how far it is |
-| "Choose where the job runs" | Your project can use more than one place. Add `--provider partner` |
+| "Choose where the job runs: ..." | Your project can use more than one place. Add `--provider partner` |
 | "Leave the price out" | You gave a `--limit` or `--max` under the fixed price |
 | Queued, "Waiting for a free machine" | Other jobs or the partner use the machines. Jobs start by the priority that admins set, then by the longest wait |
 | Queued, "... too little free disk" | Ask for less disk, if the job can do with less |

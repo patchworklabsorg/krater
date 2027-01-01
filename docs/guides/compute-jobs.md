@@ -313,6 +313,9 @@ krater submit vision --name bench --provider partner --definition 2 --gpus 2 --g
   --command "$(cat job.sh)"
 ```
 
+The price is fixed there, so the command gives none. Of the 15 jobs, as many run at once as your project may have machines
+(4 unless an admin changed it), and the others wait.
+
 llama.cpp sees every GPU of the job and splits the model by layer across them. That is its default; `--split-mode layer`
 says so explicitly.
 
@@ -373,6 +376,8 @@ Your command can stop part-way through, for reasons that aren't its fault:
 
 - an interruptible machine is outbid and Krater moves the job to another machine;
 - a host fails, and Krater starts the job again elsewhere;
+- on [partner compute](partner-compute.md#5-save-your-work-because-the-machine-can-go-away), the partner takes the machine back, or
+  its hours for Krater end;
 - Krater loses touch with the machine for a long time, and the machine stops itself to stop billing.
 
 Each time, the job starts again from the beginning of your command, with the latest uploaded checkpoints restored
@@ -877,11 +882,13 @@ your job has left its machine (`krater move <job> --stop`).
   other machine is tried: each would get the same answer.
 - **A machine that never starts** (the image has no shell, or the host is broken) is destroyed, and
   the job is tried on another host. After three bad hosts in a row, or 30 minutes without starting, the job fails:
-  by then the image is the likelier cause.
-- **A runner that stops reporting** (the machine crashed or lost its network) for 30 minutes fails the job.
+  by then the image is the likelier cause. On partner compute a machine has up to 3 hours to download your software and
+  start, and the job fails after four attempts in a row that ended before its start.
+- **A runner that stops reporting** (the machine crashed or lost its network) for 30 minutes fails the job. On partner
+  compute, a machine that Krater hears nothing from for 5 minutes counts as lost, and the job goes on elsewhere.
 - **If Krater itself is down** for a long time (3 hours by default), your machine stops itself, keeping its disk, so
   nothing bills unwatched. When Krater is back it starts the machine again and your job carries on from the
-  checkpoints on its disk.
+  checkpoints on its disk. Partner machines don't stop themselves this way.
 - **When a job ends**, Krater posts in your project's Slack channel: finished, failed (with why), or stopped by Krater
   or an admin, with what it cost, mentioning whoever submitted it. Your own cancels aren't posted.
 - **A GPU that sits idle** (under 5% use for 30 minutes by default) gets one warning in the channel. The job keeps
@@ -1749,7 +1756,7 @@ answer so far as a checkpoint, as above: after a loss, the job reads it again an
 | Queued, "Krater fetches the model" | Krater downloads the job's [model](#models) for the first time, and says how far it is. The job starts by itself. If the download stalls, the page says so and Krater tries again; after five failed tries the job fails |
 | "Hugging Face has no public model ..." on the form | Check the name: it is `owner/name`, as in the model's web address. A private model has to go in your [inputs](#models) |
 | "No such file or directory" for files in `$KRATER_MODEL_DIR` | With `--split-model` a machine has only its own layers. Leave it out if your program needs the whole model |
-| Failed in `starting` | The image couldn't be pulled (wrong name, private registry), or it has no `sh` and none of curl, wget or Python. Try `docker run --rm <image> sh -c "command -v curl wget python3"` |
+| Failed in `starting` | On partner compute, **What happened** on the job's page says why each attempt ended. Elsewhere: the image couldn't be pulled (wrong name, private registry), or it has no `sh` and none of curl, wget or Python. Try `docker run --rm <image> sh -c "command -v curl wget python3"` |
 | Failed, exit code 125 | The runner couldn't create its directories. Check that the image's user can write to `/tmp` |
 | Failed with your program's exit code | Your command failed. Read **Output**. Run the same command locally in the image |
 | Failed, max runtime | It got to the end of **Stop after**. Krater stopped it a little early and saved its outputs and checkpoints ([how](#when-a-job-reaches-a-limit)). Raise the limit, and start the new job from those checkpoints (`--checkpoints-from`) |
@@ -1790,9 +1797,9 @@ Admins can change the defaults per project.
 | Outbid: move after (target and max) | 30 minutes by default |
 | Box idle stop | 30 minutes by default |
 | Stopped box destroyed after | 24 hours by default |
-| Machine never starts | Failed after 30 minutes, or 3 bad hosts |
-| Runner silent | Failed after 30 minutes by default |
-| Machine stops itself without Krater | After 3 hours by default |
+| Machine never starts | Failed after 30 minutes, or 3 bad hosts. On partner compute: 3 hours for the download, then one more try, or 4 attempts in a row |
+| Runner silent | Failed after 30 minutes by default. A partner machine that is silent for 5 minutes is lost, and the job moves |
+| Machine stops itself without Krater | After 3 hours by default. Not on partner compute |
 | Storage quota (checkpoints and outputs) | 50 GB per project by default |
 | Log kept per attempt | 16 MB |
 | Checkpoint upload | Every 10 minutes and at exit |

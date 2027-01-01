@@ -327,8 +327,8 @@ your amount with it.
 **Can someone outside Patchwork join my team?** They need a Patchwork account first, then you invite them by
 Patchwork ID.
 
-**Can I use my own computer's GPU or another cloud?** Krater only tracks compute it rents, and compute a partner
-grant funds.
+**Can I use my own computer's GPU or another cloud?** No. Krater runs jobs on machines it rents and, for projects
+that an admin allows, on [partner compute](partner-compute.md). It also tracks compute that a partner grant funds.
 
 **Who sees my project?** Your team, reviewers and admins while it's in progress. The public sees it only once it's
 completed, in the gallery.
