@@ -307,7 +307,9 @@ class AzureClient:
         # a record in the listing after, unless its machine was destroyed.
         try:
             resources: list[dict[str, Any]] | None = list(
-                self._pages(f"{self._group}/resources", api_version=RESOURCES_API, params={})
+                self._pages(
+                    f"{self._group}/resources", api_version=RESOURCES_API, params={"$expand": "provisioningState"}
+                )
             )
         except AzureRequestFailedError as exc:
             # Refused (a role without `resources/read`, say): the machines are still listed, nothing is cleaned up.
@@ -346,7 +348,10 @@ class AzureClient:
                 now = [parts[p] for p in step if p in parts]
                 if now:
                     for resource in now:
-                        self._delete_part(label, resource)
+                        # Azure takes a while to delete a VM, so the first listing after a destroy still sees it:
+                        # a part being deleted waits, rather than being deleted again (and its VM taken for a leak).
+                        if str(resource.get("provisioningState", "")).lower() != "deleting":
+                            self._delete_part(label, resource)
                     break  # the next step waits until these are gone
 
     def _record_gone(self, label: str) -> bool:
