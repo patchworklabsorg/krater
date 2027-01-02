@@ -16,11 +16,11 @@ Krater depends on this Weave work. All of it is merged on Weave `main`:
 - the directory API: [patchworklabsorg/weave#166](https://github.com/patchworklabsorg/weave/pull/166).
 
 Patch roles (the `patches` scope and claim) need
-[patchworklabsorg/weave#288](https://github.com/patchworklabsorg/weave/pull/288), which is not merged yet. See
+[patchworklabsorg/weave#288](https://github.com/patchworklabsorg/weave/pull/288), merged on Nov 12, 2026. See
 "Patch roles" below for the deploy order.
 
-Verification before funding reads the directory fields `verification_status`, `minor` and `guardian_verified` (see
-"Verification before funding" below). Weave `main` sends all three. A Weave without `verification_status` holds every
+Verification before funding reads the directory fields `verification_status` and `minor` (see
+"Verification before funding" below). Weave `main` sends both. A Weave without `verification_status` holds every
 project's budget and compute. The demographics gate reads the field
 `demographics_answered` and links to Weave's page `/profile/demographics`. Krater also works with a Weave that
 doesn't send that field yet (see "Demographics gate" below).
@@ -269,11 +269,9 @@ has budget.
 
 | Directory record | Krater's answer |
 | --- | --- |
-| `verification_status: "verified"`, `minor: false` | Clear |
-| `verification_status: "verified"`, `minor: true`, `guardian_verified: true` | Clear |
+| `verification_status: "verified"`, whatever `minor` says | Clear. Weave verifies a minor only with the guardian's consent and the guardian on the call |
 | `verification_status` anything else: `needs_submission`, `pending`, `ineligible` | Held, and the member is named with the status |
 | A record without `verification_status` | Held, with a warning in the log |
-| `minor: true`, `guardian_verified` false or missing | Held, and the member is named |
 | A record without `minor` | Not known to be a minor, with a warning in the log; ID verification still applies |
 | No record (404) | Held, and the member is named as "not available in Weave (no access to Krater)" |
 | Weave can't be reached | Held ("try again") |

@@ -142,7 +142,8 @@ machines can run it (`can_start` is false). It asks nothing, so that scripts go 
   `examples/starter` (dot files stored without the dot); `tests/test_cli.py` fails if the two differ. It works
   without signing in, refuses to overwrite files unless `--force`, and puts `--project` into `job.toml`.
 - `--provider NAME` (or `provider` in a job file) says where the job runs, when the project may use more than one
-  provider. Left out, Krater picks the only one the project may use, or refuses and lists them. A Krater from before
+  provider. Left out, Krater picks the only one the project may use, or refuses and lists them. A project for which no
+  admin has chosen one yet can't submit. A Krater from before
   providers per job ignores it: the CLI sees the job come back on another provider and cancels it before it starts.
 - `--machines N` and `--command-for NUMBER COMMAND` (`machines` and a table `[command-for]` in a job file) queue one job
   on several machines ([clusters.md](clusters.md)). A sweep's variables go in front of every machine's command. A Krater
@@ -389,7 +390,7 @@ In Weave, create an OAuth application **Krater CLI**:
 - **Who may use it:** the same app-access restriction as Krater's own app, so only Ganymede members can sign in.
 
 Then set `KRATER_WEAVE_CLI_CLIENT_ID` to its client id in Krater's environment. The API exists only with that set and
-`KRATER_COMPUTE_MODE=vast`.
+Krater Compute on (`KRATER_COMPUTE_PROVIDERS`).
 
 **A nicer sign-in, later:** with a loopback redirect the browser hands the code straight back to the CLI. Doorkeeper
 already matches `http://127.0.0.1/callback` on any port, but Weave in production refuses plain-http redirect URIs

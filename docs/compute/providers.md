@@ -77,7 +77,8 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
    `flag_file`, or `None` with `capabilities.self_stop` off). Set `ends_on_exit` when the provider frees the machine
    as soon as the job's process ends (a batch slot): the bootstrap then doesn't wait and the runner exits when the job
    is done ([runner.md](runner.md#when-the-job-is-done)). A flag Vast lacks goes on `ProviderInfo`, not
-   `Capabilities` (Vast's tests require it to have every capability). Set `cpu_only` when it rents machines with no GPU. Add its name to `Settings.compute_mode`.
+   `Capabilities` (Vast's tests require it to have every capability). Set `cpu_only` when it rents machines with no GPU. `KRATER_COMPUTE_PROVIDERS` takes it by its registered
+   name; `Settings.compute_mode` stays as it is.
 4. **Pass the kit.** Add the provider to `test_contract.py`'s `harness` fixture, or give a test module of its own a
    `harness` fixture and `from tests.providers.contract import *`. The `Harness` holds the registration, a client
    against the fake, an id the account never had, and the fake's levers: lose the next create's answer, time every
@@ -149,7 +150,8 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
   (`project_compute_settings.allowed_providers`), which an admin chooses with the approval of its proposal
   (`choose_at_approval`) and changes under **Providers** on the project's compute settings page. An approval without a
   choice leaves the list empty: nowhere (`start_without_choice`). No list at all (null) is a project approved before
-  that choice came in, which may use every enabled provider but the `opt_in` ones. The list is narrowed by each provider's own `gates(session, weave_client, project)`, which
+  that choice came in, which may use every enabled provider but the `opt_in` ones. The list is narrowed by each
+  provider's own `gates(session, weave_client, project)`, which
   says why a project may not use it. Submit refuses a provider the project may not use with that reason. Members see
   only the ones it may use (`provider_settings.usable`): on the form, and in `GET /api/v1/projects/{id}/providers`,
   which gives each one's fixed price and longest max runtime.
@@ -163,7 +165,7 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
 - `ProviderInfo.display_title(session, project)`, when set, is what members on that project call the provider
   (`title_for`); `title` is what admins see.
 
-### Still Vast-shaped (to change with the second provider)
+### Still Vast-shaped
 
 - **Price history and live prices.** `/pricing/history` samples only Vast's market (`gpu_price_samples.provider` is
   there for later), live quotes on the job form are Vast's only, and the public catalog behind the budget estimator is
@@ -255,7 +257,8 @@ It added these to the seam:
   and queues the job again.
 - `ProviderInfo.moves_jobs`: a person may move a running job between its machines ([scheduler.md](scheduler.md#moving-a-job-by-hand)).
   Its client is a `MovingProvider`: it says when an ended machine has really stopped, and which images a machine has.
-- `ProviderInfo.opt_in`: only projects whose own allowed providers name it may use it (`provider_settings.choices`).
+- `ProviderInfo.opt_in`: only projects whose own allowed providers name it may use it (`provider_settings.choices`). It matters only for
+  projects with no list, from before an admin had to choose: a list names every provider that the project may use.
 - `Launch.num_gpus`: the GPUs the job asked for, for a provider that shares a machine between jobs.
 - `ProviderInfo.clusters` and the `ClusterProvider` protocol (2026-12-23): `cluster_machines` lists the machines that a
   whole job could have, with what runs on them, and `create_group` rents several at once or none

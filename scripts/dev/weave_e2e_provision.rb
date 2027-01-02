@@ -65,7 +65,7 @@ app = Doorkeeper::Application.create!(
   name: app_name,
   redirect_uri: redirect_uri,
   confidential: true,
-  scopes: "openid profile email groups roles slack directory quilt",
+  scopes: "openid profile email groups roles slack patches directory quilt",
   access_policy: "everyone",
   requires_code_of_conduct: true
 )

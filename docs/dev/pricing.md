@@ -91,7 +91,8 @@ cores × instances × the **CPU price per core-hour** (`pricing.cpu_core_rate_mi
 RAM isn't priced. `*_rate` is optional and is one instance's price per hour, not per core; Krater's price is kept as
 `market_rate_cents`. The stored estimate has `accelerator_name: "CPU only"`, `accelerator_count: 1` and `cpu_cores`;
 its summary reads "CPU only, 16 cores × 40h at $0.096/hr ... (Krater's CPU price, $0.006 per core-hour)". Only GPU
-estimates leave `cpu_cores` out. Krater Compute itself still rents GPU machines only.
+estimates leave `cpu_cores` out. Krater Compute runs such jobs only on a provider with CPU-only
+machines (`ProviderInfo.cpu_only`).
 
 **Partner compute.** With `partner` among the enabled providers, each estimator asks where the work runs (`*_where`: `rented` or
 `partner`). For `partner` it asks for the machines at once (`*_machines`, 1 to 64: one job on all of them, or several jobs). It's

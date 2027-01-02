@@ -1,8 +1,8 @@
 # Krater Compute scheduler
 
 `krater/compute/scheduler.py` is the only code that rents or destroys Vast machines. The worker runs one pass a
-minute (`compute_schedule`), under a procrastinate lock so passes never overlap, and only with
-`KRATER_COMPUTE_MODE=vast` and a usable Vast client. In production `vast` requires `KRATER_VAST_MODE=live`.
+minute (`compute_schedule`), under a procrastinate lock so passes never overlap, and only when
+Krater Compute is on (`Settings.compute_on`) and a provider has a usable client. In production `vast` requires `KRATER_VAST_MODE=live`.
 With several providers in `KRATER_COMPUTE_PROVIDERS` it runs `run_all`, one watch and start step per provider after
 the shared steps (`docs/compute/providers.md` "A scheduler pass per provider").
 
@@ -359,11 +359,3 @@ Not used for any decision yet; kept so wait-time forecasts and outbid-adjusted p
 Jobs: `queued` → `starting` → `running` ⇄ `paused`, ending `succeeded`, `failed` or `cancelled`. Instances:
 `creating` → `provisioning` → `running` ⇄ `paused` → `destroyed`, or `create_failed`. `compute_events` logs every
 step for the member and admins.
-
-## Not yet
-
-- The runner: until it exists, the container runs the member's command in a shell that then waits forever (Vast
-  restarts a container whose main process exits, and keeps billing). Jobs therefore don't report success yet.
-- The spend loop (live estimate into `SpendSnapshot`, the 100% hard stop) and hourly reconciliation with
-  `/api/v0/charges`.
-- Boxes (SSH, Jupyter, idle stop), the member UI and the CLI.

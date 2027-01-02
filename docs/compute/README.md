@@ -11,6 +11,9 @@ name:
 | Partner compute ([partner.md](partner.md)) | production, for the projects that an admin allows, and staging |
 | Azure ([azure.md](azure.md)) | nowhere yet: it hasn't run on a live account |
 
+Each project uses only the ones that an admin chose for it, with the approval of its proposal or later
+([providers.md](providers.md)).
+
 Design: "Krater Compute v1: design" (a Claude Doc Adam shared). The first paid round ran on staging on 2026-10-11: see
 [Paid checks](#paid-checks).
 

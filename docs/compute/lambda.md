@@ -1,7 +1,7 @@
 # Lambda: what Krater Compute will rely on
 
 Lambda's GPU cloud (formerly Lambda Labs) rents whole VMs with 1 to 8 NVIDIA GPUs, on demand, at fixed prices. It is
-the second provider Krater is being set up for, beside Vast. `krater/lambda_cloud/` has the client and its fake
+a provider of Krater Compute, on staging since 2026-12-20. `krater/lambda_cloud/` has the client and its fake
 (not `krater/lambda/`: `lambda` is a Python keyword), and `krater/lambda_cloud/launch.py` the cloud-init script that
 starts a job. Lambda is registered as the provider `lambda`, and stays off until `KRATER_COMPUTE_PROVIDERS` names it.
 
@@ -51,7 +51,8 @@ Also in the API, unused so far: SSH keys, images by region, filesystems, firewal
   given about $0.08: a pass that misses `active` still undercounts by up to the time before the runner starts.
 - Published on-demand prices per GPU-hour (2026-12-19): A10 $1.29, RTX A6000 $1.09, Quadro RTX 6000 $0.69, A100
   40 GB $1.99, A100 80 GB (8×) $3.19, H100 PCIe $3.79, H100 SXM $4.69–$4.89, B200 $7.69–$7.99, B300 $9.50, GH200
-  $2.59 (arm64), V100 (8×) $0.79. Multi-GPU types cost the per-GPU price times the GPUs. No CPU-only types.
+  $2.59 (arm64), V100 (8×) $0.79. Multi-GPU types cost the per-GPU price times the GPUs. The price page lists no CPU-only
+  types; the API does (below).
 
 ## How the client uses it (`krater/lambda_cloud/`)
 
@@ -167,7 +168,7 @@ over a public tunnel. Three jobs on `gpu_1x_rtx6000` in `us-south-2`, about $0.2
   `KRATER_LAMBDA_SSH_KEY_NAME=krater-staging`, and gives only the worker `KRATER_LAMBDA_API_KEY`. The Lambda account
   holds the public half of `krater-staging` and nobody holds the private half. Labels use staging's `krater-staging-`
   prefix.
-- **Production** rents on Vast only.
+- **Production** doesn't rent on Lambda.
 
 ## Still open (a live machine answers these)
 

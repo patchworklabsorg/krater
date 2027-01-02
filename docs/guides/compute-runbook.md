@@ -103,10 +103,11 @@ saving, and jobs that end lose their last outputs.
    uploads are refused instead of everyone's.
 3. Check that finished projects' files are being deleted: each completed or withdrawn project shows the date its files
    go. **Delete finished projects' files after** must be above 0 for that.
-4. If the store is simply too small, it's grown in the infra repo (`storage.maxVolumes` for the deployment, and the
-   host's disk), then `KRATER_COMPUTE_STORE_CAPACITY_GB` updated to match.
+4. If the store is simply too small: where the compute files are on a service of their own, such as R2 ([r2.md](../dev/r2.md)),
+   decide how much more to pay for, and raise `KRATER_COMPUTE_S3_CAPACITY_GB`. Where they are on the main storage, grow that in the
+   infra repo (`storage.maxVolumes` for the deployment, and the host's disk), then update `KRATER_COMPUTE_STORE_CAPACITY_GB` to match.
 
-This alert can stay closed while the store is full: see the next one. The page counts stored bytes. Disk use on the host is somewhat higher: the store frees a deleted file's space only when
+This alert can stay closed while the store is full: see the next one. The page counts stored bytes. On the main storage, disk use on the host is somewhat higher: it frees a deleted file's space only when
 it compacts a volume.
 
 ## "Krater's storage doesn't take writes"
@@ -116,7 +117,7 @@ failures, each within 15 minutes of the one before, and says which bucket failed
 likely fail too: checkpoints stop saving, and jobs that end lose their last outputs. It clears 15 to 20 minutes after the
 writes work again.
 
-1. **"InternalError"** from the storage: it is probably out of volumes or disk, even if **Spend and storage** shows room.
+1. **"InternalError"** from the main storage: it is probably out of volumes or disk, even if **Spend and storage** shows room.
    SeaweedFS gives each bucket its own volumes out of one limit, and the page counts only stored bytes. Inside the
    storage's container, `curl -s http://localhost:9333/dir/status` (its master port, which isn't published) shows `Free`
    volumes and each bucket's `writables`. With Compose: `docker compose exec storage curl ...`. With `Free` at 0 and no `writables` for the bucket, raise the limit in the
@@ -182,7 +183,8 @@ The job page says why under its name. The common reasons:
 
 The scheduler keeps retrying, and after 5 failures in 15 minutes the alerts channel says "the compute scheduler keeps
 failing". Machines already running keep running and keep billing. If Vast is down for long, or you can't tell whether
-machines are being watched, use the stop switch. Machines that can't reach Krater stop themselves after 3 hours.
+machines are being watched, use the stop switch. Vast's machines stop themselves after 3 hours without Krater. **Lambda's and Azure's don't, and keep
+billing:** if Krater stays down, end them in the provider's console.
 
 Each alert says what failed and why: the error's root cause and what it usually means. The Problems card on
 `/admin/compute` lists every failure of the last 24 hours. Read them before blaming Vast:
@@ -213,7 +215,7 @@ While it's stale, or the worker's own connection test (TCP to 1.1.1.1 and 8.8.8.
 does nothing about a machine whose runner has gone silent: no "stopped reporting", no "didn't start". The job's log
 says "The runner is silent, but so is Krater's network". Once the network is back, each held runner gets its full
 deadlines again, and Krater looks at Vast's listing before acting. A runner silent for over 6 hours is acted on
-anyway, after one more heartbeat timeout. Live runners stop their own machines after 3 hours without Krater.
+anyway, after one more heartbeat timeout. On Vast, live runners stop their own machines after 3 hours without Krater.
 
 All of this is only where `KRATER_EDGE_PING_EXPECTED` is on: turn it on once alastor's timer reaches the deploy.
 Off, pings are recorded but ignored. The endpoint is open, so a setting, not the first ping that arrives, turns

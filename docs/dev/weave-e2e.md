@@ -21,7 +21,7 @@ idempotently create, in Weave's own database:
   confirmed emails and have accepted the Code of Conduct. Weave refuses every app to a user who has not
   (patchworklabsorg/weave#171).
 - a confidential OAuth application ("Krater (e2e)") with redirect URI
-  `http://localhost:8201/auth/callback`, scopes `openid profile email groups roles slack directory quilt`, and
+  `http://localhost:8201/auth/callback`, scopes `openid profile email groups roles slack patches directory quilt`, and
   `access_policy` `everyone`. The open policy lets the non-member reach Krater, so the check proves that Krater
   itself refuses them. The script **recreates** the app every run, because Weave hashes its secret at rest and
   shows it only right after creation.
@@ -118,8 +118,7 @@ Step 1's `bin/rails runner` and the tests' magic-link minting both need a runnab
 `bundle`/`rails`. On Windows the whole flow still works with Weave in a container and a tiny
 `bundle` shim on `PATH` that forwards into it:
 
-1. Start Weave in a container (this mirrors `E:/Projects/Krater/weave-testenv`, which already
-   builds a Ruby 4 image for Weave's own test suite). The container must reach Weave's Postgres
+1. Start Weave in a container (an image with Ruby 4 and Weave's gems). The container must reach Weave's Postgres
    over `localhost`, so share the database container's network namespace rather than joining its
    network, and publish the Rails port through a second container running `socat`, since Docker
    forbids `-p` together with `--network container:`.

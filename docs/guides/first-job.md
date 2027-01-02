@@ -1,7 +1,7 @@
 # Your first job
 
 From nothing to a finished training run on a GPU, using Krater's starter: a small job that already does what
-Krater needs. Allow about 20 minutes, most of it waiting; the GPU time costs a few cents. You don't need to build or
+Krater needs. Allow about 40 minutes, most of it waiting; the GPU time costs a few cents. You don't need to build or
 publish an image.
 
 This is the way with the `krater` command. **Without a terminal:** open **New job or box** on your project's Compute page
@@ -20,8 +20,8 @@ When this works, [Running jobs and boxes](compute-jobs.md) has everything else: 
 
 ## What you need
 
-- **An approved project with a budget**, and everyone on its team verified in Weave. The project page says if
-  anything is missing. (New here? [Using Krater](using-krater.md) covers applying.)
+- **An approved project with a budget**, everyone on its team verified in Weave, and a place to run jobs, which an admin chooses
+  with the approval. The project page says if anything is missing. (New here? [Using Krater](using-krater.md) covers applying.)
 - **The `krater` command**, signed in (Python 3.10 or newer; details in
   [Install and sign in](compute-jobs.md#install-and-sign-in)):
 

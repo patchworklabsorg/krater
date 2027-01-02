@@ -26,10 +26,10 @@ accounting shows it. The rules are in [SPEC.md](../SPEC.md) "OSPool grants".
 6. Give a reason and choose **Record OSPool grant**.
 
 Krater cancels the project's held budget and clears its funding hold, since the OSPool funds it instead. Nothing goes
-to the ledger or Quilt. The project now shows *Approved · Partner grant*, and a post in its channel says what you did.
+to the ledger or Quilt. The project now shows *Approved · OSPool* to its team, reviewers and admins, and a post in its channel says what you did.
 
-Members and reviewers never see OSPool or OSG named: the badge, the project's card and the channel post all say
-"partner grant". Your **reason** goes in the channel as you typed it, so leave the name out of it.
+On a project with a grant, its team and reviewers read OSPool's name: in the badge, on the project's card and in its channels.
+Everywhere else Krater says "partner". Your **reason** goes in the project's channel as you typed it.
 
 ## Read the usage
 
