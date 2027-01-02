@@ -50,6 +50,8 @@ type fakeKrater struct {
 	storageFails int
 	// Krater answers 503 to this many deletes before working.
 	deleteFails int
+	// What /start says of freeing the stored checkpoints that the job deleted.
+	freesCheckpoints bool
 	// Storage answers 503 to this many GETs before working.
 	storageGetFails int
 	// What Krater answers to a full shared folder: why the job ends, or blank (it goes on elsewhere). sharedStatus: another
@@ -185,7 +187,8 @@ func (f *fakeKrater) handle(w http.ResponseWriter, r *http.Request) {
 		answer := map[string]any{"job_id": "j1", "attempt": 1, "resumed": f.resumed, "command": f.command,
 			"kind": kind, "ssh_keys": f.sshKeys, "heartbeat_seconds": 1, "checkpoint_sync_seconds": syncSeconds,
 			"log_sync_seconds": f.logSyncSeconds, "secrets": f.secrets, "inputs": f.inputs,
-			"smoke_seconds": f.smokeSeconds, "lifecycle": f.lifecycle, "stop_grace_seconds": f.stopGraceSeconds}
+			"smoke_seconds": f.smokeSeconds, "lifecycle": f.lifecycle, "stop_grace_seconds": f.stopGraceSeconds,
+			"frees_checkpoints": f.freesCheckpoints}
 		if f.model != nil {
 			answer["model"] = f.model
 		}

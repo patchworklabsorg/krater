@@ -149,6 +149,9 @@ class StartInfo:
     lifecycle: dict[str, str] = field(default_factory=lambda: {"on_exit": "wait"})
     # Whether the job asked for any of its project's inputs: the runner copies them in before the command.
     inputs: bool = False
+    # The runner may delete the job's stored checkpoints that the program deleted and replaced (`delete_files`). It does
+    # so only when this says it, because an older Krater refuses.
+    frees_checkpoints: bool = False
     # The model that the job named (`krater.services.job_models.start`): the runner gets its files from `/model`.
     model: dict[str, Any] | None = None
     # Legacy wire names, still sent for runners already on Vast machines, which know only Vast's integer id for the
@@ -304,6 +307,7 @@ def start(
         vast_api_url=settings.vast_api_url if instance.provider == "vast" else None,
         secrets=secrets_env,
         inputs=bool(job.input_names),
+        frees_checkpoints=_one_machine_job(job),
         model=job_models.start(job, now=now),
         smoke_seconds=(job.smoke_minutes or 0) * 60,
         checkpoint_sync_seconds=checkpoint_sync_seconds(job),
@@ -314,6 +318,10 @@ def start(
         stop_grace_seconds=CLUSTER_STOP_GRACE_SECONDS if job.cluster is not None else 0,
         shell={"offered": True} if with_shell else None,
     )
+
+
+def _one_machine_job(job: ComputeJob) -> bool:
+    return job.kind is ComputeJobKind.JOB and job.cluster_id is None
 
 
 def checkpoint_sync_seconds(job: ComputeJob) -> int:
@@ -1055,16 +1063,26 @@ def complete_upload(
 def delete_files(store: ObjectStore, instance: ComputeInstance, area: str, names: Any) -> int:
     """Removes stored files of a box's workspace: the runner deletes what the member deleted on the machine, so it
     doesn't come back on the next restore (docs/compute/runner.md "Boxes"). And of a cluster's machine, files of the
-    steps in its own checkpoints (docs/compute/clusters.md "Checkpoints"). Other checkpoints, outputs, logs and inputs
-    are never deleted by a machine."""
-    steps = area == "checkpoints" and instance.job.cluster_id is not None
-    if not steps and (area != WORKSPACE or instance.job.kind is not ComputeJobKind.BOX):
-        raise NotAllowed("A machine can delete files only from its box's /workspace.")
+    steps in its own checkpoints (docs/compute/clusters.md "Checkpoints"). And of a job on one machine, its own
+    checkpoints that the program deleted, once newer ones are stored: the runner decides that (docs/compute/runner.md
+    "Checkpoints that the job deleted"). Other checkpoints, outputs, logs and inputs are never deleted by a machine."""
+    job = instance.job
+    steps = area == "checkpoints" and job.cluster_id is not None
+    own = area == "checkpoints" and _one_machine_job(job)
+    if not steps and not own and (area != WORKSPACE or job.kind is not ComputeJobKind.BOX):
+        raise NotAllowed("A machine can delete files only from its box's /workspace, or its job's own checkpoints.")
+    if own and (job.state in FINISHED_JOB_STATES or any(other.attempt > instance.attempt for other in job.instances)):
+        # A machine that was given up and comes back must not touch what the next one goes on from.
+        raise NotAllowed("This job has ended or runs on another machine: its checkpoints stay.")
     _writable(instance, area)
     if not isinstance(names, list) or len(names) > MAX_DELETE_NAMES or not all(isinstance(name, str) for name in names):
         raise ValidationFailed({"names": f"Send a list of up to {MAX_DELETE_NAMES} stored names."})
     if steps and not all(STEP_FILE.match(name) for name in names):
         raise NotAllowed("A machine of a cluster can delete only its step folders' files.")
+    if own and job.checkpoint_sources and names:
+        # Without this job's file, the next attempt would get the older one of the same name that it started from.
+        older = source_checkpoints(store, job.project_id, job.checkpoint_sources)
+        names = [name for name in names if check_name(name) not in older]
     keys = [_key(instance, area, name) for name in names]
     for key in keys:
         store.delete(key)

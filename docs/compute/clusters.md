@@ -57,8 +57,8 @@ zeros in front: `step-007` is stored, but not copied to another machine, and the
   (`Syncer.allStored`): each file must be stored as it is here, and stored files that aren't here any more go. Else the
   upload counts as failed and is tried again. When a stored step is written again, its old `DONE` goes first. A folder
   without `DONE` changes nothing of a step that storage has whole.
-- **Deleting an old step frees its stored copy.** A single job's stored checkpoints stay when it deletes them, because it
-  can write over `latest.pt`. A cluster's job makes a folder for each step. So when it deletes the folder of a step and a
+- **Deleting an old step frees its stored copy.** A job on one machine has rules of its own
+  ([runner.md](runner.md#checkpoints-that-the-job-deleted)). A cluster's job makes a folder for each step. So when it deletes the folder of a step and a
   later one is stored, the runner deletes it from storage too, but only a step before the newest one that **every**
   machine has in storage (`stored` in the answer to a heartbeat): another machine may have no later one there. So a whole
   step stays in storage, whatever machines are lost. When the project's storage is full, steps before the

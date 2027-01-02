@@ -644,6 +644,9 @@ served publicly.
 - **Files of another job** (added Dec 25, 2026; [compute/runner.md](compute/runner.md)). A finished job's outputs and
   checkpoints can be inputs of a later job, and a job on one machine can start from another one's checkpoints. Both only
   within one project. The earlier job's files stay as they are, and use no storage quota a second time.
+- **Checkpoints that a running job deleted** (decided Jan 1, 2027). A numbered checkpoint that the program of a job on one
+  machine deleted leaves storage too, once a newer one like it is stored and has stayed unchanged for an upload interval
+  ([compute/runner.md](compute/runner.md#checkpoints-that-the-job-deleted)). Anything else that it deleted stays stored.
 - **Deleting a job's files** (added Dec 30, 2026; [guides/compute-jobs.md](guides/compute-jobs.md#deleting-a-jobs-files)).
   The team, or an admin, can delete a finished job's outputs, checkpoints and logs, all, by kind, or file by file and
   folder by folder, while the project

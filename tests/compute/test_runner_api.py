@@ -15,7 +15,7 @@ from krater import providers
 from krater.compute import runner_api
 from krater.config import get_settings
 from krater.db import get_session
-from krater.models import ComputeEvent, ComputeJobKind, ComputeJobState
+from krater.models import ComputeEvent, ComputeInstance, ComputeJobKind, ComputeJobState
 from krater.services import compute_jobs
 from krater.storage import FakeObjectStore
 from tests.compute.test_scheduler import NOW, _instance, _pass, _submit, _token
@@ -691,6 +691,56 @@ def test_a_machine_cant_change_the_projects_inputs(http, machine, store) -> None
     )
     assert upload.status_code == 403 and complete.status_code == 403
     assert store.list_prefix("projects/") == []
+
+
+def test_a_job_frees_its_own_replaced_checkpoints_and_nothing_else(http, machine, store, db_session) -> None:
+    """The runner deletes the stored copy of a checkpoint that the program deleted and replaced (runner/rotate.go)."""
+    job, instance, token = machine
+    start = http.post("/runner/v1/start", headers=_auth(token), json={})
+    assert start.json()["frees_checkpoints"] is True
+    source = str(uuid.uuid4())
+    job.checkpoint_sources = [source]
+    db_session.commit()
+    jobs = f"projects/{job.project_id}/jobs"
+    own = [
+        f"{jobs}/{job.id}/{name}"
+        for name in ("checkpoints/ckpt-1.pt", "checkpoints/ckpt-2.pt", "outputs/o-1", "logs/l")
+    ]
+    first = [f"{jobs}/{source}/checkpoints/{name}" for name in ("ckpt-0.pt", "ckpt-2.pt")]
+    for key in own + first:
+        store.put(key, content_type="", size_bytes=1)
+
+    def delete(area: str, *names: str):
+        return http.post(f"/runner/v1/files/{area}/delete", headers=_auth(token), json={"names": names})
+
+    def left() -> set[str]:
+        return {item.key for item in store.list_prefix("projects/")}
+
+    assert [delete(area, "o-1").status_code for area in ("outputs", "logs", "inputs", "workspace")] == [403] * 4
+    assert delete("checkpoints", "../outputs/o-1").status_code == 422
+    assert left() == {*own, *first}
+    # The job that it started from has an older ckpt-2.pt, which the next attempt would get in place of this one.
+    assert delete("checkpoints", "ckpt-0.pt", "ckpt-1.pt", "ckpt-2.pt").json() == {"deleted": 1}
+    assert left() == {*own[1:], *first}
+
+
+@pytest.mark.parametrize("why", ["ended", "moved"])
+def test_a_machine_that_was_given_up_frees_no_checkpoint(http, machine, store, db_session, why) -> None:
+    job, instance, token = machine
+    key = f"projects/{job.project_id}/jobs/{job.id}/checkpoints/ckpt-1.pt"
+    store.put(key, content_type="", size_bytes=1)
+    if why == "ended":
+        job.state = ComputeJobState.SUCCEEDED
+    else:
+        new = {"id": uuid.uuid4(), "attempt": instance.attempt + 1, "label": "the-next-one"}
+        new |= {"provider_instance_id": None, "runner_token_hash": None}
+        same = {column.key: getattr(instance, column.key) for column in sa.inspect(ComputeInstance).column_attrs}
+        db_session.add(ComputeInstance(**{**same, **new}))
+    db_session.commit()
+    db_session.expire_all()  # a request has a session of its own
+    response = http.post("/runner/v1/files/checkpoints/delete", headers=_auth(token), json={"names": ["ckpt-1.pt"]})
+    assert response.status_code == 403
+    assert [item.key for item in store.list_prefix("projects/")] == [key]
 
 
 def test_a_box_deletes_from_its_workspace_and_nothing_else(http, machine, store, db_session) -> None:

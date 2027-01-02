@@ -217,9 +217,9 @@ is every 10 minutes unless you change it (`--checkpoint-upload 5`). So for a job
 - **Load the newest one at the start** when `KRATER_RESUMED` is `1`.
 - **Keep results in the checkpoint folder until the end**, and then write them to `$KRATER_OUTPUT_DIR`. A job that moves loses
   everything in the output folder.
-- **Write each checkpoint over the last one** (`latest.pt`). Krater keeps every checkpoint file that it uploaded, also when your
-  program deletes its own copy. They fill your project's long-term storage, and when that is full, uploads fail. Only in a job on
-  several machines does deleting an old `step-<number>` folder free its stored copy.
+- **Write each checkpoint over the last one** (`latest.pt`), or number them and delete old ones in your program: Krater then
+  [deletes their stored copies too](compute-jobs.md#deleting-old-checkpoints). Checkpoints fill your project's long-term storage, and
+  when that is full, uploads fail.
 
 The starter does this already. [A PyTorch example](compute-jobs.md#checkpoints-why-they-matter) has the code to copy. **Test
 it before a long run:** start the job, wait for a checkpoint, and choose **Move to another machine** on its page
