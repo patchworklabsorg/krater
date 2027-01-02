@@ -22,7 +22,7 @@ from krater.models import (
     ProjectStatus,
 )
 from krater.providers import ProviderUnavailableError
-from krater.services import boxes, compute_halt, compute_jobs, compute_settings, provider_settings, ssh_keys
+from krater.services import boxes, compute_halt, compute_jobs, compute_settings, provider_settings, ssh_keys, stats
 from tests.compute.conftest import current_weave
 from tests.compute.test_scheduler import NOW, _instance, _pass, _submit, _token
 
@@ -819,3 +819,34 @@ def test_resume_takes_a_runs_hold_again_and_waits_while_other_jobs_hold_the_budg
     assert job.hold_cents > 500  # a run's hold again, not just its disk
     _pass(db_session, client, NOW + timedelta(minutes=10))  # resuming: the hold stays
     assert job.hold_cents > 500
+
+
+def test_the_statistics_count_a_resumed_boxs_time_from_before_its_stop_too(
+    db_session, member, project, client, fake
+) -> None:
+    """`krater.services.stats` rebuilds a machine's time from these events. Until the stop that is exactly the run time
+    that the spend accrual adds up; the resume starts that again at 0."""
+    job, row = _running_box(db_session, member, project, client, fake)
+    compute_jobs.stop_box(db_session, member, job=job, now=NOW + timedelta(minutes=60))
+    for minute in (20, 40, 60, 71):
+        _beat(db_session, row, minute)
+        _pass(db_session, client, NOW + timedelta(minutes=minute))
+    assert row.state is ComputeInstanceState.STOPPED
+    before = row.run_seconds
+
+    def counted(minute: int) -> int:
+        (machine,) = stats.machines(db_session, now=NOW + timedelta(minutes=minute))
+        return machine.total_seconds
+
+    assert before == counted(71) == counted(500) > 0
+
+    compute_jobs.resume_box(
+        db_session, member, job=job, now=NOW + timedelta(minutes=100), weave_client=current_weave[0]
+    )
+    _pass(db_session, client, NOW + timedelta(minutes=100))
+    fake.set_status(row.provider_instance_id, "running")
+    _pass(db_session, client, NOW + timedelta(minutes=101))
+    _pass(db_session, client, NOW + timedelta(minutes=111))
+
+    assert row.run_seconds == 600
+    assert counted(111) == before + 600
