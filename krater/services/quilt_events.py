@@ -337,16 +337,24 @@ def sync_project(session: Session, project: Project) -> None:
     session.flush()
 
 
+def providers_chosen() -> sa.Exists:
+    """For a query on `Project`: somebody chose its providers. An empty list is then an admin's decision that it runs
+    nothing; without this it is an approval that chose nothing (`provider_settings.start_without_choice`)."""
+    return sa.exists().where(AuditEvent.project_id == Project.id, AuditEvent.action == AUDIT_PROVIDERS_CHANGED)
+
+
 def needs_no_cash(session: Session, project: Project) -> bool:
     """Whether `project`'s budget can't become cash spend: an admin limits its jobs to providers that Patchwork pays no
     cash for (`ProjectComputeSettings.allowed_providers`, `providers.not_cash`), and none of its earlier jobs or
-    machines is left on a cash provider. Jobs queued before the change keep their provider. An empty list is no choice
-    yet, and the admin may choose a cash provider, so the money stays set aside."""
+    machines is left on a cash provider. Jobs queued before the change keep their provider. While nobody has chosen
+    after an approval, a cash provider may still come, so the money stays set aside."""
     allowed = session.scalar(
         sa.select(ProjectComputeSettings.allowed_providers).where(ProjectComputeSettings.project_id == project.id)
     )
     not_cash = providers.not_cash()
-    if not allowed or not set(allowed) <= set(not_cash):
+    if allowed is None or not set(allowed) <= set(not_cash):
+        return False
+    if not allowed and not session.scalar(sa.select(providers_chosen()).where(Project.id == project.id)):
         return False
     cash_job = sa.exists().where(
         ComputeJob.project_id == project.id,

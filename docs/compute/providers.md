@@ -149,7 +149,8 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
 - **Which providers a project may use** (`provider_settings.choices`): the enabled ones on the project's own list
   (`project_compute_settings.allowed_providers`), which the approver of its proposal chooses
   (`choose_at_approval`; `choose_later` after an approval from Slack) and an admin changes under **Providers** on the project's compute settings page. An approval without a
-  choice leaves the list empty: nowhere (`start_without_choice`). No list at all (null) is a project approved before
+  choice leaves the list empty: nowhere (`start_without_choice`). An admin can empty it too, which turns the project off;
+  the audit log tells the two apart (`quilt_events.providers_chosen`). No list at all (null) is a project approved before
   that choice came in, which may use every enabled provider but the `opt_in` ones. The list is narrowed by each
   provider's own `gates(session, weave_client, project)`, which
   says why a project may not use it. Submit refuses a provider the project may not use with that reason. Members see

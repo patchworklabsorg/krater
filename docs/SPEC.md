@@ -440,7 +440,8 @@ once a week (`krater.services.draft_reminders`, issue #126). It is **off** until
    always and chooses nothing: the project is approved with an empty list and runs nothing until a reviewer or admin who
    isn't on its team chooses on its page. Once somebody has chosen, only an admin changes it, in the project's compute
    settings. Until then its page, the decision in Slack, `/reviews` and `/admin` ("Nowhere to run jobs") say so, naming no
-   provider to the team, and its budget stays committed in Quilt. Amendments and completions never change the list. Nothing is asked while compute
+   provider to the team, and its budget stays committed in Quilt. A project that an admin gave an empty list is none of
+   these: it was turned off, and only an admin turns it on again. Amendments and completions never change the list. Nothing is asked while compute
    is off, or for a project a partner grant funds.
 5. **Reject.** A reason is required. The project moves to `changes_requested`, and the submitter edits and resubmits
    (step 2, same project, new revision).

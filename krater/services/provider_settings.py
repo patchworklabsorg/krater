@@ -453,6 +453,11 @@ def set_allowed(session: Session, actor: Actor, project: Project, names: list[st
     _save_allowed(session, actor, project, names, reason=reason.strip())
 
 
+def _chosen(session: Session, project: Project) -> bool:
+    """Whether anybody chose `project`'s providers (`quilt_events.providers_chosen`)."""
+    return bool(session.scalar(sa.select(quilt_events.providers_chosen()).where(Project.id == project.id)))
+
+
 def _save_allowed(session: Session, actor: Actor, project: Project, names: list[str] | None, *, reason: str) -> None:
     """Store `names` as `project`'s list, with an audit event. The caller checked who may do that, and the names."""
     names = None if names is None else sorted(set(names))
@@ -460,7 +465,8 @@ def _save_allowed(session: Session, actor: Actor, project: Project, names: list[
     session.refresh(project, with_for_update=True)
     row = session.get(ProjectComputeSettings, project.id, populate_existing=True)
     before = allowed_for(session, project)
-    if before == names:
+    # An empty list on a project that waits for a choice is one: it turns the project off.
+    if before == names and (names != [] or _chosen(session, project)):
         return
     if row is None:
         row = ProjectComputeSettings(project_id=project.id)
@@ -541,7 +547,7 @@ def start_without_choice(session: Session, project: Project) -> None:
 
 def without_source(session: Session, *, settings: Settings | None = None) -> list[Project]:
     """The approved projects that can't run a job until a reviewer or admin chooses where, oldest project first.
-    None while compute is off."""
+    Not those that an admin gave an empty list: that is a decision. None while compute is off."""
     if not providers.enabled(settings or get_settings()):
         return []
     return list(
@@ -552,6 +558,7 @@ def without_source(session: Session, *, settings: Settings | None = None) -> lis
                 Project.status == ProjectStatus.APPROVED,
                 Project.admin_test.is_(False),
                 ProjectComputeSettings.allowed_providers == [],
+                ~quilt_events.providers_chosen(),
                 ~sa.exists().where(OspoolGrant.project_id == Project.id),
             )
             .order_by(Project.created_at, Project.id)
@@ -567,6 +574,7 @@ def needs_source(session: Session, project: Project, *, settings: Settings | Non
         and allowed_for(session, project) == []
         and bool(providers.enabled(settings or get_settings()))
         and not grants.partner_funded(session, project)
+        and not _chosen(session, project)
     )
 
 
@@ -604,7 +612,7 @@ class Choice:
 
 
 #: Members never read about a provider that their project may not use, so this names none.
-NOWHERE = "This project has nowhere to run jobs yet. Ask a reviewer or a Krater admin to choose where."
+NOWHERE = "This project has nowhere to run jobs yet. Ask a reviewer or a Krater admin about it."
 
 
 def choices(

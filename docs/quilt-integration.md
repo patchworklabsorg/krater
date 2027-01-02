@@ -76,7 +76,7 @@ Rules of the mapping:
   committed cent. So when an admin limits a project to providers whose `funding` isn't `cash` (partner compute, a
   cloud's credits), Krater releases the whole commitment in Quilt (`quilt_events.needs_no_cash`). The project keeps its
   budget in Krater, and its jobs still count against it. A new grant for such a project is committed and released in
-  the same sync. A project for which nobody has chosen a provider yet (an empty list) keeps its commitment: the
+  the same sync. A project for which nobody has chosen a provider yet (an empty list with no choice in the audit log) keeps its commitment: the
   choice may be a cash provider. Jobs queued before the change keep their provider, so Krater waits until none of them, and no machine
   of theirs, is left on a cash provider. The worker task `quilt_sync_limited` checks every 5 minutes.
 - **Budget spent without cash doesn't stay committed.** A project that may use both kinds spends one budget on both.
