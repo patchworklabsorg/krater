@@ -48,7 +48,9 @@ def test_a_site_can_be_busy_until_further_notice(folder) -> None:
     assert _ask()[0] == (NOW, datetime.max.replace(tzinfo=UTC))
 
 
-def test_an_old_file_closes_the_site_at_a_time_known_in_advance(folder, caplog) -> None:
+def test_an_old_file_closes_the_site_at_a_time_known_in_advance(folder, caplog, monkeypatch) -> None:
+    # Alembic's `fileConfig` (run by the `engine` fixture) disables loggers that already exist.
+    monkeypatch.setattr(busy_file.logger, "disabled", False)
     site = sites.parse(
         {
             "sites": [
