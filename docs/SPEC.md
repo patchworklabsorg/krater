@@ -35,7 +35,7 @@ members' hosts and ignored the hourly cap). The integration details are in
 until an offer at or under the member's target price appears, runs with Krater's runner, and ends with its machine
 destroyed; a box is an SSH workspace stopped when idle, whose `/workspace` is saved into a workspace the team can
 continue in a later box, browse and download. The organization's Vast key never leaves the worker. Production
-runs with compute off (`KRATER_COMPUTE_MODE=off`) until the paid checks in [compute/README.md](compute/README.md) pass.
+has run with compute on since Nov 12, 2026 ([compute/README.md](compute/README.md)).
 
 Each job runs on one provider (added Nov 26, 2026). Krater can have several enabled (`KRATER_COMPUTE_PROVIDERS`), and
 the member picks one per job from those the project may use: every enabled provider, unless an admin limited the
@@ -115,7 +115,7 @@ channel.
   from Weave means the check fails. Krater keeps no emails, so it never looks Slack accounts up by email.
 - If Slack can't be reached, the submission fails with an error rather than guessing either way.
 - If the check fails, the user can still save drafts but sees "Join the Patchwork Labs Slack and accept the code of
-  conduct to submit", with a link to Weave.
+  conduct before you can submit.", with a link to Weave.
 - Weave decides who needs Slack at all (its directory's `slack_required` and `code_of_conduct_required`, weave#274).
   A member of a sponsored project whose group waives the Patchwork Slack, such as HackBoston, passes the gate and
   follows the review on the project page; channel invites skip them like any member Slack refuses. Someone Weave
@@ -170,8 +170,8 @@ Rules (`krater.services.funder_packet`; how-to in [guides/share-with-ospool.md](
 
 **Reviewer notes.** Each project has two notes that reviewers and admins write on its page
 (`krater.services.reviewer_notes`): internal notes, which never leave Krater, and notes for OSPool, which go in the
-funder packet when the admin ticks them (the project page labels them *Notes for partners*: see "Not named outside
-admin pages"). Reviewers and admins read and edit both, except on a project they lead, are
+funder packet when the admin ticks them (the project page labels them *Notes for partners*: see "Named only on
+a granted project"). Reviewers and admins read and edit both, except on a project they lead, are
 on or are invited to; the team never sees either. Each note is at most 10,000 characters, and each save that changes
 one writes a `reviewer_notes_update` `AuditEvent` with the new text. Maintainer decision (Dec 15, 2026): two editable
 notes, not a comment thread.
@@ -315,8 +315,8 @@ The proposal form (`projects/_application.html`) asks, in three parts:
   instance is one machine or job, as on the OSPool; up to 512 cores, 2,048 GB and 100,000 instances), priced at
   cores × instances × hours × the admins' **CPU price per core-hour** (`/admin/compute`), $0.05 until an admin sets
   one (maintainer decision, Dec 17, 2026). RAM isn't priced. The team can give one instance's price per hour instead. An estimate made before RAM and instances
-  were asked is one instance with no RAM given (Krater Compute can't run CPU-only jobs yet either: this only lets
-  a proposal ask for them). Partner compute has no CPU-only machines, rental type or price of
+  were asked is one instance with no RAM given (Krater Compute runs CPU-only jobs only on a provider that has
+  such machines: see "Overview & scope"). Partner compute has no CPU-only machines, rental type or price of
   the team's own. Reviewers see the estimate, Krater's own price when the team gave theirs, and the amount requested, flagged
   when they differ a lot.
 
@@ -633,7 +633,7 @@ served publicly.
 - **Files of another job** (added Dec 25, 2026; [compute/runner.md](compute/runner.md)). A finished job's outputs and
   checkpoints can be inputs of a later job, and a job on one machine can start from another one's checkpoints. Both only
   within one project. The earlier job's files stay as they are, and use no storage quota a second time.
-- **Deleting a job's files** (added Dec 30, 2026; [guides/compute-jobs.md](guides/compute-jobs.md#delete-job-files)).
+- **Deleting a job's files** (added Dec 30, 2026; [guides/compute-jobs.md](guides/compute-jobs.md#deleting-a-jobs-files)).
   The team, or an admin, can delete a finished job's outputs, checkpoints and logs, all, by kind, or file by file and
   folder by folder, while the project
   goes on: never while a job still to finish reads them or its machine may still upload, and not once the project has
@@ -729,12 +729,7 @@ flowchart TD
     B -->|404, no record| N[Hold, and list the member: not available in Weave]
     B --> V{verification_status: verified?}
     V -->|no or missing| H[Hold, and list the member with the status]
-    V -->|yes| C{minor: true?}
-    C -->|missing| L[Log a warning, not known to be a minor] --> OK
-    C -->|false| OK[Member is clear]
-    C -->|true| D{guardian_verified: true?}
-    D -->|yes| OK
-    D -->|no or missing| R[Hold, and list the member]
+    V -->|yes, which for a minor includes the guardian| OK[Member is clear]
     OK --> E{Every member clear?}
     E -->|yes| G[Write the budget entry, or start]
 ```
@@ -802,8 +797,8 @@ values the usage at what renting the GPU would have cost.
   GPU (the summary records with no GPU-hours) are valued the same way at Krater's CPU price per core-hour
   (`/admin/compute`), each day keeping its first CPU price too; a GPU job's cores come with its GPU's price, so they
   aren't counted twice. Days imported before Krater read the CPU-only part are read again from the start, once.
-- **Display.** The project shows *Approved · Partner grant*. Its page has a *Partner grant* card (totals, worth, the
-  last 30 days with usage, when it was last read), seen by anyone who can see the project.
+- **Display.** To its team, reviewers and admins the project shows *Approved · OSPool*, and its page has an *OSPool grant* card
+  (totals, worth, the last 30 days with usage, when it was last read). See the next point.
 - **Named only on a granted project.** On a project with a recorded grant, its team (and people invited to it),
   reviewers and admins read "OSPool": the badge ("Approved · OSPool"), the grant card, the residency line and the
   posts in the project's Slack channels. `ospool_grants.names_ospool` decides, in one place. Everywhere else it says
@@ -950,7 +945,7 @@ arm64; the images build for both, and the runner Krater sends to rented machines
 | `portal` | FastAPI web app: UI, OIDC, Slack endpoints, public gallery, the runner API rented machines call |
 | `worker` | Same image, runs background jobs: the compute scheduler and spend loop (the only holder of the Vast key), Slack work, reviewer-channel sync, events to Quilt |
 | `db` | Postgres |
-| `storage` | Temporary self-hosted S3-compatible storage (SeaweedFS) for gallery screenshots, until a provider is chosen |
+| `storage` | Temporary self-hosted S3-compatible storage (SeaweedFS) for the gallery's images and job images and, unless they have a service of their own ([dev/r2.md](dev/r2.md)), the compute files |
 
 Networking:
 - Slack must reach `portal` over public HTTPS.
@@ -978,6 +973,6 @@ Networking:
 Designed for, not built now:
 
 - **In-progress project visibility:** letting members see active projects, to avoid duplicate work.
-- **Multi-approval policy:** new `ApprovalPolicy` rows with `min_approvals > 1`.
-- **Reviewer tiers by budget size:** `ApprovalPolicy.min_budget_cents` plus `required_group`.
+- **Multi-approval policy, and reviewer tiers by budget size:** `ApprovalPolicy` rows support both (`min_approvals`,
+  `min_budget_cents`, `required_group`). There is no decision to use them yet, and no page to edit them ([FUTURE.md](FUTURE.md)).
 - **Comment mirroring from Slack,** if the channel link turns out not to be enough.

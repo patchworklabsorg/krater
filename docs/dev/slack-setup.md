@@ -9,7 +9,7 @@ that setup). Read `docs/SPEC.md` "Slack integration" first; this doc is just the
 
 **Quickest:** [api.slack.com/apps](https://api.slack.com/apps) -> **Create New App** -> **From an app manifest**, pick
 the workspace, and paste [slack-app-manifest.yaml](slack-app-manifest.yaml) with `<public>` filled in. That sets the
-name, the bot scopes and interactivity (steps 1, 2 and 5 below). Then do steps 3, 4 and 6.
+name, the bot scopes and interactivity (steps 1, 2 and 5 below). Then do steps 3, 4, 6, 7 and 8.
 
 1. [api.slack.com/apps](https://api.slack.com/apps) -> **Create New App** -> **From scratch**, in the
    Patchwork Labs workspace. Name it something recognizable in a channel list, e.g. "Ganymede Review"
@@ -120,8 +120,8 @@ With `KRATER_SLACK_MODE=live` and the tunnel up:
    `users.info` for that `slack_id` to show a non-guest, non-deleted account -- see `docs/SPEC.md` "Roles &
    authentication".
 2. Krater should create a private `ganymede-<slug>-<id>` channel, invite you and every current
-   reviewer (Weave's directory lists everyone with the Krater `reviewer` role), and post the review message with
-   Approve/Reject buttons.
+   reviewer (Weave's directory lists everyone with the Krater `reviewer` role), and a second channel for
+   reviewers only, where it posts the review message with Approve/Reject buttons. The team's channel gets a notice.
 3. Click **Reject** -> a modal should open asking for a reason (this is the one interaction Krater
    answers synchronously, since the modal's `trigger_id` expires in ~3s -- everything else is a
    deferred `procrastinate` job, so `uv run procrastinate --app=krater.worker.app.app worker` must

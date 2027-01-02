@@ -43,13 +43,11 @@ each behavior that would cost money to get wrong, and `tests/vast/test_client.py
 - **`gpu_util` is slow**: it rose 50–105 s after a GPU burst and flickered when idle. Use the runner's own `nvidia-smi`
   sample; Vast's figure is the fallback.
 - **The instance's own key.** Vast injects `CONTAINER_API_KEY` into the container (it can start, stop or destroy that
-  one instance) and returns it from create as `instance_api_key`. Never log a create response. Budget and runtime stops
-  destroy, never just stop, since a member could start a stopped instance again. The runner uses this key for one
+  one instance) and returns it from create as `instance_api_key`. Never log a create response. Budget stops, and
+  runtime stops of a job, destroy, never just stop, since a member could start a stopped instance again. (A box at its max runtime
+  or its own spend cap is stopped.) The runner uses this key for one
   thing: stopping its own machine after hours without Krater (runner.md, "When Krater is gone").
-- **One account can't outbid itself** ("GPU conflict: requesting already rented gpus"), so a real pause is still
-  untested.
-- **Open:** the bill showed $0.059/h after the bid was raised to $0.064. Is a bid charged at its own price or at a
-  clearing price? And what does a paused instance's `actual_status` say?
+- **One account can't outbid itself** ("GPU conflict: requesting already rented gpus").
 
 ## When Vast fails or answers wrongly
 
@@ -136,7 +134,7 @@ What Krater does about it:
 - The scheduler asks for 64 rows a search, and backs off a search that keeps finding nothing: 1, 1, 2, 4, 8, then
   every 15 minutes (`krater/compute/search_pacing.py`). Under a quarter of the quota left, every 15 minutes; with
   none left, no searches until the reset, and waiting jobs say so.
-- Price history runs only with compute on, hourly, and stops a run when less than half the quota is left.
+- Price history runs hourly whenever the worker has a Vast key, and stops a run when less than half the quota is left.
 - A live price check (the form's **Estimate the cost**, `krater submit --estimate`; `krater/services/live_prices.py`)
   is one search of 8 rows for the job's shape, run by the worker, reused for 2 minutes. It's skipped when less than
   half the quota is left, and Krater also counts its own (`live_price_usage`): at most 400 a UTC day, about 3,200
@@ -157,5 +155,4 @@ offers under the job's price, and a job waiting for a low price costs almost not
 ## Not checked live yet
 
 - `gpu_ram` in a search filter: sent in MB, as Vast's CLI does (it multiplies a `gpu_ram>=24` query by 1000).
-- Whether a bid is billed at its own price or a clearing price, and whether paused time bills disk: Vast's charges
-  are rounded to $0.001, too coarse for runs this short.
+- Whether paused time bills disk: Vast's charges are rounded to $0.001, too coarse for runs this short.

@@ -37,11 +37,11 @@ project over the cap. The marks can't change after that choice, or after the res
 
 In the compute bucket, under `archive/<project id>/`. Members and rented machines get URLs only under `projects/`.
 
-The files are moved on the deletion date, not copied at completion, so at most one file is stored twice. SeaweedFS
-frees a deleted file's space only when it compacts a volume, so disk use can still rise by the project's size for a
+The files are moved on the deletion date, not copied at completion, so at most one file is stored twice. On the
+main storage (SeaweedFS), a deleted file's space is free only once a volume is compacted, so disk use can still rise by the project's size for a
 while. Each copy is read back and compared by SHA-256 before the original is deleted. The archive
-is on the **same disk** as the originals, with no backup: it protects against deletion, not against losing the host. It
-only grows, so set `KRATER_COMPUTE_STORE_CAPACITY_GB` for the "storage nearly full" alert.
+is in the **same store** as the originals, with no backup: it protects against deletion, not against losing the store. It
+only grows, so set `KRATER_COMPUTE_S3_CAPACITY_GB` (or `KRATER_COMPUTE_STORE_CAPACITY_GB`, on the main storage) for the "storage nearly full" alert.
 
 ## Who can open it
 

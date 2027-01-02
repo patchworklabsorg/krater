@@ -78,7 +78,7 @@ stores nothing. A `complete` that is sent again for the same build, because its 
 quota when somebody chooses to store more: a new build, an uploaded SIF, or a member's upload of an input. No build starts while the quota is used up. They never stop a
 running job from saving its checkpoints, outputs or workspace. SIFs that Krater converted from a job's Docker image,
 and its private copies of those images, count in no quota, because the team doesn't choose them. The Files page shows
-both.
+both. So an active project can store up to its quota in SIFs, and its quota again in its jobs' files.
 
 **Room.** Images may not fill the storage that running jobs save to ([images.md](images.md), "Room for images"). So
 Krater must know the size of its storage (`KRATER_COMPUTE_STORE_CAPACITY_GB`, or `KRATER_COMPUTE_IMAGE_STORE_CAPACITY_GB`
@@ -90,8 +90,6 @@ vulnerabilities. It fails if that blocks the file, as a private key does ([image
 
 **A lost SIF.** Before it rents a machine, Krater checks that the job's SIF is still in the storage. Krater can't build it
 again by itself, so the job fails and says that an admin must build the version again.
-
-So an active project can store up to its quota in SIFs, and its quota again in its jobs' files.
 
 **Deletion.** A project's SIFs go with its other files, on the date it got when it finished
 ([images.md](images.md#deleting-images)). An unfinished job keeps its SIF until it ends. A build that is still open ends.

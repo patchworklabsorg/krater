@@ -26,7 +26,7 @@ Krater, read [Your first job](first-job.md) too: its script is the one used belo
 | **Internet** | Through a line that all jobs share ([more](#what-is-different-while-it-runs)) | The machine's own |
 | **Boxes** | None | On Vast |
 | **Several machines for one job** | Yes, where an admin turned it on | No |
-| **CPU-only jobs** | No | Lambda has a few such machines. Vast doesn't |
+| **CPU-only jobs** | No | On Lambda, which has a few such machines, and on Azure. Not on Vast |
 | **Longest run** | 30 days, unless an admin changed it | 7 days, unless an admin changed it |
 
 It suits long training runs, many runs of the same software, answering many questions with a model (batch inference), and models
@@ -215,7 +215,9 @@ is every 10 minutes unless you change it (`--checkpoint-upload 5`). So for a job
 - **Load the newest one at the start** when `KRATER_RESUMED` is `1`.
 - **Keep results in the checkpoint folder until the end**, and then write them to `$KRATER_OUTPUT_DIR`. A job that moves loses
   everything in the output folder.
-- **Keep only the checkpoints that you need.** They fill your project's long-term storage, and when that is full, uploads fail.
+- **Write each checkpoint over the last one** (`latest.pt`). Krater keeps every checkpoint file that it uploaded, also when your
+  program deletes its own copy. They fill your project's long-term storage, and when that is full, uploads fail. Only in a job on
+  several machines does deleting an old `step-<number>` folder free its stored copy.
 
 The starter does this already. [A PyTorch example](compute-jobs.md#checkpoints-why-they-matter) has the code to copy. **Test
 it before a long run:** start the job, wait for a checkpoint, and choose **Move to another machine** on its page

@@ -578,7 +578,7 @@ provider's `self_stop_method` (never from its name):
 |---|---|
 | `{"method": "vast_api", "url", "instance_id"}` | `PUT`s the stop to Vast's API as above; `instance_id` is a string of digits (anything else disables the stop call) |
 | `{"method": "shutdown"}` | runs `shutdown -h now`, falling back to `poweroff`, then `halt`, retrying every minute until one runs (a cloud VM whose shutdown behaviour is stop) |
-| `{"method": "flag_file", "path"}` | writes a short file at `path` (Krater sends `/krater/selfstop/stop`, a host directory mounted into the container) once, retrying every minute until it's written; a helper on the host watches for it and ends the machine (an Azure VM deallocates itself). The runner carries on meanwhile: a box keeps heartbeating, so a Krater that comes back first still hears from it. A path that isn't absolute disables the stop call |
+| `{"method": "flag_file", "path"}` | writes a short file at `path` (Krater sends `/krater/selfstop/stop`, a host directory mounted into the container) once, retrying every minute until it's written; a helper on the host watches for it and ends the machine (no provider uses this yet). The runner carries on meanwhile: a box keeps heartbeating, so a Krater that comes back first still hears from it. A path that isn't absolute disables the stop call |
 | `null` | has no stop call; Krater then also sends `self_stop_after_seconds: -1` |
 | any other `method` | logs once, when it fires, "Krater named a self-stop method this runner doesn't know: X"; it still stops the command first and leaves the machine running |
 
@@ -760,8 +760,8 @@ The new-box form says admins can log in, and the job page names them. Know what 
 
 A runner that says `key_updates` (runners from Nov 7, 2026 on) applies the list from each heartbeat, so a change
 reaches a running box within about six minutes. An older runner reads its keys only at start, with the admins listed
-then. There's no access to batch jobs, which have no sshd: an admin reads their logs and files on the job
-page instead.
+then. A batch job has no sshd. On partner compute, where shells are on, the member who queued it or
+an admin with a reason can open [a shell in it](shell.md). Elsewhere an admin reads its logs and files on the job page.
 
 ## What a member's job sees
 
@@ -776,7 +776,7 @@ page instead.
 | `KRATER_MACHINE`, `KRATER_NODE_COUNT`, `KRATER_MASTER_ADDR` and others | Only on several machines: [clusters.md](clusters.md#what-a-member-sees) |
 | the project's secrets | Such as `HF_TOKEN`, set on the project's Compute page |
 
-The runner also sets `PYTHONUNBUFFERED=1` unless the image's environment or a project secret sets it, so a
+The runner also sets `PYTHONUNBUFFERED=1` unless the image's environment sets it, so a
 Python job's prints reach the log as they happen rather than when a buffer fills.
 
 Write a checkpoint under a temporary name ending in `.tmp` or `.partial` and rename it when it's complete: the

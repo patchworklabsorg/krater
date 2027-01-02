@@ -77,7 +77,8 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
    `flag_file`, or `None` with `capabilities.self_stop` off). Set `ends_on_exit` when the provider frees the machine
    as soon as the job's process ends (a batch slot): the bootstrap then doesn't wait and the runner exits when the job
    is done ([runner.md](runner.md#when-the-job-is-done)). A flag Vast lacks goes on `ProviderInfo`, not
-   `Capabilities` (Vast's tests require it to have every capability). Set `cpu_only` when it rents machines with no GPU. Add its name to `Settings.compute_mode`.
+   `Capabilities` (Vast's tests require it to have every capability). Set `cpu_only` when it rents machines with no GPU. `KRATER_COMPUTE_PROVIDERS` takes it by its registered
+   name; `Settings.compute_mode` stays as it is.
 4. **Pass the kit.** Add the provider to `test_contract.py`'s `harness` fixture, or give a test module of its own a
    `harness` fixture and `from tests.providers.contract import *`. The `Harness` holds the registration, a client
    against the fake, an id the account never had, and the fake's levers: lose the next create's answer, time every
@@ -161,7 +162,7 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
 - `ProviderInfo.display_title(session, project)`, when set, is what members on that project call the provider
   (`title_for`); `title` is what admins see.
 
-### Still Vast-shaped (to change with the second provider)
+### Still Vast-shaped
 
 - **Price history and live prices.** `/pricing/history` samples only Vast's market (`gpu_price_samples.provider` is
   there for later), live quotes on the job form are Vast's only, and the public catalog behind the budget estimator is

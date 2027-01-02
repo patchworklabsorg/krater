@@ -378,7 +378,7 @@ without machine tokens, the agents go back to the site's by themselves, and to t
 
 ### The job's image
 
-A partner machine runs a job from one SIF file, which Krater builds and keeps in its private compute bucket
+A partner machine runs a job from one SIF file, which Krater builds and keeps in its private storage for images
 ([images.md](images.md#one-image-for-every-provider)). Each poll answer names it in `sif`:
 
 - `sha256` and `bytes` describe exactly the stored file. The agent checks both before every run, also for a file it
@@ -893,7 +893,7 @@ first. What no planned test has covered yet is in [The provider](#the-provider).
 | Step | Who |
 | --- | --- |
 | 1. Deploy a release that has the provider, the SIF delivery, the runner's host mode and the agent, and set up the relay ([relay.md](relay.md)) | Jasper or Adam |
-| 2. Give Krater's compute store more space. It holds every project's checkpoints and outputs, and the SIFs. On weft, production's may take 250 GB for all projects together and staging's 150 GB (`storage.maxVolumes` in infra, 2026-12-23) | Jasper decides |
+| 2. Give Krater enough room: for checkpoints and outputs in the compute store ([r2.md](../dev/r2.md)), and for the SIFs in the main storage (`storage.maxVolumes` in infra) | Jasper decides |
 | 3. Turn on what the jobs run from. For a team's own definition file: `KRATER_COMPUTE_DEFINITION_FILES=true`, the size of Krater's storage (`KRATER_COMPUTE_STORE_CAPACITY_GB`), a worker for the `images` queue, and a build by hand on a VM, which needs its own approval ([definition-files.md](definition-files.md#building-by-hand)); imports can stay off. For Docker images, and for uploaded SIFs that are scanned, turn image imports on: `KRATER_COMPUTE_PIN_IMAGE_DIGEST=true`, `KRATER_COMPUTE_IMAGE_IMPORTS=true`, and the worker for the `images` queue with its tools, access, disk and egress block ([images.md](images.md)). Uploaded SIFs also need image scans (or `KRATER_COMPUTE_SIF_UPLOADS_UNSCANNED=true`, and then no imports) and an admin's yes for the project ([sif-uploads.md](sif-uploads.md)) | Jasper |
 | 4. Make the site's code and token, and write the sites file. It is a secret: never commit it | Jasper |
 | 5. Mount the sites file in both the portal and the worker, and set `KRATER_PARTNER_SITES_FILE`. A busy source's module must be on both Python paths; without one, use `windows` and `blackouts` | Jasper |

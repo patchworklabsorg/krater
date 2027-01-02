@@ -1,7 +1,7 @@
 # Your first job
 
 From nothing to a finished training run on a GPU, using Krater's starter: a small job that already does what
-Krater needs. Allow about 20 minutes, most of it waiting; the GPU time costs a few cents. You don't need to build or
+Krater needs. Allow about 40 minutes, most of it waiting; the GPU time costs a few cents. You don't need to build or
 publish an image.
 
 This is the way with the `krater` command. **Without a terminal:** open **New job or box** on your project's Compute page

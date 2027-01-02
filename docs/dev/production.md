@@ -113,7 +113,8 @@ its own schema on hem). Backups are skein's nightly dump of the whole database (
 before each production deploy (on weft, section 0.2). A restore is of the schema `krater` and goes through whoever
 runs skein.
 
-**Compute is on** in production since 2026-11-12, on Vast only, with a Vast key of its own. In infra's `modules/krater`
+**Compute is on** in production since 2026-11-12: on Vast, with a Vast key of its own, and on partner compute for the
+projects that an admin allows. In infra's `modules/krater`
 that is `compute.enable = true` and `compute.vastKeyFile` (an agenix secret; the module puts the key in the worker's env
 alone, as `KRATER_VAST_API_KEY`), which also sets `KRATER_VAST_MODE=live`, `KRATER_COMPUTE_MODE=vast` and
 `KRATER_COMPUTE_LABEL_PREFIX` (`compute.labelPrefix`, `krater-prod-` in production; production refuses Krater's own
@@ -197,8 +198,8 @@ Allow uploaded SIFs for a project only when that release has uploaded SIFs too.
 Production runs with compute on, and ships by the `production` branch (section 0.2). These are still open:
 
 - **Large requests.** Krater has no ceiling on one grant. The default policy is one approval from any reviewer, and
-  the hourly cap limits only how fast a budget is spent. Add an approval policy on `/admin` with a `min_budget_cents`
-  floor (more approvals, or the admin group) for large requests.
+  the hourly cap limits only how fast a budget is spent. For large requests, add an `approval_policies` row in the
+  database with a `min_budget_cents` floor (more approvals, or the admin group): `/admin` only shows the rows.
 - **Members exempt from the code of conduct.** Krater skips its Slack membership gate when Weave says
   `slack_required: false`, which a sponsored group that waives Slack gives its members. A person an admin exempts
   from the code of conduct alone still has `slack_required: true`, and Weave keeps them a Slack guest until they

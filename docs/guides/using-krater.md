@@ -43,7 +43,7 @@ You can withdraw a project at any point before it's completed.
 | **Approved** | You have a budget and can run compute (once your team is verified) |
 | **Approved · awaiting verification** | Approved, but the budget waits until every team member is verified in Weave |
 | **Approved · awaiting funding** or **· awaiting 3rd party review** | Approved, but Patchwork can't fund it yet. An admin releases it |
-| **Approved · Partner grant** | A partner funds your compute outside Krater's budget. Krater only shows what you used |
+| **Approved ·** and a partner's name, or **· Partner grant** | A partner funds your compute outside Krater's budget. Krater only shows what you used |
 | **Pending completion review** | You've submitted your final write-up |
 | **Completion changes requested** | Reviewers asked for changes to the write-up |
 | **Completed** | Done. Published in the gallery |
@@ -165,7 +165,7 @@ Once it's submitted:
 
 - the project becomes **Pending review**;
 - Krater creates a **private Slack channel** for the project and invites your team and every reviewer;
-- it posts the **review message** there, with the reviewers' Approve and Reject buttons;
+- it posts there that your proposal is in review. The reviewers decide in a channel of their own, or on the website;
 - a new project's first proposal gets one line in the Ganymede feed channel;
 - Stash starts archiving your repo link.
 

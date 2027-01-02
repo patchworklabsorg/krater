@@ -81,15 +81,16 @@ With `KRATER_COMPUTE_IMAGE_IMPORTS=true` (off by default), every job runs from P
 
 - a provider that runs only SIF files (`ProviderInfo.runs_sif`) gets an Apptainer SIF built from it
   (`krater.compute.image_import`);
-- Vast and Lambda get the image itself, which their machines pull from Krater
+- Vast, Lambda and Azure get the image itself, which their machines pull from Krater
   (`krater.compute.image_copy`, [Private pulls](#private-pulls)).
 
-Imports need `KRATER_COMPUTE_PIN_IMAGE_DIGEST=true`: Krater refuses to start without it. With imports off, Vast and
-Lambda run the member's own image as described above, and a SIF provider takes no job that names a Docker image. It still
+Imports need `KRATER_COMPUTE_PIN_IMAGE_DIGEST=true`: Krater refuses to start without it. With imports off, Vast, Lambda and
+Azure run the member's own image as described above, and a SIF provider takes no job that names a Docker image. It still
 takes one on a SIF built from the team's [definition file](definition-files.md).
 
 **Nothing Krater stores is public.** An image can hold a project's private keys, and some projects stay private until
-they end. So SIFs and copies go only to the compute bucket, never to a container registry. An import belongs
+they end. So SIFs and copies go only to Krater's own private storage for images ([Room for images](#room-for-images)), never to a
+container registry. An import belongs
 to one project: a digest that another project names never leads to this project's SIF, at the price of a second build
 when two projects use the same image.
 
@@ -135,7 +136,7 @@ Quilt and Stash carry no image names.
 
 ### Private pulls
 
-A Vast or Lambda machine runs `docker pull`, so with imports on Krater keeps the image itself and serves it.
+A machine of Vast, Lambda or Azure runs `docker pull`, so with imports on Krater keeps the image itself and serves it.
 
 - **The copy.** A job on a Docker provider gets its project's `ImageCopy` for the image's digest (`image_copies`), at
   submit, or on the scheduler's next pass for a job queued without one. A digest the registry can't say refuses the
@@ -513,7 +514,8 @@ message tells the team, and the audit event counts them (`image_objects`, `image
   project with a copy that is still waiting, since a try may be storing files at that moment.
 
 The storage count keeps job images apart from the project's other files (`storage_usage`, scope
-`job-images:<project id>`), and they don't count against its quota: members can't delete them. Images on a storage
+`job-images:<project id>`). Images that Krater converted or copied from a job's Docker image don't count against its quota:
+members can't delete them. SIFs from definition files, and uploaded SIFs, do ([definition-files.md](definition-files.md)). Images on a storage
 service of their own count for their projects too, but not in the total that is compared with the size of the main store.
 
 ### Before turning imports on
@@ -523,7 +525,7 @@ service of their own count for their projects too, but not in the total that is 
   keeps all of its images.
 - Measure the upload link and set `KRATER_COMPUTE_IMAGE_MAX_PULLS`.
 - Check the host names, and run the staging check ([Private pulls](#private-pulls)).
-- Run the import worker, and `krater.compute.check_imports` in it. It serves copies for Vast and Lambda too. The check
+- Run the import worker, and `krater.compute.check_imports` in it. It serves copies for Vast, Lambda and Azure too. The check
   also tries the scanner if scans are on, and fetches its database (4 GB of work disk for a moment).
 - Keep `KRATER_COMPUTE_IMAGE_IMPORTS` and the storage settings for images the same for the portal and both workers.
 
@@ -536,7 +538,7 @@ off first:
   size no image goes in, so jobs wait until it is set, and the alert "Job images wait for room in the storage" opens.
 - `KRATER_COMPUTE_IMAGE_REGISTRY_HOST`, if the storage's public name is the portal's or below it. Krater refuses to start
   until the names are right ([Private pulls](#private-pulls)).
-- Vast and Lambda jobs then run from Krater's copy too, so the portal's `/v2/` must be reachable from the internet.
+- Jobs on Vast, Lambda and Azure then run from Krater's copy too, so the portal's `/v2/` must be reachable from the internet.
   Queued jobs get their copy on the scheduler's next pass. SIFs that are already built keep their place in the storage.
 
 ### Not built yet (#132 follow-ups)
