@@ -43,7 +43,7 @@ You can withdraw a project at any point before it's completed.
 | **Approved** | You have a budget and can run compute (once your team is verified) |
 | **Approved · awaiting verification** | Approved, but the budget waits until every team member is verified in Weave |
 | **Approved · awaiting funding** or **· awaiting 3rd party review** | Approved, but Patchwork can't fund it yet. An admin releases it |
-| **Approved · Partner grant** | A partner funds your compute outside Krater's budget. Krater only shows what you used |
+| **Approved ·** and a partner's name, or **· Partner grant** | A partner funds your compute outside Krater's budget. Krater only shows what you used |
 | **Pending completion review** | You've submitted your final write-up |
 | **Completion changes requested** | Reviewers asked for changes to the write-up |
 | **Completed** | Done. Published in the gallery |
@@ -105,12 +105,19 @@ Your name and Patchwork ID come from Weave. Then:
 
 - **How are you going to use the compute?** What you'll train or run, and roughly how.
 - **Where does your training data come from?** Name your data sources. The Submission Criteria ask for this.
-- **Two estimates**, each priced at what Vast charges now:
+- **Two estimates** of what it costs:
   - the **proof of concept**: the first step, and **the amount approval funds**;
   - the **finished product**: where the project is heading. This is for reviewers' information only; you'd ask for
     it later with an amendment.
 
-  For each, pick a **card** (a GPU model), **how many**, about how many **hours**, the **rental** type
+  For each, first choose **where it runs**, if the form asks. **A rented machine** is priced by its cards, at what Vast charges
+  now. **Partner compute** has [one price for a whole machine](partner-compute.md#what-it-costs): give the cards in each
+  machine and how many **machines at once**, for one job over several machines or for several jobs at the same time. Krater
+  multiplies them. You only say what suits your project: Krater's admins decide
+  [where its jobs run](compute-jobs.md#where-your-jobs-run). If they choose another place, its prices
+  count, and the same budget may last less long there.
+
+  For a rented machine, pick a **card** (a GPU model), **how many**, about how many **hours**, the **rental** type
   (interruptible is much cheaper and can pause) and a **safety margin**. Krater works out the cost as you fill these
   in and puts it in the amount to request; there's nothing to press. (Without JavaScript, an **Estimate** button does
   it instead; it doesn't save.) You can give your
@@ -158,7 +165,7 @@ Once it's submitted:
 
 - the project becomes **Pending review**;
 - Krater creates a **private Slack channel** for the project and invites your team and every reviewer;
-- it posts the **review message** there, with the reviewers' Approve and Reject buttons;
+- it posts there that your proposal is in review. The reviewers decide in a channel of their own, or on the website;
 - a new project's first proposal gets one line in the Ganymede feed channel;
 - Stash starts archiving your repo link.
 
@@ -188,7 +195,7 @@ Some projects need more than one approval; the project page says how many more i
 The project page shows three numbers:
 
 - **Ceiling:** the total budget granted so far;
-- **Estimated spend:** what your machines have cost, estimated live and corrected hourly from Vast's charges;
+- **Estimated spend:** what your machines have cost, estimated live, and on Vast corrected hourly from its charges;
 - **Remaining:** ceiling minus spend.
 
 What can hold the budget back after approval:
@@ -363,8 +370,8 @@ your amount with it.
 **Can someone outside Patchwork join my team?** They need a Patchwork account first, then you invite them by
 Patchwork ID.
 
-**Can I use my own computer's GPU or another cloud?** Krater only tracks compute it rents, and compute a partner
-grant funds.
+**Can I use my own computer's GPU or another cloud?** No. Krater runs jobs on machines it rents and, for projects
+that an admin allows, on [partner compute](partner-compute.md). It also tracks compute that a partner grant funds.
 
 **Who sees my project?** Your team, reviewers and admins while it's in progress. The public sees it only once it's
 completed, in the gallery.

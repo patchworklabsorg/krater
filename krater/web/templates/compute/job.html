@@ -195,7 +195,7 @@
       up to {{ estimate.total_up_to_cents | dollars }} {{ "" if estimate.fixed else "at its max price " }}for its full max runtime{% if estimate.data_cents %}, data included at the price cap{% endif %}{% if estimate.market %};
         this shape cost {{ estimate.market.low_microusd | rate }} to {{ estimate.market.typical_microusd | rate }} in the last day{% endif %}
     </dd>{% endif %}
-    {% if not estimate.fixed %}<dt>Data transfer</dt>
+    {% if estimate.bills_data %}<dt>Data transfer</dt>
     <dd>
       {% if transfer_charged_cents is not none %}{{ transfer_charged_cents | dollars }} charged by Vast so far{% else %}nothing charged yet{% endif %}{% if job.data_in_gb is not none or job.data_out_gb is not none %};
         estimated {{ "{:,}".format(job.data_in_gb or 0) }} GB in, {{ "{:,}".format(job.data_out_gb or 0) }} GB out{% endif %}

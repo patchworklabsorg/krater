@@ -19,6 +19,8 @@
   "use strict";
 
   var FIELDS = [
+    "where",
+    "machines",
     "gpu",
     "gpu_other",
     "gpu_count",
@@ -166,6 +168,18 @@
       if (!el) return;
       el.addEventListener(el.tagName === "SELECT" ? "change" : "input", soon);
     });
+
+    // Partner compute has one price for a machine: nothing to choose about the rental, and no price of the team's own.
+    var where = input("where");
+    if (where) {
+      where.addEventListener("change", function () {
+        var partner = where.value === "partner";
+        widget.querySelectorAll('[data-role="partner-only"]').forEach(function (el) { el.hidden = !partner; });
+        widget.querySelectorAll('[data-role="rented-only"]').forEach(function (el) { el.hidden = partner; });
+        var label = widget.querySelector('[data-role="gpu-label"]');
+        if (label) label.textContent = label.getAttribute(partner ? "data-partner-text" : "data-rented-text");
+      });
+    }
 
     input("gpu").addEventListener("change", function () {
       var choice = input("gpu").value;

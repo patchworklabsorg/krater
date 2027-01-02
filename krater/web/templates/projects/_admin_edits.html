@@ -36,7 +36,8 @@
       {% if active and errors[prefix ~ "_gpu"] %}<p class="field-error">{{ errors[prefix ~ "_gpu"] }}</p>{% endif %}
     </div>
     <div class="form-grid" data-machine="gpu">
-      {{ compute_field(prefix, "gpu_count", "How many GPUs", none if team_cpu else (estimate.accelerator_count or 1), inputs, posted, errors, active, "numeric", "1") }}
+      {{ compute_field(prefix, "gpu_count", "How many GPUs" ~ (" in each machine" if estimate.provider == "partner" else ""), none if team_cpu else (estimate.accelerator_count or 1), inputs, posted, errors, active, "numeric", "1") }}
+      {% if estimate.provider == "partner" %}{{ compute_field(prefix, "machines", "How many machines", estimate.machines or 1, inputs, posted, errors, active, "numeric") }}{% endif %}
     </div>
     <div class="form-grid" data-machine="cpu">
       <p class="field-hint">CPU only: what each instance needs, and how many run at once.</p>

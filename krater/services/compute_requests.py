@@ -65,6 +65,8 @@ class AskChange:
     cpu_cores: int | None = None
     memory_gb: float | None = None
     instances: int | None = None
+    #: Partner compute only: how many machines at once.
+    machines: int | None = None
     hours: float | None = None
 
 
@@ -97,9 +99,14 @@ def is_cpu_only(ask: dict | None) -> bool:
     return bool(ask and ask.get("cpu_cores"))
 
 
+def is_partner(ask: dict | None) -> bool:
+    """Whether `ask` is for partner compute, which has whole machines at one price."""
+    return bool(ask and ask.get("provider") == pricing.PARTNER and not ask.get("cpu_cores"))
+
+
 def ask_text(ask: dict | None) -> str:
-    """`"2× A100 for 40 hours"`, or `"CPU only, 100 instances of 4 cores, 8 GB RAM each for 10 hours"`; `""` for no
-    ask."""
+    """`"2× A100 for 40 hours"`, `"8 machines with 2× RTX 3090 each on partner compute for 40 hours"`, or `"CPU only,
+    100 instances of 4 cores, 8 GB RAM each for 10 hours"`; `""` for no ask."""
     if not ask:
         return ""
     hours = float(ask.get("hours") or 0)
@@ -107,6 +114,9 @@ def ask_text(ask: dict | None) -> str:
     if is_cpu_only(ask):
         shape = pricing.cpu_shape_text(ask["cpu_cores"], ask.get("memory_gb"), ask.get("instances"))
         return f"{pricing.CPU_ONLY_NAME}, {shape} for {hours_text}"
+    if is_partner(ask):
+        shape = pricing.machines_text(ask.get("machines"), ask.get("accelerator_count"), ask.get("accelerator_name"))
+        return f"{shape} on partner compute for {hours_text}"
     return f"{ask.get('accelerator_count') or 1}× {ask.get('accelerator_name') or '?'} for {hours_text}"
 
 
@@ -141,6 +151,11 @@ def _validate(
         name = change.accelerator_name
         if name is not None and name.strip() not in gpu_names:
             errors[f"{prefix}_gpu"] = "Choose a GPU from the list."
+    if change.machines is not None:
+        if cpu_only or not is_partner(estimate):
+            errors[f"{prefix}_machines"] = "Only for GPUs on partner compute: leave this blank."
+        elif not 1 <= change.machines <= pricing.MAX_MACHINES:
+            errors[f"{prefix}_machines"] = f"Between 1 and {pricing.MAX_MACHINES} machines."
     if change.accelerator_count is not None and not 1 <= change.accelerator_count <= MAX_GPUS:
         errors[f"{prefix}_gpu_count"] = f"Between 1 and {MAX_GPUS} GPUs."
     if change.cpu_cores is not None and not 1 <= change.cpu_cores <= pricing.MAX_CPU_CORES:
@@ -163,11 +178,14 @@ def _stored(change: AskChange, estimate: dict | None) -> dict | None:
         "cpu_cores": change.cpu_cores,
         "memory_gb": change.memory_gb,
         "instances": change.instances,
+        "machines": change.machines,
         "hours": change.hours,
     }
     if cpu and not was_cpu:
         # A GPU estimate made CPU only: one "machine" in the GPU sense, and one instance unless the admin says more.
         wanted.update(accelerator_name=pricing.CPU_ONLY_NAME, accelerator_count=1, instances=change.instances or 1)
+        if is_partner(ask):
+            wanted["provider"] = ""  # it has no CPU-only machines ("", not `None`, which would keep the team's)
     elif was_cpu and not cpu:
         # Made a GPU: no cores (0, not `None`, which would keep the team's), one GPU unless the admin says more.
         wanted.update(cpu_cores=0, accelerator_count=change.accelerator_count or 1)
@@ -326,6 +344,7 @@ __all__ = [
     "adjust_compute",
     "ask_text",
     "is_cpu_only",
+    "is_partner",
     "can_adjust",
     "check_reason",
     "estimate_ask",

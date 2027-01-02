@@ -56,6 +56,12 @@ GUIDES: tuple[Guide, ...] = (
         "Preparing an image, submitting a job, choosing a price, results, boxes, secrets and the krater command.",
         "members",
     ),
+    Guide(
+        "partner-compute",
+        "Running on a partner's idle machines, step by step: access, your software, a first test, models and data, "
+        "long runs, several machines.",
+        "members",
+    ),
     Guide("run-when-cheap", "Make a job wait for a GPU price you choose, so your budget goes further.", "members"),
     Guide(
         "reviewing-and-admin",

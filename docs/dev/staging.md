@@ -111,7 +111,8 @@ docker compose --env-file ..\staging\krater-staging.env up -d --build
 
 This starts `db`, `storage`, `migrate`, `portal` and `worker`. The worker runs the compute scheduler every minute; with
 the settings above it can rent. Check `docker compose logs worker` for `krater.vast` errors (a missing key logs one on
-every pass) and that `/pricing/history` fills within ten minutes.
+every pass) and that `/pricing/history` has its first prices after the next hourly run, at
+5 past the hour.
 
 ## 6. Test script
 

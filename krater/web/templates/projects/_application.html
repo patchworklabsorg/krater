@@ -33,17 +33,42 @@
   </div>
 {% endmacro %}
 
-{% macro estimator(prefix, legend, hint, amount_label, amount_hint, values, errors, summary, gpu_options, other_gpu, cpu_only, base_cents=0) %}
+{% macro estimator(prefix, legend, hint, amount_label, amount_hint, values, errors, summary, gpu_options, other_gpu, cpu_only, partner, base_cents=0) %}
   {% set f = prefix ~ "_" %}
   <fieldset class="form-fieldset estimator" data-estimator="{{ prefix }}" data-estimate-url="/pricing/estimate"
             data-csrf-token="{{ csrf_token() }}" data-base-cents="{{ base_cents }}" id="{{ prefix }}-estimator"
             {%- if cpu_only.core_price %} data-cpu-priced{% endif %}>
     <legend>{{ legend }}</legend>
-    <p class="field-hint">{{ hint }} Prices are what Vast charges now (<a href="/pricing">GPU prices</a>).</p>
+    {% set on_partner = values[f ~ 'where'] == partner.key %}
+    <p class="field-hint">{{ hint }} Rented machines are priced at what Vast charges now (<a href="/pricing">GPU prices</a>).</p>
+
+    {# A draft that asked for partner compute keeps it while Krater has none. #}
+    {% if partner.price or on_partner %}
+    <div class="form-grid">
+      <div class="field">
+        <label for="{{ f }}where">Where it runs</label>
+        <select id="{{ f }}where" name="{{ f }}where"{% if errors[f ~ 'where'] %} aria-invalid="true"{% endif %}>
+          <option value="rented">A rented machine</option>
+          <option value="{{ partner.key }}"{% if on_partner %} selected{% endif %}>Partner compute</option>
+        </select>
+        <p class="field-hint">Krater's admins decide where each project's jobs run. Ask for what suits yours; if they choose another place, its price counts.</p>
+        {% if errors[f ~ 'where'] %}<p class="field-error">{{ errors[f ~ 'where'] }}</p>{% endif %}
+      </div>
+      <div class="field" data-role="partner-only"{% if not on_partner %} hidden{% endif %}>
+        <label for="{{ f }}machines">Machines at once</label>
+        <input type="number" id="{{ f }}machines" name="{{ f }}machines" min="1" max="{{ partner.most_machines }}" step="1"
+               value="{{ values[f ~ 'machines'] }}"{% if errors[f ~ 'machines'] %} aria-invalid="true"{% endif %}>
+        <p class="field-hint">{% if partner.price %}{{ partner.price }} an hour for each, whatever its GPUs. {% endif %}For one job over several machines, or several jobs at the same time. <a href="/help/partner-compute">About partner compute</a></p>
+        {% if errors[f ~ 'machines'] %}<p class="field-error">{{ errors[f ~ 'machines'] }}</p>{% endif %}
+      </div>
+    </div>
+    {% endif %}
 
     <div class="form-grid">
       <div class="field">
-        <label for="{{ f }}gpu">Card</label>
+        <label for="{{ f }}gpu" data-role="gpu-label" data-rented-text="Card" data-partner-text="Cards in each machine">
+          {%- if on_partner %}Cards in each machine{% else %}Card{% endif -%}
+        </label>
         <select id="{{ f }}gpu" name="{{ f }}gpu"{% if errors[f ~ 'gpu'] %} aria-invalid="true"{% endif %}>
           <option value="">Choose one&hellip;</option>
           {% set chosen = values[f ~ 'gpu'] %}
@@ -54,7 +79,7 @@
           {% for option in gpu_options %}
             <option value="{{ option.key }}" {% if values[f ~ 'gpu'] == option.key %}selected{% endif %}>{{ option.label }}</option>
           {% endfor %}
-          <option value="{{ other_gpu }}" {% if values[f ~ 'gpu'] == other_gpu %}selected{% endif %}>Another card (give its price)</option>
+          <option value="{{ other_gpu }}" {% if values[f ~ 'gpu'] == other_gpu %}selected{% endif %}>Another card (give its price{% if partner.price or on_partner %} if rented{% endif %})</option>
           <option value="{{ cpu_only.key }}" {% if values[f ~ 'gpu'] == cpu_only.key %}selected{% endif %}>CPU only, no GPU</option>
         </select>
         {% if errors[f ~ 'gpu'] %}<p class="field-error">{{ errors[f ~ 'gpu'] }}</p>{% endif %}
@@ -113,7 +138,7 @@
     <details class="estimator__more" data-role="more"{% if values[f ~ 'rate'] or errors[f ~ 'rate'] or errors[f ~ 'margin_percent'] or (values[f ~ 'gpu'] == cpu_only.key and not cpu_only.core_price) %} open{% endif %}>
       <summary>Rental, your own price, margin</summary>
       <div class="form-grid">
-        <div class="field">
+        <div class="field" data-role="rented-only"{% if on_partner %} hidden{% endif %}>
           <label for="{{ f }}basis">Rental</label>
           <select id="{{ f }}basis" name="{{ f }}basis">
             <option value="spot" {% if values[f ~ 'basis'] != "on_demand" %}selected{% endif %}>Interruptible (Krater's default)</option>
@@ -121,7 +146,7 @@
           </select>
           <p class="field-hint">Interruptible machines cost much less and can pause when outbid; Krater resumes them.</p>
         </div>
-        <div class="field">
+        <div class="field" data-role="rented-only"{% if on_partner %} hidden{% endif %}>
           <label for="{{ f }}rate" data-role="rate-label" data-gpu-text="Your price per card-hour (USD)"
                  data-cpu-text="Your price per instance-hour (USD)">
             {%- if values[f ~ 'gpu'] == cpu_only.key %}Your price per instance-hour (USD){% else %}Your price per card-hour (USD){% endif -%}
@@ -159,7 +184,7 @@
   </fieldset>
 {% endmacro %}
 
-{% macro application_fields(values, errors, summaries, gpu_options, applicant, word_limits, summary_max, other_gpu, cpu_only, kind="proposal", team=none, base_cents=0) %}
+{% macro application_fields(values, errors, summaries, gpu_options, applicant, word_limits, summary_max, other_gpu, cpu_only, partner, kind="proposal", team=none, base_cents=0) %}
   <fieldset class="form-fieldset">
     <legend>You</legend>
     <dl class="details">
@@ -251,19 +276,19 @@
                    "The card and hours the next stage needs, on top of what's approved. It starts as your finished-product estimate.",
                    "New total budget (USD)",
                    "The project's whole budget if this amendment is approved: the " ~ (base_cents | dollars) ~ " approved so far plus the estimate. Type a different total if you need one; it can be lower, too.",
-                   values, errors, summaries.poc, gpu_options, other_gpu, cpu_only, base_cents=base_cents) }}
+                   values, errors, summaries.poc, gpu_options, other_gpu, cpu_only, partner, base_cents=base_cents) }}
     {% else %}
       {{ estimator("poc", "Proof of concept",
                    "How much compute a proof of concept needs: which card, and about how many hours. This is what gets approved first.",
                    "Budget to request (USD)",
                    "Filled in from the estimate. Change it if you need a different amount; reviewers see both.",
-                   values, errors, summaries.poc, gpu_options, other_gpu, cpu_only) }}
+                   values, errors, summaries.poc, gpu_options, other_gpu, cpu_only, partner) }}
     {% endif %}
     {{ estimator("full", "Finished product",
                  "Roughly how much the finished product would need. A rough guess is fine; it isn't approved now, and you can ask for it later with an amendment.",
                  "Rough total (USD)",
                  "For reviewers' information only.",
-                 values, errors, summaries.full, gpu_options, other_gpu, cpu_only) }}
+                 values, errors, summaries.full, gpu_options, other_gpu, cpu_only, partner) }}
   </fieldset>
 {% endmacro %}
 

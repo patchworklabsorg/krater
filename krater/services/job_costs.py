@@ -22,11 +22,14 @@ from typing import Protocol
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from krater import providers
 from krater.models import ComputeJob, GpuPriceSample
 from krater.services import provider_settings, smoke
 
 MICROUSD_PER_CENT = 10_000
 BYTES_PER_GB = 1_000_000_000
+#: Whose prices the history has (`krater.services.price_history`).
+SAMPLED_PROVIDER = "vast"
 #: How far back the price history is read for an estimate.
 MARKET_WINDOW = timedelta(hours=24)
 
@@ -63,6 +66,10 @@ class JobEstimate:
     market: MarketPrice | None
     # Its provider has one price for every machine, with the data in it: no max price, no market.
     fixed: bool = False
+    # Whether its provider bills data on top of the hours (`ProviderInfo.bills_data`).
+    bills_data: bool = True
+    # Whether Krater keeps a price history of its provider's machines, which `market` comes from.
+    sampled: bool = True
     # A cluster's costs are for all its machines, except `max_hourly_microusd`, which is one machine's.
     machines: int = 1
 
@@ -165,7 +172,10 @@ def estimate(
     inputs_bytes: int | None = None,
 ) -> JobEstimate:
     """`inputs_bytes`: the size of the project inputs it copies in (a queued job's own `inputs_bytes` by default)."""
-    fixed = provider_settings.machine_rate(session, getattr(job, "provider", None) or "vast") is not None
+    provider = getattr(job, "provider", None) or "vast"
+    fixed = provider_settings.machine_rate(session, provider) is not None
+    info = providers.info(provider)
+    bills_data = info is None or info.bills_data
     machines = getattr(job, "machines", 1)
     minutes = smoke.runtime_cap_minutes(job)  # a smoke test is priced at its own short cap
     runtime_hours = Decimal(minutes) / 60
@@ -179,9 +189,11 @@ def estimate(
         max_hourly_microusd=job.max_microusd,
         runtime_hours=runtime_hours,
         up_to_cents=up_to,
-        data_cents=0 if fixed else data,
-        market=None if fixed else market_price(session, job, now=now),
+        data_cents=data if bills_data else 0,
+        market=market_price(session, job, now=now) if provider == SAMPLED_PROVIDER else None,
         fixed=fixed,
+        bills_data=bills_data,
+        sampled=provider == SAMPLED_PROVIDER,
         machines=machines,
     )
 

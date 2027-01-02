@@ -348,7 +348,7 @@ class TransferEstimate:
         else:
             text += f"That's {self.percent_of_budget}% of the project's ${self.budget_cents / 100:,.2f} budget. "
         return text + (
-            "Vast bills it on top of the hourly price, and each move to another machine pulls the image and "
+            "It is billed on top of the hourly price, and each move to another machine pulls the image and "
             "restores checkpoints again."
         )
 
@@ -787,9 +787,12 @@ def queue_jobs(
     funding_holds.require_not_held(project)
     clearance.require_team_cleared(session, weave_client, project)
     inputs_bytes = inputs_size(store, project, spec)
-    # A fixed price has the data in it.
     fixed = provider_settings.machine_rate(session, spec.provider or "vast") is not None
-    estimate = None if fixed else transfer_estimate(session, project, spec, inputs_bytes=inputs_bytes, jobs=len(runs))
+    info = providers.info(spec.provider or "vast")
+    bills_data = info is None or info.bills_data
+    estimate = (
+        transfer_estimate(session, project, spec, inputs_bytes=inputs_bytes, jobs=len(runs)) if bills_data else None
+    )
     if estimate is not None and estimate.needs_confirmation and not confirm_transfer_cost:
         raise ConfirmationRequired(estimate.message())
     fit = machine_fit_of(session, project, spec, report, files_bytes=inputs_bytes, jobs=len(runs), now=now)

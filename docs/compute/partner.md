@@ -1,7 +1,8 @@
 # Partner compute
 
 Partner compute is GPU machines that a partner lets Patchwork use while they are idle. The plan is
-[#133](https://github.com/patchworklabsorg/krater/issues/133).
+[#133](https://github.com/patchworklabsorg/krater/issues/133). This page is for people who build and run Krater. Members
+read [Running on partner compute](../guides/partner-compute.md).
 
 **Name.** Outside Patchwork's private config, it is only ever "Partner compute". Never put a partner's name, host
 names, addresses or site details in this repository, in issues, in the public gallery or in grant copy. They go in the
@@ -153,15 +154,14 @@ live site.
   blocks every private, link-local and metadata address ([runner.md](runner.md#the-network-of-a-sandboxed-job)). The
   relay refuses the site's public networks, but only those in its `blocked` list or `blocked_file`. If
   one that the runner knows of isn't there, no job starts.
-  **What has run on a real machine.** CI tests the relay and the sandbox on virtual machines without a GPU. On
-  staging, real partner machines run the agent, each one passed the escape test
-  ([runner.md](runner.md#the-escape-test)) on its own hardware, and Patchwork's own test jobs (December 2026) ran
-  from SIFs on the machines' GPUs, with their internet through the relay. Those tests covered two one-GPU jobs at the same
-  time, checkpoint uploads, a cancel while a job runs, and PyTorch training on several machines at once
-  ([clusters.md](clusters.md)) with its checkpoint copied to another machine.
-  **Still untested on a real machine:** the shared folder with a real job, a stop and a resume, the relay away for
-  some minutes, and a reboot during a job. A machine takes no job before its own escape test passes, and no team's job
-  runs on partner compute before all of those pass.
+  **What has run on a real machine.** CI tests the relay and the sandbox on virtual machines without a GPU. Real
+  partner machines have run teams' jobs in production since December 2026, also on many machines at once. Before that,
+  Patchwork's own test jobs on staging covered two one-GPU jobs at the same time, checkpoint uploads, a cancel while a job
+  runs, a move to another machine by hand, and PyTorch training on several machines
+  ([clusters.md](clusters.md)) with its checkpoint copied to another machine. A machine takes no job before its own escape
+  test ([runner.md](runner.md#the-escape-test)) passes.
+  **No planned test on a real machine is on record for** a partner who takes a machine back during a job, a project's
+  shared folder that gets full, the relay away for some minutes, and a reboot during a job.
 - **Which images need imports.** Submit refuses a job that names a Docker image while image imports are off: Krater
   must first build a SIF from it ([images.md](images.md#one-image-for-every-provider)). A job on the team's own
   definition file ([definition-files.md](definition-files.md)) needs no imports, but it needs
@@ -378,7 +378,7 @@ without machine tokens, the agents go back to the site's by themselves, and to t
 
 ### The job's image
 
-A partner machine runs a job from one SIF file, which Krater builds and keeps in its private compute bucket
+A partner machine runs a job from one SIF file, which Krater builds and keeps in its private storage for images
 ([images.md](images.md#one-image-for-every-provider)). Each poll answer names it in `sif`:
 
 - `sha256` and `bytes` describe exactly the stored file. The agent checks both before every run, also for a file it
@@ -887,14 +887,13 @@ Read the rows first with the same `WHERE` and a `SELECT`, to see how many there 
 
 ## Turning it on
 
-Staging has been through these steps up to its own test jobs; the stop and resume of step 10 is still open. Production has
-not, and parts of partner compute are still untested on a real machine ([The provider](#the-provider)). Do
-these in order, on staging first.
+Staging and production both run partner compute now. For another Krater or another site, do these in order, on staging
+first. What no planned test has covered yet is in [The provider](#the-provider).
 
 | Step | Who |
 | --- | --- |
 | 1. Deploy a release that has the provider, the SIF delivery, the runner's host mode and the agent, and set up the relay ([relay.md](relay.md)) | Jasper or Adam |
-| 2. Give Krater's compute store more space. It holds every project's checkpoints and outputs, and the SIFs. On weft, production's may take 250 GB for all projects together and staging's 150 GB (`storage.maxVolumes` in infra, 2026-12-23) | Jasper decides |
+| 2. Give Krater enough room: for checkpoints and outputs in the compute store ([r2.md](../dev/r2.md)), and for the SIFs in the main storage (`storage.maxVolumes` in infra) | Jasper decides |
 | 3. Turn on what the jobs run from. For a team's own definition file: `KRATER_COMPUTE_DEFINITION_FILES=true`, the size of Krater's storage (`KRATER_COMPUTE_STORE_CAPACITY_GB`), a worker for the `images` queue, and a build by hand on a VM, which needs its own approval ([definition-files.md](definition-files.md#building-by-hand)); imports can stay off. For Docker images, and for uploaded SIFs that are scanned, turn image imports on: `KRATER_COMPUTE_PIN_IMAGE_DIGEST=true`, `KRATER_COMPUTE_IMAGE_IMPORTS=true`, and the worker for the `images` queue with its tools, access, disk and egress block ([images.md](images.md)). Uploaded SIFs also need image scans (or `KRATER_COMPUTE_SIF_UPLOADS_UNSCANNED=true`, and then no imports) and an admin's yes for the project ([sif-uploads.md](sif-uploads.md)) | Jasper |
 | 4. Make the site's code and token, and write the sites file. It is a secret: never commit it | Jasper |
 | 5. Mount the sites file in both the portal and the worker, and set `KRATER_PARTNER_SITES_FILE`. A busy source's module must be on both Python paths; without one, use `windows` and `blackouts` | Jasper |

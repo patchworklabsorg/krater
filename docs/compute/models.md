@@ -183,8 +183,8 @@ machines have their files.
 
 `--split-model` gives each machine only the layers that it runs. A `.safetensors` file is a header and then the tensors, so
 a stretch of it with a header of its own is a `.safetensors` file again. When Krater fetches a model it plans these
-pieces, one for each stretch of a layer (`krater/compute/model_layout.py`), and computes their sums. Stored files stay
-whole: a machine asks for a range of one.
+pieces, one for each stretch of a layer (`krater/compute/model_layout.py`), and computes their sums. Stored files
+aren't cut by layers: a machine asks for the parts it needs, or for a range of a file that an older Krater stored whole.
 
 Machine *i* of *N* gets the layers *L(i-1)/N* to *Li/N*, rounded down. Tensors outside the main stack of layers go to the
 first and the last machine, and small files to all. A model isn't split when its layers aren't numbered from 0 without a
@@ -194,7 +194,7 @@ gap, or when it has fewer than the job has machines. Then all machines get all o
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `KRATER_COMPUTE_MODEL_STORE_PERCENT` | 40 | how much of `KRATER_COMPUTE_STORE_CAPACITY_GB` fetched models may take. 0: Krater fetches none. A single model can't be larger |
+| `KRATER_COMPUTE_MODEL_STORE_PERCENT` | 40 | how much of the compute store's size (`KRATER_COMPUTE_S3_CAPACITY_GB`, or `KRATER_COMPUTE_STORE_CAPACITY_GB` on the main storage) fetched models may take. 0: Krater fetches none. A single model can't be larger |
 | `KRATER_COMPUTE_MODEL_FETCH_MBYTES_PER_SECOND` | 40 | how fast one comes at most |
 
 Whether a model fits is decided by the hourly count of the storage and the models that came since. Only when that count is

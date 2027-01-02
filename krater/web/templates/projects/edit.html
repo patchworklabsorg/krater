@@ -84,7 +84,7 @@
         {{ images.inline_widget("/projects/" ~ project.id ~ "/screenshots", csrf_token(), inline_images|default([]), max_inline_images|default(20)) }}
       </div>
     {% else %}
-      {{ application.application_fields(values, errors, summaries, gpu_options, applicant, word_limits, summary_max, other_gpu, cpu_only, kind=draft.kind.value, team=team, base_cents=base_cents) }}
+      {{ application.application_fields(values, errors, summaries, gpu_options, applicant, word_limits, summary_max, other_gpu, cpu_only, partner, kind=draft.kind.value, team=team, base_cents=base_cents) }}
     {% endif %}
 
     {% if draft.kind.value == "completion" %}

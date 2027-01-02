@@ -77,7 +77,8 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
    `flag_file`, or `None` with `capabilities.self_stop` off). Set `ends_on_exit` when the provider frees the machine
    as soon as the job's process ends (a batch slot): the bootstrap then doesn't wait and the runner exits when the job
    is done ([runner.md](runner.md#when-the-job-is-done)). A flag Vast lacks goes on `ProviderInfo`, not
-   `Capabilities` (Vast's tests require it to have every capability). Set `cpu_only` when it rents machines with no GPU. Add its name to `Settings.compute_mode`.
+   `Capabilities` (Vast's tests require it to have every capability). Set `cpu_only` when it rents machines with no GPU. `KRATER_COMPUTE_PROVIDERS` takes it by its registered
+   name; `Settings.compute_mode` stays as it is.
 4. **Pass the kit.** Add the provider to `test_contract.py`'s `harness` fixture, or give a test module of its own a
    `harness` fixture and `from tests.providers.contract import *`. The `Harness` holds the registration, a client
    against the fake, an id the account never had, and the fake's levers: lose the next create's answer, time every
@@ -156,10 +157,12 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
   out the fields that don't count. Without the script the whole form still works: `_follow_provider` ignores them.
 - **A fixed price** (`ProviderInfo.machine_hour_microusd`, which admins can change) is for an hour of a machine.
   `compute_jobs.prepare` sets it as the job's target and max, and the provider's offers ask the same.
+- **Who bills data** (`ProviderInfo.bills_data`): no provider with `free_data` (Lambda) or a fixed price for a machine. For them the
+  form asks for no data estimate, `job_costs.estimate` adds no data, and nobody is asked to confirm what the transfer costs.
 - `ProviderInfo.display_title(session, project)`, when set, is what members on that project call the provider
   (`title_for`); `title` is what admins see.
 
-### Still Vast-shaped (to change with the second provider)
+### Still Vast-shaped
 
 - **Price history and live prices.** `/pricing/history` samples only Vast's market (`gpu_price_samples.provider` is
   there for later), live quotes on the job form are Vast's only, and the public catalog behind the budget estimator is
@@ -230,8 +233,8 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
   machine (a presigned download, OSDF) and runs it (the runner on the host, `apptainer exec` with the fixed sandbox
   flags) is the provider's own launch code. Partner compute sends its agents a presigned download
   ([partner.md](partner.md#the-jobs-image)), and the runner starts it there with Apptainer
-  ([runner.md](runner.md#on-a-provider-that-runs-sif-files)). CI tests it on a virtual machine without a GPU, and on
-  staging a real partner machine has run a test job from a SIF on its GPUs. What is still untested there is in
+  ([runner.md](runner.md#on-a-provider-that-runs-sif-files)). CI tests it on a virtual machine without a GPU, and
+  partner machines run teams' jobs this way in production. What no planned test has covered is in
   [partner.md](partner.md#the-provider). See [images.md](images.md#one-image-for-every-provider).
 - A provider that pulls Docker images gets `Launch.login` with imports on: the `docker login` for `Launch.image`, which
   is Patchwork's private copy then. Its `create_request` must pass it on where no log or `repr` shows it

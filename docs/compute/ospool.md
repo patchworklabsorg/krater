@@ -179,8 +179,8 @@ max_retries             = 0
 
 ### Changes to Krater itself
 
-Besides the "Still Vast-shaped" list in [providers.md](providers.md#still-vast-shaped-to-change-with-the-second-provider),
-which covers string instance ids, a neutral instance phase, launch split per provider and a provider per job:
+String instance ids, a neutral instance phase, a launch for each provider, a provider per job and a runner that exits when its
+job is done are built ([providers.md](providers.md)). Still to do:
 
 1. **Deadlines start when the job runs, not when it is submitted.**
    - The runner's start deadline counts from the rental. On the OSPool, a job can sit idle for hours, and again after
@@ -193,7 +193,7 @@ which covers string instance ids, a neutral instance phase, launch split per pro
    - On a lost heartbeat, Krater removes the HTCondor job and waits until it has left the queue before submitting the
      next attempt.
    - An HTCondor re-run after an eviction is not a new Krater attempt: same instance, `runner_starts + 1`.
-3. **The runner exits when done**, as above. The runner already falls back to `/tmp/krater/...` when it can't create
+3. **The runner exits when done** (built, `ends_on_exit`). The runner already falls back to `/tmp/krater/...` when it can't create
    `/krater`. HTCondor bind-mounts `/tmp` into the job's scratch directory by default (`MOUNT_UNDER_SCRATCH`), which is
    deleted when the job leaves the machine. That OSPool's execution points keep this default is **unverified**.
 4. **Images**, below.
@@ -260,7 +260,7 @@ It is a second runner mode and a second file path in the worker. **Build it only
    - Ask the questions below. A Patchwork staff member gets an ordinary OSPool account (COManage; Google or GitHub
      only "if your institution is not an option").
    - Run the egress test job (appendix) on ap40 by hand: CPU first, then one GPU.
-2. **Krater prerequisites:** the "Still Vast-shaped" changes, a provider per job, and runner changes 1–3 above. These
+2. **Krater prerequisites:** changes 1–3 above, as far as they aren't built yet. These
    help AWS/GCP too.
 3. **`krater/ospool/`:** the client, the fake schedd, and the local pool for the runner end to end.
 4. **Pilot** on the agreed AP route, with a staff test project. Measure:

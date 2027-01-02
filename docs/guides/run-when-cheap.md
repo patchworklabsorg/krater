@@ -3,8 +3,8 @@
 How to make a Ganymede job wait for a GPU price you choose, so your budget goes further. Krater does the waiting and the
 renting: you set a target price, and your job starts when a Vast.ai machine at or under it is available.
 
-> **Status:** Krater Compute passed its first staging run on real Vast machines (2026-10-11) and is switched on in
-> production separately. Try it on a small budget first.
+> **This guide is about Vast only**, where prices move. Lambda and partner compute have fixed prices, so there's nothing to wait
+> for. [Where your jobs run](compute-jobs.md#where-your-jobs-run) compares them.
 
 ## The idea
 
@@ -43,18 +43,20 @@ import os, torch
 
 ckpt_dir = os.environ.get("KRATER_CHECKPOINT_DIR", "checkpoints")
 latest = os.path.join(ckpt_dir, "latest.pt")
+start_step = 0
 if os.environ.get("KRATER_RESUMED") == "1" and os.path.exists(latest):
     state = torch.load(latest)
     model.load_state_dict(state["model"])
     optimizer.load_state_dict(state["optimizer"])
-    start_step = state["step"]
+    start_step = state["step"] + 1
 
 # every few hundred steps:
 torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "step": step}, latest + ".tmp")
 os.replace(latest + ".tmp", latest)
 ```
 
-Your project has a storage quota (50 GB unless an admin set another), so keep only the checkpoints you need.
+Your project has a storage quota (50 GB unless an admin set another), and Krater keeps every checkpoint file it
+uploaded, also when your program deletes its own copy. So write each checkpoint over the last one, as above.
 
 ## Secrets
 
@@ -80,10 +82,12 @@ POSIX shell and one of curl, wget or Python. Its own entrypoint isn't run, so pu
 
 - **Pauses are normal** with a low target. That's the trade-off for paying less. Choose on-demand for work that can't
   checkpoint.
-- **Single machine only:** a job runs on one machine with up to 8 GPUs.
+- **One machine for each job**, with up to 8 GPUs. Only [partner compute](partner-compute.md#6-use-several-machines) can run one
+  job on several machines.
 - **Interactive work:** use a box instead of a job. It's an SSH workspace that stops itself when idle and keeps
-  `/workspace` between sessions, until the box is destroyed. A stopped box still pays for its disk, about $0.20 a day
-  for 32 GB, until you resume or cancel it, or Krater destroys it after 24 hours. Add your SSH key under **SSH keys** first. For Jupyter, start it in the box and
+  `/workspace` between sessions. When the box is destroyed, its last save stays as a workspace that you can download or continue in a
+  new box. A stopped box still pays for its disk, about $0.20 a day
+  for 32 GB, until you resume or end it, or Krater destroys it after 24 hours. Add your SSH key under **SSH keys** first. For Jupyter, start it in the box and
   tunnel to it: `ssh -L 8888:localhost:8888 -p <port> root@<host>`, then open `http://localhost:8888`. When Krater
   stops your box for being idle, and an hour before a stopped box is destroyed, it tells you in the project's Slack
   channel.

@@ -34,7 +34,7 @@ when a project has them.
 
 Reviewers and admins write those notes in the **Reviewer notes** box on the project's page. It holds two notes:
 **Internal notes**, which never leave Krater, and **Notes for partners**, which go in the PDF. The team never sees
-either. The project page says "partners", as reviewers never see OSPool named.
+either. The project page says "partners": OSPool is named there only once the project has an OSPool grant.
 
 Unticked until you tick them, since they're the team's own answers: the write-up, the experience answer, the contest
 or professor, whether anything would stop them open-sourcing it, the repo link, and the finished-project compute.
@@ -54,7 +54,7 @@ yourself: the team needn't resubmit. In the project page's **Admin** card, **Com
 many, or for CPU only the cores and RAM per instance and how many instances, and the hours. A team that picked
 "another card" for CPU work can be made **CPU only** there, so the PDF counts core-hours, not GPU-hours. **Edit application**, under the application on the project page, changes the
 answers. Each needs a reason. The PDF then sends the change: export it again if you sent one already. The team's
-channel gets your reason, and the team sees it on the project page, so leave OSPool's name out of it.
+channel gets your reason, and the team sees it on the project page, so leave OSPool's name out of it unless the project has an OSPool grant.
 
 ## A team isn't OSPool-ready
 

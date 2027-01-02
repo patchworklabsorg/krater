@@ -389,7 +389,7 @@ In Weave, create an OAuth application **Krater CLI**:
 - **Who may use it:** the same app-access restriction as Krater's own app, so only Ganymede members can sign in.
 
 Then set `KRATER_WEAVE_CLI_CLIENT_ID` to its client id in Krater's environment. The API exists only with that set and
-`KRATER_COMPUTE_MODE=vast`.
+Krater Compute on (`KRATER_COMPUTE_PROVIDERS`).
 
 **A nicer sign-in, later:** with a loopback redirect the browser hands the code straight back to the CLI. Doorkeeper
 already matches `http://127.0.0.1/callback` on any port, but Weave in production refuses plain-http redirect URIs

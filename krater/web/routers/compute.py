@@ -611,6 +611,7 @@ def _provider_shape(session: Session, choice: provider_settings.Choice, settings
         "only-own-software": not image,
         "bids": can.bids,
         "price": rate is None,
+        "billed-data": info.bills_data,
         "rental-choice": can.on_demand and can.interruptible,
         "on-demand": can.on_demand,
         "cpu": info.cpu_only,

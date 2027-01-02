@@ -11,7 +11,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from krater.models import GpuPrice, ProjectRevision
+from krater.config import get_settings
+from krater.models import ComputeProviderSettings, GpuPrice, ProjectRevision
+from krater.web import application_form, estimator_form
 from tests.conftest import MEMBER_SUB, get_csrf_token
 
 
@@ -464,3 +466,130 @@ def test_the_estimator_starts_on_interruptible(client: TestClient, login_as, db_
     assert 'value="spot" selected' in page
     assert "Interruptible (Krater's default)" in page
     assert page.index('value="spot"') < page.index('value="on_demand"')
+
+
+# --------------------------------------------------------------------------------------------------
+# Partner compute: one price for an hour of a machine, times the machines at once
+# --------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def partner_on(monkeypatch) -> None:
+    monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "partner"])
+
+
+def _partner_fields(**changes: str) -> dict[str, str]:
+    return {
+        "where": "partner",
+        "machines": "8",
+        "gpu": "A100:2",
+        "hours": "10",
+        "margin_percent": "20",
+        **changes,
+    }
+
+
+def _estimate(client: TestClient, **changes: str):
+    csrf = get_csrf_token(client.get("/projects/new").text)
+    fields = {f"estimator_{name}": value for name, value in _partner_fields(**changes).items()}
+    return client.post("/pricing/estimate", data={"csrf_token": csrf, **fields})
+
+
+def test_partner_compute_is_priced_by_the_machine_not_by_its_gpus(
+    client: TestClient, login_as, db_session: Session, partner_on
+) -> None:
+    _seed_price(db_session, count=2, median_cents=800)
+    login_as(MEMBER_SUB)
+
+    # A rental and a price left over from a rented machine don't count.
+    body = _estimate(client, basis="on_demand", rate="9").json()
+
+    # $0.15 x 8 machines x 10h = $12.00, +20% = $14.40
+    assert body["total_dollars"] == "14.40"
+    assert body["summary"] == (
+        "Partner compute, 8 machines with 2× A100 each × 10h at $0.15/hr each, $1.20/hr in all + 20% margin = $14.40 "
+        "(one price for a machine, whatever its GPUs; data and disk included)"
+    )
+    one = _estimate(client, machines="1", margin_percent="0").json()
+    assert one["total_dollars"] == "1.50"
+    assert one["summary"].startswith("Partner compute, 1 machine with 2× A100 × 10h at $0.15/hr + 0% margin = $1.50")
+
+
+def test_partner_compute_is_priced_as_admins_set_it(
+    client: TestClient, login_as, db_session: Session, partner_on
+) -> None:
+    login_as(MEMBER_SUB)
+    db_session.add(
+        ComputeProviderSettings(provider="partner", machine_hour_microusd=255_000, price_multiplier_bp=5_000)
+    )
+    db_session.flush()
+
+    body = _estimate(client, gpu="other", gpu_other="RTX A4000", gpu_count="2", margin_percent="0").json()
+
+    # $0.255 at half = $0.1275; x 8 machines x 10h = $10.20
+    assert body["total_dollars"] == "10.20"
+    assert "8 machines with 2× RTX A4000 each × 10h at $0.1275/hr each, $1.02/hr in all" in body["summary"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "field"),
+    [
+        ({"machines": "0"}, "estimator_machines"),
+        ({"machines": "65"}, "estimator_machines"),
+        ({"machines": "1.5"}, "estimator_machines"),
+        ({"gpu": "cpu"}, "estimator_gpu"),
+        ({"gpu": "other"}, "estimator_gpu_other"),
+        ({"where": "moon"}, "estimator_where"),
+    ],
+)
+def test_a_wrong_partner_estimate_is_a_field_error(
+    client: TestClient, login_as, partner_on, changes: dict, field: str
+) -> None:
+    login_as(MEMBER_SUB)
+
+    response = _estimate(client, **changes)
+
+    assert response.status_code == 422
+    assert set(response.json()["errors"]) == {field}
+
+
+def test_partner_compute_is_only_offered_where_krater_has_it(client: TestClient, login_as, monkeypatch) -> None:
+    login_as(MEMBER_SUB)
+    monkeypatch.setattr(get_settings(), "compute_providers", ["vast"])
+
+    assert 'name="poc_where"' not in client.get("/projects/new").text
+    assert set(_estimate(client).json()["errors"]) == {"estimator_where"}
+    assert "Partner compute" not in client.get("/pricing").text
+
+    monkeypatch.setattr(get_settings(), "compute_providers", ["vast", "partner"])
+    page = client.get("/projects/new").text
+    assert 'name="poc_where"' in page and "$0.15 an hour for each, whatever its GPUs." in page
+    assert "$0.15 an hour, data and disk included" in " ".join(client.get("/pricing").text.split())
+
+
+@pytest.mark.parametrize("gpu", [{"gpu": "A100:2"}, {"gpu": "other", "gpu_other": "RTX A4000", "gpu_count": "2"}])
+def test_a_partner_estimate_survives_saving_reopening_and_saving_again(
+    client: TestClient, login_as, db_session: Session, partner_on, monkeypatch, gpu: dict
+) -> None:
+    _seed_price(db_session, count=2)
+    login_as(MEMBER_SUB)
+    csrf = get_csrf_token(client.get("/projects/new").text)
+    fields = {f"poc_{name}": value for name, value in _partner_fields(**gpu).items()}
+    client.post("/projects/new", data={"csrf_token": csrf, "title": "Swarm", **fields}, follow_redirects=False)
+    draft = db_session.query(ProjectRevision).one()
+    stored = {**draft.budget_estimate}
+    assert (stored["provider"], stored["machines"], stored["total_cents"]) == ("partner", 8, 1440)
+    assert draft.budget_requested_cents == 1440
+
+    settings = get_settings()
+    values = estimator_form.values_from_estimate(stored, settings, "poc")
+    assert {name: values[f"poc_{name}"] for name in _partner_fields(**gpu)} == _partner_fields(**gpu)
+    again = estimator_form.parse_prefixed(db_session, values, "poc").as_dict()
+    assert {**again, "refreshed_at": None} == {**stored, "refreshed_at": None}
+
+    # The draft keeps it, and shows what was chosen, after Krater's partner compute is off.
+    monkeypatch.setattr(settings, "compute_providers", ["vast"])
+    page = client.get(f"/projects/{draft.project_id}/edit").text
+    assert '<option value="partner" selected>Partner compute</option>' in page
+    posted = application_form.parse(db_session, values, settings, draft=draft)
+    assert "poc_where" not in posted.errors | posted.estimate_errors

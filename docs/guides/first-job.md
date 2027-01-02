@@ -1,13 +1,20 @@
 # Your first job
 
-From nothing to a finished training run on a rented GPU, using Krater's starter: a small job that already does what
-Krater needs. Allow about 20 minutes, most of it waiting; the GPU time costs a few cents. You don't need to build or
+From nothing to a finished training run on a GPU, using Krater's starter: a small job that already does what
+Krater needs. Allow about 40 minutes, most of it waiting; the GPU time costs a few cents. You don't need to build or
 publish an image.
 
 This is the way with the `krater` command. **Without a terminal:** open **New job or box** on your project's Compute page
 and choose **Try the starter job**. It fills in the form, with **Smoke test first** ticked, which takes the place of step 2
 for about a cent. To change the script first, open **Start from a job file**, choose **Download the starter job**, and send
 your version under **A folder of code to run it in**.
+
+**This is the way on Vast.** Krater's admins decide [where your project's jobs run](compute-jobs.md#where-your-jobs-run), and the job
+form shows it. **On Lambda** it works too, with other GPUs and no bidding: in `job.toml`, choose a GPU from the form, set
+`on-demand = true`, and raise `limit` to that machine's price. It costs more there than a few cents.
+
+**On partner compute** this way doesn't work, because its machines don't run Docker images. Do step 2, then go on with
+[Running on partner compute](partner-compute.md), which uses the same script.
 
 When this works, [Running jobs and boxes](compute-jobs.md) has everything else: prices, boxes, inputs, secrets.
 

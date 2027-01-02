@@ -377,6 +377,7 @@ def _form_context(
         "max_links": project_service.MAX_LINKS,
         "other_gpu": estimator_form.OTHER_GPU,
         "cpu_only": {"key": estimator_form.CPU_ONLY, "core_price": estimator_form.cpu_core_price_text(db_session)},
+        "partner": estimator_form.partner_option(db_session),
         "team": team,
     }
 
@@ -2344,6 +2345,7 @@ def _compute_inputs(revision: ProjectRevision | None) -> dict[str, str]:
         inputs[f"{prefix}_cpu_cores"] = _number_text(change.get("cpu_cores") or None)
         inputs[f"{prefix}_memory_gb"] = _number_text(change.get("memory_gb"))
         inputs[f"{prefix}_instances"] = _number_text(change.get("instances"))
+        inputs[f"{prefix}_machines"] = _number_text(change.get("machines"))
         inputs[f"{prefix}_hours"] = _number_text(change.get("hours"))
     return inputs
 
@@ -2365,6 +2367,7 @@ def _parse_ask(form: dict[str, str], prefix: str, errors: dict[str, str]) -> com
         ("cpu_cores", f"{prefix}_cpu_cores", True),
         ("memory_gb", f"{prefix}_memory_gb", False),
         ("instances", f"{prefix}_instances", True),
+        ("machines", f"{prefix}_machines", True),
         ("hours", f"{prefix}_hours", False),
     ):
         try:

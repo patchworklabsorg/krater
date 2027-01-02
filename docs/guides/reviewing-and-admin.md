@@ -14,7 +14,10 @@ Members' side of all this: [Using Krater](using-krater.md) and [Running jobs and
 - [The admin page](#the-admin-page)
 - [Admin overrides](#admin-overrides)
 - [Compute settings](#compute-settings)
+- [Allow partner compute](#allow-partner-compute)
+- [Build a definition file](#build-a-definition-file)
 - [Allow uploaded SIFs](#allow-uploaded-sifs)
+- [Shells in running jobs](#shells-in-running-jobs)
 - [Watching compute](#watching-compute)
 - [Funders](#funders)
 - [Alerts](#alerts)
@@ -38,7 +41,7 @@ Members' side of all this: [Using Krater](using-krater.md) and [Running jobs and
 - **The web.** The **Review queue** (`/reviews`) lists every submission waiting for your decision. A project's page
   has the whole application, the estimates (flagged when the amount asked for differs a lot from the estimate), the
   Stash archives of its links, the team's verification and US residency, the revision history with every review, and
-  the **Review this proposal** form.
+  the **Your decision** card, with **Approve** and **Reject**.
 
 Use the web form when you want to [approve for less or more](#approving-for-less-or-more) or with a
 [funding hold](#funding-holds): the Slack button always approves the full amount, with no hold.
@@ -49,7 +52,7 @@ There are three kinds of review, each under the same approval policy:
 
 | Stage | What it asks for | Approval |
 | --- | --- | --- |
-| **Proposal** | The proof of concept's budget | Grants that budget (or less), and the project becomes approved |
+| **Proposal** | The proof of concept's budget | Grants that budget (or another amount), and the project becomes approved |
 | **Amendment** | A new total budget for an approved project | Adds the difference (or cuts, if the new total is lower). Rejecting changes nothing |
 | **Completion** | The final write-up for the gallery | Completes the project: publishes it, reclaims unspent budget, destroys its machines |
 
@@ -230,12 +233,12 @@ project's Slack channel so reviewers see it.
 
 | Action | What it does |
 | --- | --- |
-| **Decide without waiting for reviewers** | Approve or reject the current revision, bypassing the approval policy. Can grant less, or approve with a funding hold |
+| **Decide without waiting for reviewers** | Approve or reject the current revision, bypassing the approval policy. Can grant less or more, or approve with a funding hold |
 | **Adjust budget** | Add to or cut an approved project's budget by a signed amount (`500.00` or `-500.00`). An increase is held until the team is verified. A cut can't go below what's been spent |
 | **Reclaim budget** | Take back unspent budget, such as from a stalled project |
 | **Funding hold** | Set, change or clear the project's hold |
 | **Hourly cap** | The most any one machine of the project may cost per hour, or back to the default ($5) |
-| **Compute requested** | Change the machine (a GPU and how many, or CPU only with the cores and RAM per instance and how many instances) or the hours in the team's proof-of-concept or finished-product estimate, such as when a partner asks and the team agrees. **Machine** can turn a GPU estimate into CPU only, for a team that picked another card for CPU work. Partners see the change. The team's estimate and the budget don't change |
+| **Compute requested** | Change the machine (a GPU and how many, or CPU only with the cores and RAM per instance and how many instances) or the hours in the team's proof-of-concept or finished-product estimate, such as when a partner asks and the team agrees. On an estimate for partner compute, also how many machines at once. **Machine** can turn a GPU estimate into CPU only, for a team that picked another card for CPU work. Partners see the change. The team's estimate and the budget don't change |
 | **Withdraw project (admin)** | Close it: unspent budget reclaimed, machines destroyed, channels archived a week later |
 | **Record a partner grant** | For a project a partner funds instead of Krater's budget. Admins: see the grant guide on Help |
 
@@ -287,7 +290,10 @@ project's Admin card, **Compute settings for this project**). Each change needs 
 | Data transfer warning | 10% | Members confirm, and the channel is warned, at this share of the budget |
 | Runner start deadline | 10 minutes | A running machine whose runner hasn't reported is destroyed and its job tried on another machine; after 3 machines the job fails |
 | Heartbeat timeout | 30 minutes | A machine whose runner goes silent is destroyed and its job failed |
-| Self-stop without Krater | 3 hours | A machine that can't reach Krater stops itself |
+| Self-stop without Krater | 3 hours | A machine on Vast that can't reach Krater stops itself. Machines elsewhere don't |
+| Box sync deadline | 10 minutes | How long a box (or a job, on **Stop and save**) may take to save before its machine is stopped anyway |
+| Box resume timeout | 10 minutes | After this, Krater says that a stopped box's GPU is taken, and offers to start it elsewhere |
+| Reconciliation alert | 10% | Admins are alerted when Vast's hourly charges differ from Krater's estimate by more than this |
 | Storage quota | 50 GB | Checkpoints and outputs per project |
 | Machines at once | 4 | The most machines one project may have running, starting or outbid; a stopped box doesn't count |
 | Idle GPU warning | 30 minutes | A batch job whose GPU stays under 5% this long while its command runs gets one warning in its channel, however many machines it has (0 = off) |
@@ -334,11 +340,28 @@ Under **Providers**, each provider has its own stop switch and two settings, eac
   The organization's spending caps and the credit reserve still count the provider's own prices.
 - **Data transfer price cap.** Replaces the global cap for that provider; blank uses the global one.
 
-With more than one provider on, members choose one per job. A project's own compute settings page has a
-**Providers** section: leave it on "Every enabled provider", or tick the ones its jobs may use. Jobs already queued
-or running keep theirs.
+**Choose where each project's jobs run.** A project's own compute settings page has a **Providers** section: tick the ones its
+jobs may use. **Until you do, it is on "Every enabled provider"**, so the project can rent on Vast and everything else that is on.
+With more than one, members choose for each job. Jobs already queued
+or running keep theirs. "Every enabled provider" leaves out partner compute: see
+[Allow partner compute](#allow-partner-compute).
 
 The page also shows Vast's daily search quota and any hourly spend check that didn't match Vast's charges.
+
+## Allow partner compute
+
+Each project needs an admin's yes for partner compute. What the team does is in
+[Running on partner compute](partner-compute.md).
+
+1. Open **Compute settings for this project** on the project's Admin card, and go to **Providers**. Choose **Only these**, tick
+   **Partner compute**, and tick **Vast.ai** or **Lambda** too only if the team should also be able to rent there. Give a reason.
+2. On the same page, set what the team asked for: **Machines at once** (4 by default; the machines of a job on several don't
+   count) and the **Storage quota** (50 GB by default, for the checkpoints, outputs and inputs of all its jobs).
+3. [Review its definition file](#definition-files), and [have it built](#build-a-definition-file) once the project is approved and
+   its team verified. Before that, the team can't queue a job there.
+4. Check the budget. A running job holds the price of its machines for its whole max runtime.
+
+For a job on several machines, **Most machines of one job** under **Providers** on `/admin/compute` must be on too.
 
 ## Build a definition file
 
@@ -434,8 +457,8 @@ there, as the job can.
 
 - The **funder page** (admins) lists every project and proposal, newest first, each saying whether its whole team
   are verified US residents. Tick the projects and the fields to include, and download a PDF to send. It never
-  includes emails, Patchwork IDs, demographics or secrets, names members under 18 as the gallery setting says, asks
-  Weave again on each download, and is audited.
+  includes emails, Patchwork IDs, demographics or secrets, asks Weave again on each download, and is audited.
+  **Members under 18 are named in full** unless you choose otherwise on that page: the gallery's setting doesn't count there.
 - **Partner grants** let a partner fund a project's compute instead of Krater's budget. On a project with one, its
   team and reviewers see the partner named on the project's page and in its Slack channels. Signed in as an admin,
   Help lists the guides for both.

@@ -299,13 +299,13 @@
         what the machine actually moves as it runs.
       </p>
       <div class="form-grid">
-        <div class="field" data-needs="price">
+        <div class="field" data-needs="billed-data">
           <label for="job-data-in">Data into the machine (GB, optional)</label>
           <input type="text" inputmode="numeric" id="job-data-in" name="data_in_gb" value="{{ posted.data_in_gb or '' }}">
           <p class="field-hint">Datasets and model weights it downloads. Leave out the image: Krater adds it.</p>
           {% if errors.data_in_gb %}<p class="field-error">{{ errors.data_in_gb }}</p>{% endif %}
         </div>
-        <div class="field" data-needs="price">
+        <div class="field" data-needs="billed-data">
           <label for="job-data-out">Data out of the machine (GB, optional)</label>
           <input type="text" inputmode="numeric" id="job-data-out" name="data_out_gb" value="{{ posted.data_out_gb or '' }}">
           <p class="field-hint">Checkpoints, outputs and anything it uploads elsewhere.</p>
@@ -315,7 +315,7 @@
       <div class="field" data-kind="job">
         <label for="job-checkpoint-upload">Upload checkpoints every (minutes, jobs only, optional)</label>
         <input type="text" inputmode="numeric" id="job-checkpoint-upload" name="checkpoint_upload_minutes" placeholder="{{ checkpoint_upload_default }}" value="{{ posted.checkpoint_upload_minutes or '' }}">
-        <p class="field-hint">How often the files in <code>$KRATER_CHECKPOINT_DIR</code> that changed go up to the project's storage: 1 to {{ checkpoint_upload_max }}, every {{ checkpoint_upload_default }} if blank. Saving into the folder is free and survives an outbid pause on the same machine; the upload is what a job resumes from when it moves to another machine, so it loses at most this long of work.<span data-needs="price"> Each upload sends every changed file whole, billed as data out: a 1 GB checkpoint every 2 minutes is 30 GB an hour.</span></p>
+        <p class="field-hint">How often the files in <code>$KRATER_CHECKPOINT_DIR</code> that changed go up to the project's storage: 1 to {{ checkpoint_upload_max }}, every {{ checkpoint_upload_default }} if blank. Saving into the folder is free and survives an outbid pause on the same machine; the upload is what a job resumes from when it moves to another machine, so it loses at most this long of work.<span data-needs="billed-data"> Each upload sends every changed file whole, billed as data out: a 1 GB checkpoint every 2 minutes is 30 GB an hour.</span></p>
         {% if errors.checkpoint_upload_minutes %}<p class="field-error">{{ errors.checkpoint_upload_minutes }}</p>{% endif %}
       </div>
       <div class="field" data-kind="job">
@@ -438,12 +438,12 @@
           Up to {{ estimate.up_to_cents | dollars }} if it runs its full {{ "%g" | format(estimate.runtime_hours | float) }} hours
           at its max price of {{ estimate.max_hourly_microusd | rate }}{% if estimate.data_cents %}, plus up to
           {{ estimate.data_cents | dollars }} for the data you estimated, at the transfer price cap{% endif %}.
-          Most jobs finish sooner and cost less; the image pull comes on top, at the host's price.{% endif %}</p>
+          Most jobs finish sooner and cost less{% if estimate.bills_data %}; the image pull comes on top, at the host's price{% else %}. Data costs nothing there{% endif %}.{% endif %}</p>
         {% if estimate.market %}
           <p>In the last day this shape cost {{ estimate.market.low_microusd | rate }} at the cheapest and
             {{ estimate.market.typical_microusd | rate }} typically{% if estimate.market_above_max %}: even the cheapest
             is above your max price, so expect it to wait{% endif %}.</p>
-        {% elif posted.gpu and not estimate.fixed %}
+        {% elif posted.gpu and estimate.sampled %}
           <p class="muted">No recent prices for these GPU models: see the <a href="/pricing/history">price history</a>.</p>
         {% endif %}
         {% if fit %}{{ machine_fit.line(fit, fit_names) }}{% endif %}
