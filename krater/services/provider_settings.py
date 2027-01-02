@@ -16,8 +16,9 @@ A provider without a row has the defaults. Every change needs an admin and a rea
 
 Which providers a project's jobs may use (`allowed_for`, `choices`, `resolve`): every enabled provider whose gates the
 project passes, narrowed by the project's own list when an admin set one (`ProjectComputeSettings.allowed_providers`).
-Approving a proposal gives the project a list: what an admin chose with the approval (`choose_at_approval`), or else an
-empty one (`start_without_choice`), so it runs nothing until an admin chooses. A project approved before that rule
+Approving a proposal gives the project a list: what the approver chose (`choose_at_approval`), or else an empty one
+(`start_without_choice`), so it runs nothing until a reviewer or admin chooses (`choose_later`). After that only an
+admin changes it (`set_allowed`). A project approved before that rule
 (Jan 1, 2027) keeps having none.
 """
 
@@ -37,7 +38,7 @@ from krater.config import Settings, get_settings
 from krater.models import ComputeProviderSettings, OspoolGrant, Project, ProjectComputeSettings, ProjectStatus
 from krater.models.compute_settings import MULTIPLIER_MAX_BP, MULTIPLIER_MIN_BP, MULTIPLIER_ONE_BP
 from krater.providers.pricing import multiply_microusd
-from krater.services import audit, grants, quilt_events
+from krater.services import audit, grants, quilt_events, teams
 from krater.services.actor import Actor
 from krater.services.compute_halt import STOP_EMERGENCY, STOP_MODES, STOP_REGULAR
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
@@ -449,7 +450,12 @@ def set_allowed(session: Session, actor: Actor, project: Project, names: list[st
         unknown = [name for name in names if providers.info(name) is None]
         if unknown:
             raise ValidationFailed({"allowed_providers": f"No provider is called {', '.join(map(repr, unknown))}."})
-        names = sorted(set(names))
+    _save_allowed(session, actor, project, names, reason=reason.strip())
+
+
+def _save_allowed(session: Session, actor: Actor, project: Project, names: list[str] | None, *, reason: str) -> None:
+    """Store `names` as `project`'s list, with an audit event. The caller checked who may do that, and the names."""
+    names = None if names is None else sorted(set(names))
     # The lock that `quilt_events.sync_project` takes, before any write here: the spend loop could deadlock with it.
     session.refresh(project, with_for_update=True)
     row = session.get(ProjectComputeSettings, project.id, populate_existing=True)
@@ -467,18 +473,20 @@ def set_allowed(session: Session, actor: Actor, project: Project, names: list[st
         AUDIT_ALLOWED,
         project=project,
         payload={"before": before, "after": names},
-        reason=reason.strip(),
+        reason=reason,
     )
     # Quilt sets cash aside only for a project that may use a cash provider.
     quilt_events.sync_project(session, project)
 
 
-#: The reason on the audit event of a choice made with an approval, which has no reason of its own.
+#: The reasons on the audit events of a choice made with an approval, or for a project approved without one: neither
+#: form asks for a reason.
 CHOSEN_AT_APPROVAL = "Chosen with the approval."
+CHOSEN_LATER = "Chosen after the approval, which chose nothing."
 
 
 def offered_at_approval(session: Session, project: Project, *, settings: Settings | None = None) -> list[str]:
-    """The providers to offer an admin who approves `project`'s proposal, by name: the enabled ones, and any that is
+    """The providers to offer whoever approves `project`'s proposal, by name: the enabled ones, and any that is
     already on its list. Empty when there is nothing to choose: compute is off, or a partner grant funds the project."""
     enabled = [info.name for info in providers.enabled(settings or get_settings())]
     if not enabled or grants.partner_funded(session, project):
@@ -487,11 +495,11 @@ def offered_at_approval(session: Session, project: Project, *, settings: Setting
 
 
 def check_choice(actor: Actor, names: list[str] | None) -> None:
-    """Refuse a choice made with an approval that can't stand, before anything is written. `None` is no choice."""
+    """Refuse a reviewer's or admin's choice that can't stand, before anything is written. `None` is no choice."""
     if names is None:
         return
-    if not actor.is_admin:
-        raise NotAllowed("Only an admin may choose where a project's jobs run.")
+    if not (actor.is_reviewer or actor.is_admin):
+        raise NotAllowed("Only a reviewer or an admin may choose where a project's jobs run.")
     if not names:
         raise ValidationFailed({"compute_providers": "Choose at least one place where its jobs may run."})
     if any(providers.info(name) is None for name in names):
@@ -499,16 +507,29 @@ def check_choice(actor: Actor, names: list[str] | None) -> None:
 
 
 def choose_at_approval(session: Session, actor: Actor, project: Project, names: list[str] | None) -> None:
-    """Save an admin's choice made with an approval. At once, also while the approval policy waits for more approvals:
-    nothing runs before the project is approved."""
+    """Save the choice made with an approval. At once, also while the approval policy waits for more approvals: nothing
+    runs before the project is approved. Of several approvals, the last one's choice counts."""
     check_choice(actor, names)
     if names is not None:
-        set_allowed(session, actor, project, names, reason=CHOSEN_AT_APPROVAL)
+        _save_allowed(session, actor, project, names, reason=CHOSEN_AT_APPROVAL)
+
+
+def choose_later(session: Session, actor: Actor, project: Project, names: list[str]) -> None:
+    """Choose where an approved project's jobs run when its approval chose nothing, as one from Slack does. A reviewer
+    or admin, not on the project's team. Only while nobody has chosen: after that it takes `set_allowed`."""
+    check_choice(actor, names)
+    if teams.has_conflict(project, actor.user.id):
+        raise NotAllowed("You can't choose for your own project: you lead it, or are on or invited to its team.")
+    session.refresh(project, with_for_update=True)
+    session.get(ProjectComputeSettings, project.id, populate_existing=True)
+    if not needs_source(session, project):
+        raise InvalidState("This project isn't waiting for that choice any more. An admin can change it.")
+    _save_allowed(session, actor, project, names, reason=CHOSEN_LATER)
 
 
 def start_without_choice(session: Session, project: Project) -> None:
-    """Give a project whose proposal is being approved an empty list, unless an admin chose one: it has nowhere to run
-    jobs until an admin does. Not an admin's change, so no audit event. The caller holds the project's lock."""
+    """Give a project whose proposal is being approved an empty list, unless it has one: it has nowhere to run
+    jobs until a reviewer or admin chooses. Nobody's choice, so no audit event. The caller holds the project's lock."""
     row = session.get(ProjectComputeSettings, project.id, populate_existing=True)
     if row is None:
         row = ProjectComputeSettings(project_id=project.id)
@@ -519,8 +540,8 @@ def start_without_choice(session: Session, project: Project) -> None:
 
 
 def without_source(session: Session, *, settings: Settings | None = None) -> list[Project]:
-    """The approved projects that can't run a job until an admin chooses where, oldest project first. None while
-    compute is off."""
+    """The approved projects that can't run a job until a reviewer or admin chooses where, oldest project first.
+    None while compute is off."""
     if not providers.enabled(settings or get_settings()):
         return []
     return list(
@@ -583,7 +604,7 @@ class Choice:
 
 
 #: Members never read about a provider that their project may not use, so this names none.
-NOWHERE = "This project has nowhere to run jobs yet. Ask a Krater admin to turn on compute for it."
+NOWHERE = "This project has nowhere to run jobs yet. Ask a reviewer or a Krater admin to choose where."
 
 
 def choices(
@@ -654,6 +675,7 @@ __all__ = [
     "AUDIT_RESUME",
     "AUDIT_UPDATE",
     "CHOSEN_AT_APPROVAL",
+    "CHOSEN_LATER",
     "Choice",
     "ProviderSettings",
     "allowed_for",

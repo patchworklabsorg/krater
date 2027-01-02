@@ -45,8 +45,8 @@ Members' side of all this: [Using Krater](using-krater.md) and [Running jobs and
   the **Your decision** card, with **Approve** and **Reject**.
 
 Use the web form when you want to [approve for less or more](#approving-for-less-or-more) or with a
-[funding hold](#funding-holds): the Slack button always approves the full amount, with no hold. **Admins: approve proposals
-on the web**, where the form also asks [where the project's jobs may run](#choosing-where-its-jobs-run). Slack can't ask that.
+[funding hold](#funding-holds): the Slack button always approves the full amount, with no hold. **Approve proposals on
+the web if you can:** the form also asks [where the project's jobs may run](#choosing-where-its-jobs-run). Slack can't ask that.
 
 ### What you're deciding
 
@@ -54,7 +54,7 @@ There are three kinds of review, each under the same approval policy:
 
 | Stage | What it asks for | Approval |
 | --- | --- | --- |
-| **Proposal** | The proof of concept's budget | Grants that budget (or another amount), and the project becomes approved. An admin also [chooses where its jobs run](#choosing-where-its-jobs-run) |
+| **Proposal** | The proof of concept's budget | Grants that budget (or another amount), and the project becomes approved. You also [choose where its jobs run](#choosing-where-its-jobs-run) |
 | **Amendment** | A new total budget for an approved project | Adds the difference (or cuts, if the new total is lower). Rejecting changes nothing |
 | **Completion** | The final write-up for the gallery | Completes the project: publishes it, reclaims unspent budget, destroys its machines |
 
@@ -133,16 +133,16 @@ cancel them. Such a job fails if it loses its machine.
 
 ## Choosing where its jobs run
 
-**A new project can't run any job until an admin chooses where.** That's part of approving its proposal: an admin sees
-**Where may its jobs run?** on the **Approve** form, and under **Decide without waiting for reviewers**. Tick at least one place.
-With more than one, the team chooses for each job.
+**A new project can't run any job until a reviewer or admin chooses where.** That's part of approving its proposal: the
+**Approve** form asks **Where may its jobs run?**, and so does an admin's **Decide without waiting for reviewers**. Tick at
+least one place. With more than one, the team chooses for each job.
 
-- **You're a reviewer, not an admin:** approve as usual. Your approval counts, and the project waits for an admin to choose. So
-  does a project approved with Slack's button, also when an admin pressed it.
-- **An admin finds the waiting projects** on `/admin` under **Nowhere to run jobs**, with a link to the setting. The project's
-  page and the decision in Slack say it too.
-- **With several approvals**, an admin's choice is kept whoever approves last.
-- **To change it later**, use [the project's compute settings](#each-projects-providers). Approving an amendment
+- **Approved with Slack's button:** the approval counts, but nobody has chosen yet. Choose on the project's page, at the top.
+  Any reviewer or admin who isn't on its team can.
+- **Waiting projects** are listed under **Nowhere to run jobs**, on the **Review queue** and on `/admin`. The decision in Slack
+  says it too.
+- **With several approvals**, the last one's choice counts.
+- **To change it later**, an admin uses [the project's compute settings](#each-projects-providers). Approving an amendment
   doesn't ask, and changes nothing about it.
 
 What the application asks for under **Where it runs** in its estimate is what the team would like. The places differ in
@@ -212,7 +212,7 @@ nothing else may change the project's budget: no amendment, adjustment or reclai
 | Section | What it shows |
 | --- | --- |
 | Status counts | How many projects are in each status |
-| **Nowhere to run jobs** | Approved projects for which no admin has chosen [where their jobs run](#choosing-where-its-jobs-run). Only there when there are any |
+| **Nowhere to run jobs** | Approved projects for which nobody has chosen [where their jobs run](#choosing-where-its-jobs-run). Only there when there are any |
 | **Budget held** | Every held grant: the amount, and who or what it's waiting on |
 | **Partner grants** | Every project a partner funds outside Krater's budget |
 | **All projects** | Search by title or the lead's Patchwork ID, filter by status; ceiling, spend and remaining for each |
@@ -374,13 +374,13 @@ compute. Choose **Only these** to limit one.
 
 ## Allow partner compute
 
-Each project needs an admin's yes for partner compute. What the team does is in
+Each project needs a reviewer's or admin's yes for partner compute. What the team does is in
 [Running on partner compute](partner-compute.md).
 
 1. Tick **Partner compute** when you [approve the project](#choosing-where-its-jobs-run). Tick **Vast.ai** or **Lambda** too only if the
-   team should also be able to rent there. For a project that is approved already, open **Compute settings for this project** on its
-   Admin card, go to **Providers**, choose **Only these** and tick them there, with a reason.
-2. In the project's compute settings, set what the team asked for: **Machines at once** (4 by default; the machines of a job on several don't
+   team should also be able to rent there. For a project that is approved already, an admin opens **Compute settings for this project** on its
+   Admin card, goes to **Providers**, chooses **Only these** and ticks them there, with a reason.
+2. As an admin, in the project's compute settings, set what the team asked for: **Machines at once** (4 by default; the machines of a job on several don't
    count) and the **Storage quota** (50 GB by default, for the checkpoints, outputs and inputs of all its jobs).
 3. [Review its definition file](#definition-files), and [have it built](#build-a-definition-file) once the project is approved and
    its team verified. Before that, the team can't queue a job there.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
@@ -13,7 +15,7 @@ from tests.conftest import ADMIN_SUB, MEMBER_SUB, REVIEWER_SUB
 from tests.web.conftest import _post
 
 FIELD = 'name="compute_provider"'
-WAITING = "This project can't run jobs until a Krater admin chooses where."
+WAITING = "This project can't run jobs until a reviewer or admin chooses where."
 
 
 @pytest.fixture(autouse=True)
@@ -82,44 +84,77 @@ def test_an_admin_reject_ignores_the_choice(client: TestClient, both, project, d
     assert project.status is ProjectStatus.CHANGES_REQUESTED
 
 
-def test_a_reviewers_approval_waits_for_an_admin_who_finds_it(
-    client: TestClient, login_as, project, db_session
-) -> None:
+def test_a_reviewer_chooses_with_the_approval(client: TestClient, login_as, project, db_session) -> None:
     login_as(REVIEWER_SUB)
-    page = client.get(f"/projects/{project.id}").text
-    assert FIELD not in page
-    assert "An admin chooses where its jobs run, now or after your approval." in page
+    assert client.get(f"/projects/{project.id}").text.count(FIELD) == 3
 
-    response = _send(client, project, "review")
-    assert response.status_code == 303
-    page = client.get(f"/projects/{project.id}").text
-    assert "An admin still has to choose where its jobs run." in page
-    assert WAITING in page
-    settings_url = f"/admin/compute/projects/{project.id}#providers"
-    assert settings_url not in page
-
-    login_as(MEMBER_SUB)
-    page = client.get(f"/projects/{project.id}").text
-    assert WAITING in page
-    assert "Lambda" not in page
-    assert provider_settings.NOWHERE.split(".")[0] in client.get(f"/projects/{project.id}/compute/new").text
-
-    login_as(ADMIN_SUB)
-    assert settings_url in client.get(f"/projects/{project.id}").text
-    assert settings_url in client.get("/admin").text
-    url = f"/admin/compute/projects/{project.id}"
-    response = _post(client, f"{url}/providers", url, mode="only", provider="vast", reason="Small job.")
-    assert response.status_code == 303
-    assert settings_url not in client.get("/admin").text
-
-
-def test_a_reviewer_cannot_choose(client: TestClient, login_as, project, db_session) -> None:
-    login_as(REVIEWER_SUB)
     response = _send(client, project, "review", compute_choice="yes", compute_provider="partner")
 
-    assert response.status_code == 403
+    assert response.status_code == 303
     db_session.refresh(project)
-    assert project.status is ProjectStatus.PENDING_REVIEW
+    assert project.status is ProjectStatus.APPROVED
+    assert provider_settings.allowed_for(db_session, project) == ["partner"]
+
+
+def _choose(client: TestClient, project, *names: str):
+    url = f"/projects/{project.id}"
+    return _post(client, f"{url}/compute-choice", url, compute_choice="yes", compute_provider=list(names))
+
+
+def test_after_an_approval_without_a_choice_a_reviewer_chooses_on_the_page(
+    client: TestClient, login_as, project, db_session
+) -> None:
+    url = f"/projects/{project.id}"
+    login_as(REVIEWER_SUB)
+    assert _send(client, project, "review").status_code == 303  # no answer, as with Slack's button
+    page = client.get(url).text
+    assert "A reviewer or admin still has to choose where its jobs run." in page
+    assert WAITING in page
+    assert page.count(FIELD) == 3
+    link = f"{url}#compute-choice"
+    assert link in client.get("/reviews").text
+
+    login_as(MEMBER_SUB)
+    page = client.get(url).text
+    assert WAITING in page
+    assert FIELD not in page
+    assert "Lambda" not in page
+    assert provider_settings.NOWHERE.split(".")[0] in client.get(f"{url}/compute/new").text
+    assert _choose(client, project, "vast").status_code == 403
+
+    login_as(ADMIN_SUB)
+    assert client.get(url).text.count(FIELD) == 3
+    assert link in client.get("/admin").text
+
+    login_as(REVIEWER_SUB)
+    response = _choose(client, project)
+    assert response.status_code == 422
+    assert response.text.count("Choose at least one place where its jobs may run.") == 1
+    assert _choose(client, project, "vast", "lambda").status_code == 303
+    assert provider_settings.allowed_for(db_session, project) == ["lambda", "vast"]
+    assert WAITING not in client.get(url).text
+    assert link not in client.get("/reviews").text
+
+    assert _choose(client, project, "partner").status_code == 303  # too late: back to the page, which says so
+    assert "isn't waiting for that choice any more" in html.unescape(client.get(url).text)
+    db_session.expire_all()
+    assert provider_settings.allowed_for(db_session, project) == ["lambda", "vast"]
+
+
+def test_nobody_chooses_for_their_own_project(client: TestClient, login_as, weave_stub, project, db_session) -> None:
+    url = f"/projects/{project.id}"
+    login_as(REVIEWER_SUB)
+    _send(client, project, "review")
+    weave_stub.set_roles(MEMBER_SUB, ["reviewer", "admin"])
+    login_as(MEMBER_SUB)
+
+    page = client.get(url).text
+    assert FIELD not in page
+    assert f"/admin/compute{url}#providers" in page  # an admin's own setting, with a reason
+    assert f"{url}#compute-choice" not in client.get("/reviews").text
+    assert _choose(client, project, "vast").status_code == 403
+    db_session.expire_all()
+    assert provider_settings.allowed_for(db_session, project) == []
 
 
 def test_nothing_is_asked_with_compute_off(client: TestClient, both, project, monkeypatch) -> None:

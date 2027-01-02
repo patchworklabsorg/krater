@@ -35,7 +35,7 @@ that you do by hand in a box, or a job that can't stop and go on later: **a part
 
 ## 1. Ask for access
 
-An admin chooses where your project's jobs run when they approve it. **If you want partner compute from the start, say so in your
+The reviewer who approves your project chooses where its jobs run. **If you want partner compute from the start, say so in your
 application**, and choose it under **Where it runs** in your estimate. If your project is approved already, ask in its Slack
 channel, and an admin turns it on. Say:
 

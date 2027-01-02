@@ -403,7 +403,7 @@ def _review_message(project: Project, revision: ProjectRevision) -> tuple[list[d
         link = f"{get_settings().base_url.rstrip('/')}/projects/{project.id}"
         note = f"Approve here grants the amount asked for. To grant less or more, approve on <{link}|the project page>."
         if revision.kind is RevisionKind.PROPOSAL and providers.enabled(get_settings()):
-            note += " An admin chooses where its jobs run there too, with the approval or after it."
+            note += " On that page you also choose where its jobs run, with the approval or after it."
         blocks.insert(-1, {"type": "context", "elements": [{"type": "mrkdwn", "text": note}]})
     if project.slack_channel_id:
         note = f"Only reviewers are in this channel. Talk with the team in <#{project.slack_channel_id}>."
@@ -580,8 +580,8 @@ def _outcome_message(revision: ProjectRevision, hold: str | None) -> tuple[list[
     return blocks, f"{text}. {granted}" if granted else text
 
 
-#: Said with an approval that no admin made, or made in Slack. It names no provider: the team reads it too.
-NO_SOURCE = "A Krater admin still has to choose where its jobs run."
+#: Said with an approval that chose no place, such as Slack's. It names no provider: the team reads it too.
+NO_SOURCE = "A reviewer or admin still has to choose where its jobs run."
 
 
 def _decision_message(

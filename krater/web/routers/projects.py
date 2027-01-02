@@ -241,10 +241,10 @@ def _granted_note(revision: ProjectRevision) -> str:
 
 def _decision_message(db_session: Session, project: Project, revision: ProjectRevision, default: str) -> str:
     """The flash after a decision: says so when this approval's budget is held, for a funding hold or for the
-    team's verification, and when an admin still has to choose where its jobs run."""
+    team's verification, and when somebody still has to choose where its jobs run."""
     message = _funding_message(db_session, project, revision, default)
     if revision.kind is RevisionKind.PROPOSAL and provider_settings.needs_source(db_session, project):
-        message += " An admin still has to choose where its jobs run."
+        message += " A reviewer or admin still has to choose where its jobs run."
     return message
 
 
@@ -999,9 +999,10 @@ def _build_detail_context(
         current is not None and current.submitted_at is not None and current.outcome is RevisionOutcome.PENDING
     )
     can_review = actor.is_reviewer and not conflicted and current_is_pending
+    needs_source = provider_settings.needs_source(session, project)
     compute_offered = (
         provider_settings.offered_at_approval(session, project)
-        if current_is_pending and current.kind is RevisionKind.PROPOSAL
+        if needs_source or (current_is_pending and current.kind is RevisionKind.PROPOSAL)
         else []
     )
 
@@ -1164,11 +1165,12 @@ def _build_detail_context(
         # A partner-funded project takes no Krater budget, so there's nothing to hold.
         "can_hold_funding": current_is_pending and current.kind is not RevisionKind.COMPLETION and ospool_grant is None,
         "funding_hold_choices": [(hold.value, label) for hold, label in funding_holds.LABELS.items()],
-        # An admin who approves a proposal chooses where its jobs run; another reviewer's approval leaves that to an
-        # admin (`provider_settings.choose_at_approval`).
+        # Whoever approves a proposal chooses where its jobs run (`provider_settings.choose_at_approval`). After an
+        # approval that didn't, such as Slack's, a reviewer or admin chooses on this page (`choose_later`).
         "compute_offered": [providers.info(name) for name in compute_offered],
         "compute_chosen": provider_settings.allowed_for(session, project) or [],
-        "needs_source": provider_settings.needs_source(session, project),
+        "needs_source": needs_source,
+        "can_choose_compute": needs_source and not conflicted and (actor.is_reviewer or actor.is_admin),
         # An approver may grant less or more than a proposal asks for, or approve another new total for an amendment
         # that adds budget (`project_service.record_review`). The field starts at the full request.
         "can_grant_less": current_is_pending
@@ -1735,6 +1737,36 @@ def record_review(
 
     message = _decision_message(db_session, project, revision, "Review recorded.")
     return _success_redirect(db_session, request, project.id, message, after_commit=_notify)
+
+
+@router.post("/projects/{project_id}/compute-choice", dependencies=[Depends(verify_csrf_token)])
+def choose_compute(
+    request: Request,
+    project_id: uuid.UUID,
+    db_session: Annotated[Session, Depends(get_session)],
+    actor: Annotated[Actor, Depends(fresh_actor)],
+    weave_client: Weave,
+    form: PostedForm,
+):
+    """Where the jobs run of a project whose approval didn't say (`provider_settings.choose_later`)."""
+    project = _get_visible_project(db_session, actor, project_id)
+    names = [str(name) for name in form.getlist("compute_provider")]
+    try:
+        provider_settings.choose_later(db_session, actor, project, names)
+    except ValidationFailed as exc:
+        return _detail_with_errors(
+            request,
+            db_session,
+            weave_client,
+            project,
+            actor,
+            errors=exc.errors,
+            form="compute_choice",
+            posted={"compute_providers": names},
+        )
+    except InvalidState as exc:
+        return _invalid_state_redirect(db_session, request, project.id, exc)
+    return _success_redirect(db_session, request, project.id, "Saved where its jobs may run.")
 
 
 # --------------------------------------------------------------------------------------------------

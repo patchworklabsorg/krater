@@ -147,8 +147,8 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
   the project may use, the form shows no choice and the field may be left out. "Run again", `krater rerun` and job
   files carry it.
 - **Which providers a project may use** (`provider_settings.choices`): the enabled ones on the project's own list
-  (`project_compute_settings.allowed_providers`), which an admin chooses with the approval of its proposal
-  (`choose_at_approval`) and changes under **Providers** on the project's compute settings page. An approval without a
+  (`project_compute_settings.allowed_providers`), which the approver of its proposal chooses
+  (`choose_at_approval`; `choose_later` after an approval from Slack) and an admin changes under **Providers** on the project's compute settings page. An approval without a
   choice leaves the list empty: nowhere (`start_without_choice`). No list at all (null) is a project approved before
   that choice came in, which may use every enabled provider but the `opt_in` ones. The list is narrowed by each
   provider's own `gates(session, weave_client, project)`, which
@@ -258,7 +258,7 @@ It added these to the seam:
 - `ProviderInfo.moves_jobs`: a person may move a running job between its machines ([scheduler.md](scheduler.md#moving-a-job-by-hand)).
   Its client is a `MovingProvider`: it says when an ended machine has really stopped, and which images a machine has.
 - `ProviderInfo.opt_in`: only projects whose own allowed providers name it may use it (`provider_settings.choices`). It matters only for
-  projects with no list, from before an admin had to choose: a list names every provider that the project may use.
+  projects with no list, from before somebody had to choose: a list names every provider that the project may use.
 - `Launch.num_gpus`: the GPUs the job asked for, for a provider that shares a machine between jobs.
 - `ProviderInfo.clusters` and the `ClusterProvider` protocol (2026-12-23): `cluster_machines` lists the machines that a
   whole job could have, with what runs on them, and `create_group` rents several at once or none

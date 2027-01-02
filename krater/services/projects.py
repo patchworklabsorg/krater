@@ -873,9 +873,9 @@ def record_review(
     any approval chose (one with no amount chose the request), and an amount above the request also counts toward the
     approval policy's budget tiers (`approval_policy.applicable_policies`).
 
-    `compute_providers` (an admin's approval of a proposal only) is where the project's jobs may run, saved at once
-    (`provider_settings.choose_at_approval`). `None` is no choice, as from Slack or a reviewer who isn't an admin: the
-    approval counts, and the project runs nothing until an admin chooses.
+    `compute_providers` (an approval of a proposal only) is where the project's jobs may run, saved at once
+    (`provider_settings.choose_at_approval`). `None` is no choice, as from Slack: the approval
+    counts, and the project runs nothing until a reviewer or admin chooses (`provider_settings.choose_later`).
     """
     project = revision.project
 
@@ -1061,7 +1061,7 @@ def _apply_approve(
     (`_granted_cents`). Another amount than the request, lower or higher, is kept on the revision
     (`budget_approved_cents`) for the ledger, the pages and Slack.
 
-    A proposal approved with no choice of where its jobs run leaves the project with nowhere to run them, until an admin
+    A proposal approved with no choice of where its jobs run leaves the project with nowhere to run them, until somebody
     chooses (`provider_settings.start_without_choice`).
     """
     project = revision.project

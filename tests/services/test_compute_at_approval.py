@@ -22,7 +22,7 @@ from krater.models import (
 )
 from krater.services import projects, provider_settings, slack_notify, slack_reviews
 from krater.services.actor import GROUP_ADMIN, GROUP_MEMBER, GROUP_REVIEWER, Actor
-from krater.services.errors import NotAllowed, ValidationFailed
+from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.services.quilt_events import BUDGET_COMMITTED, BUDGET_RELEASED
 from krater.slack.fake import FakeSlackClient
 from tests.factories import any_provider, approve, submitted_project
@@ -100,29 +100,61 @@ def test_an_override_chooses_too(db_session, member, admin, weave) -> None:
     assert _usable(db_session, weave, project) == ["vast"]
 
 
-def test_a_reviewers_approval_leaves_the_project_waiting_for_an_admin(
-    db_session, member, reviewer, admin, weave
-) -> None:
+def test_a_reviewer_chooses_too(db_session, member, reviewer, weave) -> None:
+    project = submitted_project(db_session, member)
+    _review(db_session, reviewer, project, weave, ["partner"])
+
+    assert project.status is ProjectStatus.APPROVED
+    assert _usable(db_session, weave, project) == ["partner"]
+    [event] = _choices(db_session, project)
+    assert (event.actor_sub, event.reason) == (reviewer.user.weave_sub, provider_settings.CHOSEN_AT_APPROVAL)
+
+
+def test_an_approval_without_a_choice_leaves_the_project_waiting(db_session, member, reviewer, weave) -> None:
     project = approve(db_session, reviewer, submitted_project(db_session, member), weave)
 
     assert project.status is ProjectStatus.APPROVED
     assert provider_settings.allowed_for(db_session, project) == []
-    assert _choices(db_session, project) == []  # no admin changed anything
+    assert _choices(db_session, project) == []  # nobody chose
     assert provider_settings.needs_source(db_session, project)
     assert provider_settings.without_source(db_session) == [project]
     with pytest.raises(ValidationFailed) as refused:
         provider_settings.resolve(db_session, weave, project, None)
     assert refused.value.errors == {"provider": provider_settings.NOWHERE}
 
-    provider_settings.set_allowed(db_session, admin, project, ["vast"], reason="Small job.")
+    provider_settings.choose_later(db_session, reviewer, project, ["vast"])
 
+    [event] = _choices(db_session, project)
+    assert (event.actor_sub, event.reason) == (reviewer.user.weave_sub, provider_settings.CHOSEN_LATER)
+    assert event.payload == {"before": [], "after": ["vast"]}
     assert provider_settings.resolve(db_session, weave, project, None).name == "vast"
     assert not provider_settings.needs_source(db_session, project)
     assert provider_settings.without_source(db_session) == []
 
 
+def test_choosing_later_is_once_and_not_for_ones_own_project(
+    db_session, member, reviewer, admin, both, weave, make_actor
+) -> None:
+    reviewing_lead = make_actor(groups=frozenset({GROUP_MEMBER, GROUP_REVIEWER}))
+    own = approve(db_session, reviewer, submitted_project(db_session, reviewing_lead), weave)
+    for actor in (member, reviewing_lead):
+        with pytest.raises(NotAllowed):
+            provider_settings.choose_later(db_session, actor, own, ["vast"])
+    for names in ([], ["nowhere"]):
+        with pytest.raises(ValidationFailed):
+            provider_settings.choose_later(db_session, reviewer, own, names)
+    assert provider_settings.allowed_for(db_session, own) == []
+
+    provider_settings.choose_later(db_session, admin, own, ["vast"])
+    with pytest.raises(InvalidState):
+        provider_settings.choose_later(db_session, both, own, ["lambda"])
+    with pytest.raises(NotAllowed):  # a change is an admin's
+        provider_settings.set_allowed(db_session, reviewer, own, ["lambda"], reason="Cheaper.")
+    assert provider_settings.allowed_for(db_session, own) == ["vast"]
+
+
 @pytest.mark.parametrize("decide", [_review, _decide])
-def test_an_admin_who_is_asked_has_to_tick_one(db_session, member, both, weave, decide) -> None:
+def test_who_is_asked_has_to_tick_one(db_session, member, both, weave, decide) -> None:
     project = submitted_project(db_session, member)
     for names in ([], ["nowhere"]):
         with pytest.raises(ValidationFailed) as refused:
@@ -131,13 +163,6 @@ def test_an_admin_who_is_asked_has_to_tick_one(db_session, member, both, weave, 
 
     assert project.status is ProjectStatus.PENDING_REVIEW
     assert project.current_revision.reviews == []
-
-
-def test_only_an_admin_chooses(db_session, member, reviewer, weave) -> None:
-    project = submitted_project(db_session, member)
-    with pytest.raises(NotAllowed):
-        _review(db_session, reviewer, project, weave, ["partner"])
-    assert project.status is ProjectStatus.PENDING_REVIEW
 
 
 def test_a_rejection_chooses_nothing(db_session, member, both, weave) -> None:
@@ -162,6 +187,17 @@ def test_the_choice_counts_whichever_approval_comes_last(
     assert provider_settings.allowed_for(db_session, project) == ["lambda"]
 
 
+def test_of_two_choices_the_last_counts(db_session, member, both, reviewer, weave) -> None:
+    db_session.add(ApprovalPolicy(stage=ApprovalStage.PROPOSAL, min_approvals=2))
+    db_session.flush()
+    project = submitted_project(db_session, member)
+    _review(db_session, both, project, weave, ["lambda"])
+    _review(db_session, reviewer, project, weave, ["vast"])
+
+    assert project.status is ProjectStatus.APPROVED
+    assert provider_settings.allowed_for(db_session, project) == ["vast"]
+
+
 def test_a_list_set_before_the_approval_is_kept(db_session, member, reviewer, admin, weave) -> None:
     project = submitted_project(db_session, member)
     provider_settings.set_allowed(db_session, admin, project, ["partner"], reason="For a pilot.")
@@ -171,7 +207,7 @@ def test_a_list_set_before_the_approval_is_kept(db_session, member, reviewer, ad
 
 def test_an_amendment_of_an_older_project_changes_nothing(db_session, member, reviewer, both, weave) -> None:
     project = approve(db_session, reviewer, submitted_project(db_session, member), weave)
-    any_provider(db_session, project)  # as approved before an admin had to choose
+    any_provider(db_session, project)  # as approved before somebody had to choose
     assert not provider_settings.needs_source(db_session, project)
 
     projects.start_amendment(db_session, member, project=project)
@@ -210,7 +246,7 @@ def test_the_review_message_says_where_to_choose_for_a_proposal_only(db_session,
         return str(blocks)
 
     project = submitted_project(db_session, member)
-    assert "An admin chooses where its jobs run there too" in note()
+    assert "On that page you also choose where its jobs run" in note()
     approve(db_session, reviewer, project, weave)
     projects.start_amendment(db_session, member, project=project)
     assert "grants the amount asked for" in note()
@@ -246,7 +282,7 @@ def test_an_unchosen_project_keeps_its_money_set_aside_in_quilt(db_session, memb
     assert sent() == [(BUDGET_COMMITTED, 1_000), (BUDGET_RELEASED, 1_000)]
 
 
-def test_a_slack_approval_counts_and_says_an_admin_must_choose(db_session, member, reviewer, weave) -> None:
+def test_a_slack_approval_counts_and_says_that_somebody_must_choose(db_session, member, reviewer, weave) -> None:
     reviewer.user.slack_user_id, member.user.slack_user_id = "U_REVIEWER", "U_LEAD"
     project = submitted_project(db_session, member)
     slack = FakeSlackClient()

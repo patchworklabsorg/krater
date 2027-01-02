@@ -35,7 +35,7 @@
   <div class="section-head">
     <h2 id="without-source">Nowhere to run jobs</h2>
   </div>
-  <p class="muted">These projects are approved, and can't run a job until an admin chooses where.</p>
+  <p class="muted">These projects are approved, and can't run a job until a reviewer or admin chooses where.</p>
   <section class="card card--flush" aria-labelledby="without-source">
     <ul class="project-list">
       {% for project in without_source %}
@@ -43,7 +43,7 @@
           <div class="project-list__main">
             <a class="project-list__title" href="/projects/{{ project.id }}">{{ project.title or "Untitled proposal" }}</a>
           </div>
-          <a class="button button--small" href="/admin/compute/projects/{{ project.id }}#providers">Choose where</a>
+          <a class="button button--small" href="/projects/{{ project.id }}#compute-choice">Choose where</a>
         </li>
       {% endfor %}
     </ul>
