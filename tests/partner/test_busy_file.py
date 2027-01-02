@@ -42,7 +42,13 @@ def test_a_site_is_busy_when_its_file_says_so_and_from_when_the_file_is_a_day_ol
     assert _ask() == [event, (NOW + busy_file.MAX_AGE, NOW + sites.HORIZON)]
 
 
-def test_an_old_file_closes_the_site_at_a_time_known_in_advance(folder) -> None:
+def test_a_site_can_be_busy_until_further_notice(folder) -> None:
+    _write(folder, wrong={"busy": [[NOW.isoformat(), "9999-12-31T23:59:59-05:00"]]})
+
+    assert _ask()[0] == (NOW, datetime.max.replace(tzinfo=UTC))
+
+
+def test_an_old_file_closes_the_site_at_a_time_known_in_advance(folder, caplog) -> None:
     site = sites.parse(
         {
             "sites": [
@@ -60,10 +66,12 @@ def test_an_old_file_closes_the_site_at_a_time_known_in_advance(folder) -> None:
     _write(folder, fetched_at=NOW - busy_file.MAX_AGE + 2 * HOUR)
     spans, known = BusyTimes().get(site, NOW)
     assert known and site.open_until(NOW, spans) == NOW + 2 * HOUR
+    assert not caplog.records
 
     _write(folder, fetched_at=NOW - busy_file.MAX_AGE - HOUR)
     spans, known = BusyTimes().get(site, NOW)
     assert known and site.open_until(NOW, spans) is None
+    assert "out of date" in caplog.text
 
 
 def test_a_file_speaks_only_for_the_time_its_writer_looked_at(folder) -> None:
@@ -79,7 +87,12 @@ def test_a_file_speaks_only_for_the_time_its_writer_looked_at(folder) -> None:
         {"fetched_at": (NOW + HOUR).isoformat()},
         {"busy": [["2027-01-05T02:00:00+00:00", "2027-01-05T01:00:00+00:00"]]},
         {"busy": [["2027-01-05T02:00:00+00:00"]]},
+        {"busy": [["2027-01-05T02:00:00+00:00", "2027-01-05T02:00:00+00:00"]]},
         {"busy": None},
+        {"busy": {}},
+        {"busy": ""},
+        {"busy": {"2027-01-05T01:00:00+00:00": 1, "2027-01-05T02:00:00+00:00": 1}},
+        {"busy": [{"2027-01-05T01:00:00+00:00": 1, "2027-01-05T02:00:00+00:00": 1}]},
     ],
 )
 def test_a_file_that_is_wrong_in_any_part_is_an_error(folder, wrong) -> None:

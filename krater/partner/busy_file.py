@@ -11,10 +11,14 @@ the site counts as busy. That moment is known in advance, so running jobs save f
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from krater.config import get_settings
+from krater.partner.sites import _utc
+
+logger = logging.getLogger(__name__)
 
 #: How long a file speaks for its site when its writer fails.
 MAX_AGE = timedelta(hours=24)
@@ -32,17 +36,18 @@ def busy(code: str, start: datetime, end: datetime) -> list[tuple[datetime, date
     fetched_at = _instant(data["fetched_at"])
     if fetched_at > datetime.now(UTC) + CLOCK_SKEW:
         raise ValueError("fetched_at is in the future")
+    if not isinstance(data["busy"], list) or not all(isinstance(pair, list) for pair in data["busy"]):
+        raise ValueError("busy must be a list of [start, end]")  # an empty object would read as a free site
     spans = [(_instant(opens), _instant(closes)) for opens, closes in data["busy"]]
-    if any(closes < opens for opens, closes in spans):
-        raise ValueError("a busy time ends before it starts")
+    if any(closes <= opens for opens, closes in spans):
+        raise ValueError("a busy time doesn't end after it starts")
     known_until = min(_instant(data["until"]), fetched_at + MAX_AGE)
+    if known_until <= datetime.now(UTC):
+        logger.error("krater.partner: %s: its file of busy times is out of date, so the site is closed", code)
     if known_until < end:
         spans.append((known_until, end))
     return [span for span in spans if span[1] > start and span[0] < end]
 
 
 def _instant(text: str) -> datetime:
-    value = datetime.fromisoformat(text)
-    if value.tzinfo is None:
-        raise ValueError("a time without a UTC offset")
-    return value.astimezone(UTC)
+    return _utc(datetime.fromisoformat(text))

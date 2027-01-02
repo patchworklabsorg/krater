@@ -95,7 +95,10 @@ read. The writer puts `<code>.json` there for each site, and replaces it in one 
 - **`fetched_at`**: when the writer read the calendar. 24 hours later the file is too old, and the site counts as busy.
   Krater knows that time in advance, so running jobs save first.
 
-Each time needs a UTC offset. If the file is missing or any part of it is wrong, the source fails, as described above.
+Each time needs a UTC offset. If the file is missing or any part of it is wrong, the source fails, as described above:
+Krater starts nothing new there, but if it also restarts, it has no last answer, and jobs that already run carry on
+through busy times. So check the file before each restart, and have the writer leave the last good file in place when it
+can't read the calendar.
 Mount the folder in a container, not the file: a mounted file stays the old one after a rename.
 
 ## Several partners
