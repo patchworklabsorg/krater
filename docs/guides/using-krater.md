@@ -14,7 +14,8 @@ This guide covers everything except running compute. For that, start with [Your 
 
 **Once approved:** [Your budget](#approved-your-budget) ·
 [Progress updates and top-ups](#progress-updates-and-top-ups) ·
-[Amendments](#asking-for-more-budget-amendments) · [Finishing and the gallery](#finishing-completion-and-the-gallery)
+[Amendments](#asking-for-more-budget-amendments) · [Finishing and the gallery](#finishing-completion-and-the-gallery) ·
+[Crediting Patchwork Labs](#crediting-patchwork-labs)
 
 **Also:** [Withdrawing](#withdrawing) · [Slack](#slack) · [Search and shortcuts](#search-and-shortcuts) ·
 [Questions](#questions)
@@ -276,6 +277,41 @@ doesn't know), who are shown by first name only unless an admin chose otherwise.
 **A project from before Krater.** If an admin invited you, your home page has a link to add a Project Ganymede project
 you finished before it ran on Krater. Write it up, credit everyone who built it, add pictures and submit it. An admin
 publishes it or sends it back with a note; Krater tells you on Slack either way.
+
+## Crediting Patchwork Labs
+
+To credit us for your project's compute, use the badge or the line below. Both work in a "Supported by" or
+"Acknowledgments" section.
+
+**The badge**, for a README, a model card or a website. It reads well on light and dark pages.
+[See the badge](../assets/compute-by-patchwork-labs.svg).
+
+In Markdown:
+
+```markdown
+[![Compute provided by Patchwork Labs](https://raw.githubusercontent.com/patchworklabsorg/krater/main/docs/assets/compute-by-patchwork-labs.svg)](https://patchworklabs.org)
+```
+
+In HTML:
+
+```html
+<a href="https://patchworklabs.org"><img src="https://raw.githubusercontent.com/patchworklabsorg/krater/main/docs/assets/compute-by-patchwork-labs.svg" alt="Compute provided by Patchwork Labs" height="48"></a>
+```
+
+Beside other logos, change `height` to match them, but keep it at 40 or more so the small text stays readable. The width
+follows. Please don't change the colors or the wording.
+
+**One line of text**, where an image doesn't fit:
+
+```markdown
+Compute provided by [Patchwork Labs](https://patchworklabs.org).
+```
+
+**In a paper**, in the acknowledgments:
+
+```text
+Compute for this work was provided by Patchwork Labs through Project Ganymede.
+```
 
 ## Withdrawing
 
