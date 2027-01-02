@@ -1740,8 +1740,8 @@ a server that never ends by itself is fine on any machine but the first.
 - **The network card** is called `krater1`. `NCCL_SOCKET_IFNAME` and `GLOO_SOCKET_IFNAME` are set to it already.
 - **Ports:** all TCP and UDP ports are open between the machines of a job, but for TCP 21100, which Krater uses. Nothing outside the job can
   reach them. `KRATER_MASTER_PORT` is only a suggestion.
-- **Speed:** much faster than the internet, but it differs between places, and nobody promises a number. If your program depends on
-  it, measure it in your test on two machines.
+- **Speed:** 1 gigabit per second on partner compute, so about 110 MB a second at best: 10 GB takes at least a minute and a half.
+  That is far slower than between two GPUs of one machine. If your program sends a lot, measure it in your test on two machines.
 
 **What Krater sets.** Besides what [every job gets](#what-your-command-sees):
 

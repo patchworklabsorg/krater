@@ -78,9 +78,11 @@ krater definitions submit vision image.def
 krater definitions list vision                  # is it approved and built yet?
 ```
 
-Nobody can promise how long the review takes, so send it in early, and ask in your project's Slack channel if you have a
-deadline.
+A review typically takes up to 48 hours, and often less. Building comes after it. If you have a deadline, say so in your project's
+Slack channel.
 
+- **Build for CUDA 12.8**, as the image above does. It works on every partner machine: their NVIDIA drivers are version 580 or
+  newer.
 - **Put in everything that your program needs.** The software is read-only while the job runs, and you aren't root: `apt-get`
   doesn't work there.
 - **Leave out your own code, if it still changes.** Each change of the file is a new version, which a reviewer has to read.
@@ -198,7 +200,8 @@ machine and Krater hasn't emptied it. Never keep the only copy of something in i
 
 ## 5. Save your work, because the machine can go away
 
-A partner can need a machine back at any time, and its hours for Krater can end. Then:
+A partner can need a machine back at any time, and its hours for Krater can end. **This doesn't happen often, and more by day than
+at night.** When we know of downtime in advance, we try to tell you, but don't count on a warning. When a machine goes back:
 
 1. Every process of your job gets SIGTERM, and 30 seconds to end.
 2. Krater uploads the last checkpoints, for about 2 minutes at most.
@@ -224,7 +227,8 @@ Where an admin turned it on, the form has a field **Machines**, and `krater subm
 runs on all of them at the same time, and they reach each other over a private, encrypted network.
 
 Don't start with this. Get your job right on one machine with all its GPUs first, because that is faster to debug and often
-fast enough. Then follow [Several machines](compute-jobs.md#several-machines), which has a complete script for training. For a
+fast enough. **The network between the machines is 1 gigabit**, far slower than between two GPUs of one machine, so a program that
+sends a lot between machines can be slower on two than on one. Then follow [Several machines](compute-jobs.md#several-machines), which has a complete script for training. For a
 model that only answers, read [Answers from a model that is too big for one
 machine](compute-jobs.md#answers-from-a-model-that-is-too-big-for-one-machine).
 
