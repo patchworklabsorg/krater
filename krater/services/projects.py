@@ -56,6 +56,7 @@ from krater.services import (
     compute_watch,
     grants,
     private_keys,
+    provider_settings,
     quilt_events,
     result_archive,
     stash_archives,
@@ -846,6 +847,7 @@ def record_review(
     weave_client: WeaveClient,
     funding_hold: FundingHold | None = None,
     budget_cents: int | None = None,
+    compute_providers: list[str] | None = None,
 ) -> Review:
     """Record a reviewer's decision on `revision`, then apply its effect if the decision resolves it.
 
@@ -870,6 +872,10 @@ def record_review(
     sees it. `None`, or the full request, grants the request. Kept on the review: the approval grants the lowest amount
     any approval chose (one with no amount chose the request), and an amount above the request also counts toward the
     approval policy's budget tiers (`approval_policy.applicable_policies`).
+
+    `compute_providers` (an approval of a proposal only) is where the project's jobs may run, saved at once
+    (`provider_settings.choose_at_approval`). `None` is no choice, as from Slack: the approval
+    counts, and the project runs nothing until a reviewer or admin chooses (`provider_settings.choose_later`).
     """
     project = revision.project
 
@@ -896,6 +902,7 @@ def record_review(
         raise ValidationFailed({"reason": "A reason is required to reject."})
     _check_funding_hold(revision, decision, funding_hold)
     budget_cents = _check_budget(session, revision, decision, budget_cents, reason)
+    _check_compute_providers(actor, revision, decision, compute_providers)
 
     review = Review(
         revision_id=revision.id,
@@ -919,6 +926,8 @@ def record_review(
     except IntegrityError as exc:
         raise InvalidState("You have already reviewed this revision.") from exc
 
+    # Before the approval is applied: saving it reads the project again, which would undo a change not yet written.
+    provider_settings.choose_at_approval(session, actor, project, compute_providers)
     if decision is ReviewDecision.REJECT:
         _apply_reject(session, revision)
     elif approval_policy.is_satisfied(session, revision):
@@ -937,6 +946,19 @@ def _check_funding_hold(revision: ProjectRevision, decision: ReviewDecision, hol
         raise ValidationFailed({"funding_hold": "A funding hold goes with an approval."})
     if approval_policy.stage_for(revision) is ApprovalStage.COMPLETION:
         raise ValidationFailed({"funding_hold": "A completion grants no budget, so it can't be held."})
+
+
+def _check_compute_providers(
+    actor: Actor, revision: ProjectRevision, decision: ReviewDecision, names: list[str] | None
+) -> None:
+    """Where a project's jobs run is chosen with the approval of its proposal. Later, its compute settings change it."""
+    if names is None:
+        return
+    if decision is not ReviewDecision.APPROVE or approval_policy.stage_for(revision) is ApprovalStage.COMPLETION:
+        raise ValidationFailed({"compute_providers": "Where the jobs run is chosen when you approve a proposal."})
+    if revision.kind is not RevisionKind.PROPOSAL:
+        raise ValidationFailed({"compute_providers": "Change where its jobs run in the project's compute settings."})
+    provider_settings.check_choice(actor, names)
 
 
 def _check_budget(
@@ -1038,6 +1060,9 @@ def _apply_approve(
     The amount granted is the admin override's `budget_cents`, else the lowest any approval chose, else the request
     (`_granted_cents`). Another amount than the request, lower or higher, is kept on the revision
     (`budget_approved_cents`) for the ledger, the pages and Slack.
+
+    A proposal approved with no choice of where its jobs run leaves the project with nowhere to run them, until somebody
+    chooses (`provider_settings.start_without_choice`).
     """
     project = revision.project
     stage = approval_policy.stage_for(revision)
@@ -1120,6 +1145,8 @@ def _apply_approve(
     else:  # proposal
         project.status = ProjectStatus.APPROVED
         project.approved_revision_id = revision.id
+        session.flush()
+        provider_settings.start_without_choice(session, project)
         grants.grant(
             session,
             weave_client,
@@ -1196,6 +1223,7 @@ def admin_decide(
     weave_client: WeaveClient,
     funding_hold: FundingHold | None = None,
     budget_cents: int | None = None,
+    compute_providers: list[str] | None = None,
 ) -> ProjectRevision:
     """Admin override: decide `revision` directly, bypassing `ApprovalPolicy`.
 
@@ -1209,6 +1237,7 @@ def admin_decide(
     clears the team (`krater.services.grants`). `funding_hold` approves it but holds the budget, as for
     `record_review`, and `budget_cents` grants another amount than asked for, less or more, as for `record_review` (it
     wins over any amount a reviewer's approval chose). The audit event records the amount and the request.
+    `compute_providers` is where the project's jobs may run, as for `record_review`.
     """
     if not actor.is_admin:
         raise NotAllowed("Only an admin may override a review decision.")
@@ -1234,6 +1263,8 @@ def admin_decide(
         # The admin chose the full request on purpose: it wins over a lower amount a reviewer chose.
         chosen = revision.budget_requested_cents
     budget_cents = chosen
+    _check_compute_providers(actor, revision, decision, compute_providers)
+    provider_settings.choose_at_approval(session, actor, project, compute_providers)
 
     if decision is ReviewDecision.REJECT:
         _apply_reject(session, revision)

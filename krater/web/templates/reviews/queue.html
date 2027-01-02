@@ -49,6 +49,23 @@
   </div>
 {% endif %}
 
+{% if without_source %}
+  <h2 id="without-source">Nowhere to run jobs</h2>
+  <p class="muted">These projects are approved, and can't run a job until a reviewer or admin chooses where.</p>
+  <section class="card card--flush" aria-labelledby="without-source">
+    <ul class="project-list">
+      {% for project in without_source %}
+        <li class="project-list__item">
+          <div class="project-list__main">
+            <a class="project-list__title" href="/projects/{{ project.id }}">{{ project.title or "Untitled proposal" }}</a>
+          </div>
+          <a class="button button--small" href="/projects/{{ project.id }}#compute-choice">Choose where</a>
+        </li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endif %}
+
 {% if definitions %}
   <h2 id="definitions">Definition files</h2>
   <section class="card card--flush" aria-label="Definition files to review">

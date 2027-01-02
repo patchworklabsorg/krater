@@ -20,8 +20,8 @@ When this works, [Running jobs and boxes](compute-jobs.md) has everything else: 
 
 ## What you need
 
-- **An approved project with a budget**, and everyone on its team verified in Weave. The project page says if
-  anything is missing. (New here? [Using Krater](using-krater.md) covers applying.)
+- **An approved project with a budget**, everyone on its team verified in Weave, and a place to run jobs, which is chosen
+  with the approval. The project page says if anything is missing. (New here? [Using Krater](using-krater.md) covers applying.)
 - **The `krater` command**, signed in (Python 3.10 or newer; details in
   [Install and sign in](compute-jobs.md#install-and-sign-in)):
 

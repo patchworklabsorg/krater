@@ -21,6 +21,7 @@ from krater.services import (
     ospool_grants,
     past_projects,
     people,
+    provider_settings,
     quilt_events,
     site_settings,
 )
@@ -84,6 +85,7 @@ def admin_overview(
         "admin/index.html",
         {
             "held": held,
+            "without_source": provider_settings.without_source(db_session),
             "holds": holds,
             "ospool": [(grant, ospool_grants.summary(grant)) for grant in ospool_grants.all_grants(db_session)],
             "recent": admin_activity.recent_activity(db_session, weave_client),
