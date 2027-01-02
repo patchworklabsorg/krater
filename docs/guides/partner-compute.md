@@ -29,7 +29,8 @@ Krater, read [Your first job](first-job.md) too: its script is the one used belo
 | **CPU-only jobs** | No | Lambda has a few such machines. Vast doesn't |
 | **Longest run** | 30 days, unless an admin changed it | 7 days, unless an admin changed it |
 
-It suits long training runs, many runs of the same software, and models that need several machines. It doesn't suit work
+It suits long training runs, many runs of the same software, answering many questions with a model (batch inference), and models
+that [need several machines](compute-jobs.md#answers-from-a-model-that-is-too-big-for-one-machine). It doesn't suit work
 that you do by hand in a box, or a job that can't stop and go on later: **a partner can take a machine back at any time.**
 
 ## 1. Ask for access
@@ -40,7 +41,8 @@ Ask in your project's Slack channel for partner compute. An admin turns it on fo
 - how many machines you need at once: a project gets 4 unless an admin changes it;
 - how much [long-term storage](#your-files-short-term-and-long-term) your checkpoints, results and inputs need: a project gets
   50 GB unless an admin changes it;
-- if one job should run on [several machines](#6-use-several-machines).
+- if one job should run on [several machines](#6-use-several-machines), and on how many. This is a limit of its own: with "4
+  machines at once" alone you can't run one job on 4.
 
 Your project must be approved, with a budget, and everyone on the team verified, as for
 [any job](compute-jobs.md#before-your-first-job). You can send in your definition file before that.
@@ -76,12 +78,17 @@ krater definitions submit vision image.def
 krater definitions list vision                  # is it approved and built yet?
 ```
 
+Nobody can promise how long the review takes, so send it in early, and ask in your project's Slack channel if you have a
+deadline.
+
 - **Put in everything that your program needs.** The software is read-only while the job runs, and you aren't root: `apt-get`
   doesn't work there.
 - **Leave out your own code, if it still changes.** Each change of the file is a new version, which a reviewer has to read.
   Upload the code as an input instead, as in step 3.
 - **Leave out models, data and secrets.** [Step 4](#4-bring-your-model-and-data) is for models and data, and
   [project secrets](compute-jobs.md#secrets) for tokens.
+- **You may start from a project's own public image**, such as `vllm/vllm-openai`, by its digest. It's less to read for the
+  reviewer than installing everything yourself. The built file can have up to 20 GB.
 - **Try it first if you can.** On Linux with Apptainer, `apptainer build image.sif image.def` shows errors before a reviewer
   spends time on it.
 
@@ -122,6 +129,19 @@ krater logs partner-test -f
 **On the web:** choose **Partner compute** under **Where it runs**, then your version under **Your own definition file**. Put
 the script's name under **Inputs from this project**, and tick **Smoke test first**.
 
+**See what the machine is like**, before you build on a guess. Put this in front of your command in the first test:
+
+```bash
+nvidia-smi; nproc; head -n 1 /proc/meminfo; df -h /krater /dev/shm; python your-program.py
+```
+
+It prints the GPUs, the driver and the newest CUDA version that it can run, and then the whole machine's processor cores, memory
+and disk. Your job gets its share of these, by its number of GPUs, and the disk that you asked for. Machines can differ, so leave
+some room.
+
+**A smoke test passes if nothing failed in 5 minutes, also when your program only hangs.** Read its output. If your program
+needs longer to load, use `--smoke-minutes 20` (30 at most).
+
 The first start takes longer, because the machine has to download your software. When the test passed, run the whole job, under
 a name of its own. Download its results once it has finished:
 
@@ -132,6 +152,8 @@ krater download partner-run results/ --only outputs
 ```
 
 ## 4. Bring your model and data
+
+**Bring no data that an outsider may not see:** a machine's owner can see what is on it ([why](#what-is-different-while-it-runs)).
 
 What a program downloads by itself goes through the line that all jobs share, so a large download can take hours. What you
 give to Krater comes straight from Krater's storage. It is checked, and the machine keeps large files for your next job.
@@ -148,7 +170,7 @@ give to Krater comes straight from Krater's storage. It is checked, and the mach
 with the definition files.
 
 **A large model that many jobs need:** fetch it before you queue them, with `krater models fetch vision Qwen/Qwen3-8B`. Then
-no job waits for that part.
+no job waits for that part. It also tells you at once if the model is too large for Krater to store.
 
 ### Your files: short-term and long-term
 
@@ -168,7 +190,8 @@ no job waits for that part.
 - **Disk:** the model + your inputs + the checkpoints that you keep at one time + your results + temporary files. The software
   doesn't count. It costs nothing here, but more machines can run a job that asks for less.
 - **Project storage:** your inputs + the checkpoints and results of all your jobs. A model that you name with `--model
-  owner/name` doesn't count. One that you upload yourself does.
+  owner/name` doesn't count. One that you upload yourself does. Of a job on several machines, **each machine** stores its own
+  checkpoints. Your built software counts only when you upload inputs or build again.
 
 `$KRATER_SHARED_DIR` **is a third thing: a cache** on some machines. It's still there for your next job, if that gets the same
 machine and Krater hasn't emptied it. Never keep the only copy of something in it.
@@ -177,7 +200,7 @@ machine and Krater hasn't emptied it. Never keep the only copy of something in i
 
 A partner can need a machine back at any time, and its hours for Krater can end. Then:
 
-1. Your command gets SIGTERM, and 30 seconds to end.
+1. Every process of your job gets SIGTERM, and 30 seconds to end.
 2. Krater uploads the last checkpoints, for about 2 minutes at most.
 3. The job goes back to **queued**, and starts again on another machine. Your command begins from its first line, with the
    uploaded checkpoints in `$KRATER_CHECKPOINT_DIR` and `KRATER_RESUMED=1`.
@@ -201,10 +224,19 @@ Where an admin turned it on, the form has a field **Machines**, and `krater subm
 runs on all of them at the same time, and they reach each other over a private, encrypted network.
 
 Don't start with this. Get your job right on one machine with all its GPUs first, because that is faster to debug and often
-fast enough. Then follow [Several machines](compute-jobs.md#several-machines): it has a complete script, and **checkpoints need
-another layout there** (`step-300/` with a file `DONE`).
+fast enough. Then follow [Several machines](compute-jobs.md#several-machines), which has a complete script for training. For a
+model that only answers, read [Answers from a model that is too big for one
+machine](compute-jobs.md#answers-from-a-model-that-is-too-big-for-one-machine).
 
-- A project runs one such job at a time, and it waits until enough machines are free at the same moment.
+**Saving works differently there.** What step 5 says about checkpoints is for one machine. On several, each machine writes a folder
+`step-300` with a file `DONE`, and your program loads the step that `$KRATER_RESUME_STEP` names, not the newest one
+([the rules](compute-jobs.md#when-a-machine-is-lost)). You can't test that with **Move to another machine** either, which is for jobs
+on one machine.
+
+- A project runs one such job at a time, and it waits until enough machines are free at the same moment. Unless an admin turned
+  that off, Krater keeps machines free for it once it's next in the queue, so smaller jobs don't keep it waiting for ever.
+- When a machine is lost, the others wait for a new one, and usually cost money meanwhile
+  ([what happens then](compute-jobs.md#when-a-machine-is-lost)).
 - `krater submit ... --estimate` says how many machines can run it, and what keeps the others out
   ([what the words mean](compute-jobs.md#can-enough-machines-run-it)).
 - On a stop, its commands get 2 minutes instead of 30 seconds, unless a machine must be free sooner.
@@ -227,7 +259,8 @@ submit ... --estimate` do. They multiply by `--machines` too.
 
 - **Use all GPUs of the machine** if your program can (`--gpus 2` on a machine with two). You pay the same. A job also gets
   its share of the machine's memory and processor by its number of GPUs.
-- **A running job holds the cost of its whole max runtime**, or what is left of your budget. So a max runtime of 30 days for a
+- **A job waits in the queue as long as it takes**, unless you gave it `--expires`. Waiting costs nothing.
+- **A running job holds the cost of its whole max runtime**, times its machines, or what is left of your budget. So a max runtime of 30 days for a
   job of one day keeps your other jobs waiting.
 - `--max-spend 5` stops a job once it has cost $5.
 
@@ -243,7 +276,8 @@ submit ... --estimate` do. They multiply by `--machines` too.
   again.
 
 **What you can write to.** `/krater` (checkpoints, outputs, inputs), `/tmp`, and `$KRATER_SHARED_DIR` where there is one. All
-the rest is read-only. If a program wants to write somewhere else, point it at `/tmp`: for Hugging Face, `export
+the rest of the disk is read-only. `/dev/shm`, which programs with several GPUs need, works as usual, and counts as memory of
+your job. If a program wants to write somewhere else, point it at `/tmp`: for Hugging Face, `export
 HF_HOME=/tmp/hf`.
 
 **Looking inside.** There are no boxes. Where an admin turned it on, `krater ssh <job>` opens a
