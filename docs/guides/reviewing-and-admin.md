@@ -221,7 +221,9 @@ nothing else may change the project's budget: no amendment, adjustment or reclai
 | **Public gallery** | How the gallery names members under 18: full name, first name only (the default), or not named. How many projects from before Krater wait for you |
 | **Delivery to Quilt** | Whether budget and submission events have reached Quilt, Patchwork's finance system, with retry and dismiss for any it refused |
 
-Its other pages: **Drafts** (`/admin/drafts`, every proposal and amendment a team hasn't submitted, with what would
+Its other pages: **Statistics** (`/admin/stats`, accelerator hours, dollars granted and spent, projects and jobs over
+the time frame you choose, with how each is counted at the bottom; the accelerator hours of all time are also public, as
+one number at `/api/v1/stats/accelerator-hours`), **Drafts** (`/admin/drafts`, every proposal and amendment a team hasn't submitted, with what would
 stop a submit now: missing answers, Slack, demographics, a repository Krater can't read; and the weekly Slack reminder
 to those teams, off until you turn it on there), **Live compute** (`/admin/live`, every queued and running job and box),
 **Images** (`/admin/images`), **Past projects** (below), the funder page (a button at the top of `/admin`) and

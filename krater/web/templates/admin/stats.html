@@ -1,0 +1,214 @@
+{% extends "base.html" %}
+
+{% block title %}Statistics{% endblock %}
+
+{% macro stat(label, value, note=none, now=none, before=none, accent=false) %}
+  <div class="stat{% if accent %} stat--accent{% endif %}">
+    <dt>{{ label }}</dt>
+    <dd>{{ value }}
+      {% if note %}<span class="stat__note">{{ note }}</span>{% endif %}
+      {% if before is not none %}<span class="stat__note">{{ change_text(now, before) }}</span>{% endif %}
+    </dd>
+  </div>
+{% endmacro %}
+
+{% macro hours_table(lines, heading, cost=true, names=none) %}
+  <div class="table-scroll">
+    <table class="table">
+      <thead>
+        <tr>
+          <th scope="col">{{ heading }}</th>
+          <th scope="col" class="num">Accelerator hours</th>
+          {% if cost %}<th scope="col" class="num">CPU core-hours</th>{% endif %}
+          <th scope="col" class="num">Jobs and boxes</th>
+          {% if cost %}<th scope="col" class="num">Cost or worth</th>{% endif %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for line in lines %}
+          <tr>
+            <td class="cell-title">{% if names and names.get(line.name) %}{{ names[line.name] }} <span class="muted">{{ line.name }}</span>{% else %}{{ line.name }}{% endif %}</td>
+            <td class="num">{{ hours_text(line.gpu_hours) }}</td>
+            {% if cost %}<td class="num">{{ hours_text(line.core_hours) }}</td>{% endif %}
+            <td class="num">{% if line.job_count %}{{ "{:,}".format(line.job_count) }}{% else %}<span class="muted">Not known</span>{% endif %}</td>
+            {% if cost %}<td class="num">{{ line.cost_cents | dollars }}</td>{% endif %}
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% endmacro %}
+
+{% macro top_table(lines) %}
+  <div class="table-scroll">
+    <table class="table">
+      <thead>
+        <tr>
+          <th scope="col">Project</th>
+          <th scope="col" class="num">Accelerator hours</th>
+          <th scope="col" class="num">Spent</th>
+          <th scope="col" class="num">Donated and credit</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for line in lines %}
+          <tr>
+            <td class="cell-title"><a href="/projects/{{ line.project_id }}">{{ line.title or "Untitled proposal" }}</a></td>
+            <td class="num">{{ hours_text(line.gpu_hours) }}</td>
+            <td class="num">{{ line.cash_cents | dollars }}</td>
+            <td class="num">{{ line.donated_cents | dollars }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% endmacro %}
+
+{% block content %}
+{% set now = stats.now %}
+{% set before = stats.before %}
+<div class="page-head">
+  <div>
+    <a class="back-link" href="/admin">&larr; Admin</a>
+    <h1>Statistics</h1>
+    <p class="page-subtitle">{{ period_text }}, in UTC days{% if before %}, compared with the {{ chosen.days }} days before{% endif %}.
+      Admins' test runs are left out.</p>
+  </div>
+</div>
+
+<nav class="range-links" aria-label="Time frame">
+  {% for key, label in ranges.items() if key != "custom" %}
+    <a class="button button--small{% if key == choice %} button--primary{% endif %}" href="/admin/stats?range={{ key }}"{% if key == choice %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+<form method="get" action="/admin/stats" class="filter-bar">
+  <input type="hidden" name="range" value="custom">
+  <div class="field">
+    <label for="stats-from">First day</label>
+    <input type="date" id="stats-from" name="from" value="{{ first }}"{% if error %} aria-invalid="true" aria-describedby="stats-error"{% endif %}>
+  </div>
+  <div class="field">
+    <label for="stats-to">Last day</label>
+    <input type="date" id="stats-to" name="to" value="{{ last }}"{% if error %} aria-invalid="true" aria-describedby="stats-error"{% endif %}>
+  </div>
+  <button type="submit" class="button">Show these days</button>
+</form>
+{% if error %}<p class="notice notice--warn" id="stats-error" role="alert">{{ error }} These are the last 30 days.</p>{% endif %}
+
+<div class="stack">
+<dl class="stats">
+  {{ stat("Accelerator hours", hours_text(now.accelerator_hours), none, now.accelerator_hours, before.accelerator_hours if before else none, accent=true) }}
+  {{ stat("Dollars granted", now.granted_cents | dollars, none, now.granted_cents, before.granted_cents if before else none, accent=true) }}
+  {{ stat("Dollars spent", now.cash_cents | dollars, "cash only", now.cash_cents, before.cash_cents if before else none) }}
+  {{ stat("Donated and credit compute", now.donated_cents | dollars, "estimated worth", now.donated_cents, before.donated_cents if before else none) }}
+  {{ stat("Active projects", "{:,}".format(now.active_projects), none, now.active_projects, before.active_projects if before else none) }}
+  {{ stat("Jobs run", "{:,}".format(now.jobs), none, now.jobs, before.jobs if before else none) }}
+</dl>
+
+<section class="card" aria-labelledby="over-time">
+  <h2 id="over-time">Over time</h2>
+  <div class="bar-charts">
+    {% for chart in charts %}
+      <figure>
+        <figcaption>{{ chart.title }} per {{ per }}</figcaption>
+        {% if chart.svg %}
+          <div class="chart-wrap" data-role="bar-chart">{{ chart.svg | safe }}<div class="chart-tooltip" hidden></div></div>
+        {% else %}
+          <p class="muted">None in these days.</p>
+        {% endif %}
+      </figure>
+    {% endfor %}
+  </div>
+  <details>
+    <summary>Show as a table</summary>
+    <div class="table-scroll">
+      <table class="table">
+        <thead>
+          <tr>
+            <th scope="col">{{ per | capitalize }}</th>
+            <th scope="col" class="num">Accelerator hours</th>
+            <th scope="col" class="num">Granted</th>
+            <th scope="col" class="num">Spent</th>
+            <th scope="col" class="num">Donated and credit</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for label, bucket in rows | reverse %}
+            <tr>
+              <td class="nowrap">{{ label }}</td>
+              <td class="num">{{ hours_text(bucket.accelerator_hours) }}</td>
+              <td class="num">{{ bucket.granted_cents | dollars }}</td>
+              <td class="num">{{ bucket.cash_cents | dollars }}</td>
+              <td class="num">{{ bucket.donated_cents | dollars }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+</section>
+
+<section class="card" aria-labelledby="projects">
+  <h2 id="projects">Projects and grants</h2>
+  <dl class="stats stats--compact">
+    {{ stat("Submitted", "{:,}".format(now.submitted), none, now.submitted, before.submitted if before else none) }}
+    {{ stat("Approved", "{:,}".format(now.approved), none, now.approved, before.approved if before else none) }}
+    {{ stat("Completed", "{:,}".format(now.completed), "and {:,} from before Krater".format(now.past_completed) if now.past_completed else none, now.completed, before.completed if before else none) }}
+    {{ stat("People on active projects", "{:,}".format(now.people), none, now.people, before.people if before else none) }}
+    {{ stat("Typical time to a decision", span_text(now.decision_seconds)) }}
+    {{ stat("Average first grant", now.average_grant_cents | dollars if now.average_grant_cents is not none else "None yet") }}
+    {{ stat("Returned unspent", now.returned_cents | dollars) }}
+    {{ stat("Approved, on hold", stats.held_cents | dollars, "right now") }}
+  </dl>
+</section>
+
+<section class="card" aria-labelledby="compute">
+  <h2 id="compute">Compute</h2>
+  <dl class="stats stats--compact">
+    {{ stat("Jobs that succeeded", "{}%".format(now.success_percent) if now.success_percent is not none else "None yet", "{:,} succeeded, {:,} failed, {:,} cancelled".format(now.succeeded, now.failed, now.cancelled)) }}
+    {{ stat("Boxes opened", "{:,}".format(now.boxes), none, now.boxes, before.boxes if before else none) }}
+    {{ stat("Typical wait for a machine", span_text(now.wait_seconds)) }}
+    {{ stat("CPU core-hours", hours_text(now.core_hours), "jobs with no GPU", now.core_hours, before.core_hours if before else none) }}
+  </dl>
+  {% if stats.providers %}
+    <h3>By provider</h3>
+    {{ hours_table(stats.providers, "Provider") }}
+    {% if stats.gpus %}
+      <h3>By GPU model</h3>
+      {{ hours_table(stats.gpus, "GPU", cost=false) }}
+    {% endif %}
+    {% if stats.sites %}
+      <h3>By partner site</h3>
+      {{ hours_table(stats.sites, "Site", names=site_names) }}
+    {% endif %}
+  {% else %}
+    <div class="empty-state"><p>No machine ran in these days.</p></div>
+  {% endif %}
+</section>
+
+{% if stats.top_by_hours or stats.top_by_spend %}
+<section class="card" aria-labelledby="top">
+  <h2 id="top">Top projects</h2>
+  {% if stats.top_by_hours %}<h3>By accelerator hours</h3>{{ top_table(stats.top_by_hours) }}{% endif %}
+  {% if stats.top_by_spend %}<h3>By spend</h3>{{ top_table(stats.top_by_spend) }}{% endif %}
+</section>
+{% endif %}
+
+<section class="card" aria-labelledby="counted">
+  <h2 id="counted">How these are counted</h2>
+  <ul>
+    <li><strong>Accelerator hours:</strong> the time machines ran, times the GPUs the job had. Jobs running now count up to now. OSPool's are the GPU-hours it reports, which come in days later and don't say which GPU.</li>
+    <li><strong>Dollars granted:</strong> budget added to projects, less any cuts. Unspent budget taken back is under "Returned unspent", and budget on hold isn't in it yet.</li>
+    <li><strong>Dollars spent:</strong> what projects' budgets paid for machines that cost Patchwork cash. A later correction counts on the day it was made.</li>
+    <li><strong>Donated and credit compute:</strong> what the rest was worth: cloud credits, partner machines and the OSPool, at the prices Krater values them at.</li>
+    <li><strong>By provider and site:</strong> each machine's cost, shared out over the time it ran, so the sums can differ a little from the totals above.</li>
+    <li><strong>Jobs:</strong> counted on the day they started. A job on several machines is one job.</li>
+    <li><strong>Active projects:</strong> those that ran compute, submitted something or posted an update. People are their teams as they are now.</li>
+  </ul>
+  <p class="muted">The accelerator hours of all time are also public, as one number for a website to show:
+    <a href="{{ public_path }}" class="break">{{ public_path }}</a>. Nothing else here is.</p>
+</section>
+</div>
+{% endblock %}
+
+{% block scripts %}<script src="/static/js/bar-chart.js" defer></script>{% endblock %}
