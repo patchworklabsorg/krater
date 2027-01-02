@@ -62,6 +62,7 @@ from krater.web.routers import (
     sifs,
     slack_interactions,
     stash_events,
+    stats,
     updates,
 )
 from krater.web.security_headers import SecurityHeadersMiddleware, apply_security_headers
@@ -193,6 +194,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_activity.router)
     app.include_router(admin_archives.router)
     app.include_router(admin_drafts.router)
+    app.include_router(stats.router)
     app.include_router(past_projects.router)
     app.include_router(admin_images.router)
     app.include_router(funders.router)

@@ -887,6 +887,22 @@ That check is for display only: every `/admin` page still checks Weave fresh. Re
 - `/admin/activity` lists every `AuditEvent`, newest first and paged. With `?project=`, it shows that project's
   events and its `BudgetEntry` ledger, linked from the project page's Admin card.
 - `/admin/live` lists the jobs and boxes queued or holding a machine on every project, each linked to its job page.
+- `/admin/stats` has Krater's totals over 7, 30 or 90 days, 12 months, all time or chosen dates ("Statistics" below).
+
+**Statistics** (`krater.services.stats`; added Jan 1, 2027). Counted from Krater's own records each time the page opens,
+in whole UTC days, and compared with as many days before when Krater has records of all of them. Admins' test projects
+are in no figure.
+- **Accelerator hours** are the time machines ran times the GPUs their job had, plus the GPU-hours of OSPool grants. A
+  machine's time comes from its events, because `run_seconds` starts again at 0 when a stopped box is resumed. Jobs with
+  no GPU have core-hours, shown apart.
+- **Granted** is the budget ledger without its reclaims, which are shown apart, as is budget on hold.
+- **Spent** is cash only, as Quilt is told it. What credits, partner machines and the OSPool gave is a figure of its own,
+  at the prices Krater values them at.
+- A cluster counts as one job. Projects from before Krater count only as completed projects.
+- **Public.** `GET /api/v1/stats/accelerator-hours` needs no sign-in and answers with the accelerator hours of all time
+  (`accelerator_hours`, to a tenth) and when they were counted (`as_of`), for other websites to show
+  (`Access-Control-Allow-Origin: *`). Each web process counts at most every 5 minutes. Everything else, such as projects,
+  partner sites, providers and any shorter period, is for admins only.
 
 **Container images.** `/admin/images` lists every image members have named, with the digest each machine got, and
 inspects one from its registry: its config and build history. With image scans on, it also lists what the scans found.

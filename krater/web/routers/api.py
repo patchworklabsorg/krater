@@ -6,7 +6,8 @@ public Weave app (`KRATER_WEAVE_CLI_CLIENT_ID`), checked with Weave on each requ
 cached for a minute). Never the session cookie, so these routes need no CSRF token and a page can't call them on a
 member's behalf. The user is then authorized like any page: a Weave directory lookup by `sub`, fresh for anything
 that changes state. Errors are JSON `{"error": ...}`. Only with compute on (`KRATER_COMPUTE_MODE=vast`) and the CLI's
-app configured; otherwise every route is a 404.
+app configured; otherwise every route is a 404. The public `/api/v1/stats/accelerator-hours` isn't one of these
+(`krater.web.routers.stats`).
 """
 
 from __future__ import annotations

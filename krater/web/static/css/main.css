@@ -2534,6 +2534,51 @@ h1 .badge {
   opacity: 0.35;
 }
 
+.range-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
+}
+
+/* Totals over time (/admin/stats): a bar for each day or month, several charts on the same days. */
+.bar-charts {
+  display: grid;
+  gap: var(--space-5);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  margin-bottom: var(--space-4);
+}
+
+.bar-charts figure {
+  min-width: 0;
+  margin: 0;
+}
+
+.bar-charts figcaption {
+  margin-bottom: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.chart__bar {
+  fill: var(--accent);
+}
+
+.chart__hit {
+  fill: transparent;
+}
+
+.chart__slot:hover .chart__hit {
+  fill: var(--accent-soft);
+}
+
+/* The chart shrinks with the page, and its labels with it. */
+@media (max-width: 30rem) {
+  .chart--bars .chart__tick {
+    font-size: 16px;
+  }
+}
+
 .chart-tooltip {
   position: absolute;
   top: 0;

@@ -8,6 +8,8 @@ in the same hue, so a target can be read off against both.
 
 from __future__ import annotations
 
+import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -195,4 +197,77 @@ def metric_chart_svg(
         + limit_line
         + "".join(drawn)
         + "</svg>"
+    )
+
+
+# Totals over time (the admins' statistics): one bar for each day or month. Small, so that several sit side by side on
+# the same days; `static/js/bar-chart.js` adds the hover layer.
+BAR_WIDTH, BAR_HEIGHT = 480, 190
+BAR_PAD_LEFT, BAR_PAD_RIGHT, BAR_PAD_TOP, BAR_PAD_BOTTOM = 52, 8, 12, 26
+BAR_MAX_WIDTH = 24
+
+
+def _round_step(span: float) -> float:
+    """1, 2 or 5 times a power of ten: about four steps to `span`."""
+    step = 10.0 ** math.floor(math.log10(span / 4))
+    return next((step * n for n in (1, 2, 5) if step * n * 4 >= span), step * 10)
+
+
+def bar_chart_svg(
+    bars: list[tuple[str, str, float, str]], *, title: str, tick: Callable[[float], str], whole: bool = False
+) -> str:
+    """Bars of one figure, each `(label, short label, value, value as text)`, from zero: a value under it (a
+    correction) hangs down. `tick` writes the axis; `whole` keeps its steps at 1 or more. Empty string when every
+    value is zero."""
+    if not any(value for _, _, value, _ in bars):
+        return ""
+    high, low = max(0.0, *(b[2] for b in bars)), min(0.0, *(b[2] for b in bars))
+    step = _round_step(high - low)
+    if whole:
+        step = max(step, 1.0)
+    top, bottom = math.ceil(high / step) * step, math.floor(low / step) * step
+    plot_w = BAR_WIDTH - BAR_PAD_LEFT - BAR_PAD_RIGHT
+    plot_h = BAR_HEIGHT - BAR_PAD_TOP - BAR_PAD_BOTTOM
+    slot = plot_w / len(bars)
+    width = min(max(slot - 2, slot * 0.6), BAR_MAX_WIDTH)
+
+    def y(value: float) -> float:
+        return BAR_PAD_TOP + (top - value) / (top - bottom) * plot_h
+
+    drawn = []
+    for n in range(round((top - bottom) / step) + 1):
+        value = bottom + n * step
+        drawn.append(
+            f'<line class="chart__grid" x1="{BAR_PAD_LEFT}" x2="{BAR_WIDTH - BAR_PAD_RIGHT}" '
+            f'y1="{y(value):.1f}" y2="{y(value):.1f}"/>'
+            f'<text class="chart__tick" x="{BAR_PAD_LEFT - 6}" y="{y(value) + 4:.1f}" text-anchor="end">'
+            f"{escape(tick(value))}</text>"
+        )
+    every = math.ceil(len(bars) / 5)  # about five labels, which fit a phone too
+    for n, (label, short, value, text) in enumerate(bars):
+        middle = BAR_PAD_LEFT + slot * (n + 0.5)
+        if n % every == 0:
+            drawn.append(
+                f'<text class="chart__tick" x="{middle:.1f}" y="{BAR_HEIGHT - 6}" text-anchor="middle">'
+                f"{escape(short)}</text>"
+            )
+        shape = ""
+        if value:
+            # Rounded at the end of the value, square at zero.
+            x, end, zero = middle - width / 2, y(value), y(0)
+            radius = min(3.0, width / 2, abs(zero - end))
+            curve = radius if value > 0 else -radius
+            shape = (
+                f'<path class="chart__bar" d="M{x:.1f} {zero:.1f}V{end + curve:.1f}'
+                f"Q{x:.1f} {end:.1f} {x + radius:.1f} {end:.1f}H{x + width - radius:.1f}"
+                f'Q{x + width:.1f} {end:.1f} {x + width:.1f} {end + curve:.1f}V{zero:.1f}Z"/>'
+            )
+        drawn.append(
+            f'<g class="chart__slot" data-label="{escape(label)}" data-value="{escape(text)}" data-x="{middle:.1f}">'
+            f'<rect class="chart__hit" x="{BAR_PAD_LEFT + slot * n:.1f}" y="{BAR_PAD_TOP}" '
+            f'width="{slot:.1f}" height="{plot_h}"/>{shape}</g>'
+        )
+    return (
+        f'<svg class="chart chart--bars" viewBox="0 0 {BAR_WIDTH} {BAR_HEIGHT}" role="img" '
+        f'aria-label="{escape(title)}">' + "".join(drawn) + "</svg>"
     )
