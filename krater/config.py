@@ -289,6 +289,9 @@ class Settings(BaseSettings):
     # windows when their machines are free (`krater.partner.sites`). Both the portal (agents authenticate) and the
     # worker (windows) read it. It never goes in this repository. Blank: no sites.
     partner_sites_file: str = ""
+    # The folder with a file of busy times for each site whose busy source is `krater.partner.busy_file:busy`. Both the
+    # portal and the worker read it. Blank: no site may use that source.
+    partner_busy_dir: str = ""
     # Project secrets (an HF_TOKEN a job needs) are stored encrypted with these Fernet keys
     # (`krater.services.project_secrets`): a file of one key per line, newest first, so a key can be rotated. Keep it
     # apart from the database and KRATER_SECRET_KEY. Without a key, project secrets are switched off.
