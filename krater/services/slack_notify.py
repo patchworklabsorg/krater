@@ -23,6 +23,7 @@ from decimal import Decimal
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from krater import providers
 from krater.compute.clusters import AUDIT_BACK as AUDIT_CLUSTER_BACK
 from krater.compute.clusters import AUDIT_LOST as AUDIT_CLUSTER_LOST
 from krater.compute.runner_api import AUDIT_BOX_SAVE_FAILING
@@ -51,6 +52,7 @@ from krater.services import (
     grants,
     job_notices,
     ospool_grants,
+    provider_settings,
     result_archive,
     teams,
 )
@@ -400,6 +402,8 @@ def _review_message(project: Project, revision: ProjectRevision) -> tuple[list[d
         # Above the buttons: they stay the message's last block.
         link = f"{get_settings().base_url.rstrip('/')}/projects/{project.id}"
         note = f"Approve here grants the amount asked for. To grant less or more, approve on <{link}|the project page>."
+        if revision.kind is RevisionKind.PROPOSAL and providers.enabled(get_settings()):
+            note += " On that page you also choose where its jobs run, with the approval or after it."
         blocks.insert(-1, {"type": "context", "elements": [{"type": "mrkdwn", "text": note}]})
     if project.slack_channel_id:
         note = f"Only reviewers are in this channel. Talk with the team in <#{project.slack_channel_id}>."
@@ -576,6 +580,10 @@ def _outcome_message(revision: ProjectRevision, hold: str | None) -> tuple[list[
     return blocks, f"{text}. {granted}" if granted else text
 
 
+#: Said with an approval that chose no place, such as Slack's. It names no provider: the team reads it too.
+NO_SOURCE = "A reviewer or admin still has to choose where its jobs run."
+
+
 def _decision_message(
     session: Session, revision: ProjectRevision, hold: str | None, *, mention: str | None = None
 ) -> tuple[list[dict], str]:
@@ -595,16 +603,18 @@ def _decision_message(
         icon, result = ":x:", "was not approved."
         if revision.kind is not RevisionKind.AMENDMENT:
             result += " The team can edit it and submit it again."
+    no_source = revision.kind is RevisionKind.PROPOSAL and provider_settings.needs_source(session, project)
     noun = _noun(revision)
     who = f"<@{mention}> " if mention else ""
     link = f"{get_settings().base_url.rstrip('/')}/projects/{project.id}"
     blocks = [
         *_text_block(f"{icon} {who}The {noun} for *{_escape_mrkdwn(project.title)}* {result}"),
         *_detail_blocks(granted, reason),
+        *(_text_block(f"{NO_SOURCE} Until then it can't run any.") if no_source else []),
         {"type": "context", "elements": [{"type": "mrkdwn", "text": f"<{link}|On the project page>"}]},
     ]
-    text = f"The {noun} for {project.title} {result}"
-    return blocks, f"{text} {granted}" if granted else text
+    parts = (f"The {noun} for {project.title} {result}", granted, NO_SOURCE if no_source else None)
+    return blocks, " ".join(part for part in parts if part)
 
 
 def _show_outcome(

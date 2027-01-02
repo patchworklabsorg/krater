@@ -21,7 +21,7 @@ from krater.services import users as user_service
 from krater.services.actor import Actor
 from krater.weave import StubWeaveClient
 from tests.conftest import MEMBER_SUB, REVIEWER_SUB, get_csrf_token
-from tests.factories import new_project
+from tests.factories import any_provider, new_project
 
 #: A real PNG magic-byte header, for tests that need `confirm_screenshot`'s signature check to pass.
 PNG_SIGNATURE = bytes((0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)) + b"\x00" * 8
@@ -101,6 +101,7 @@ def approved_project(
             weave_client=weave_stub,
         )
         db_session.refresh(project)
+        any_provider(db_session, project)
         return project
 
     return _approve

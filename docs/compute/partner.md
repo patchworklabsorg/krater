@@ -147,7 +147,7 @@ live site.
 `ProviderInfo` also sets `funding="credits"`, `billed=False`, `ends_on_exit`, `runs_sif` and `opt_in`.
 
 - **Which projects.** Only projects an admin turns partner compute on for: the project's compute settings must list
-  `partner` among its providers (`opt_in`). A project with no list of its own may not use it.
+  `partner` among its providers (`opt_in`). A project from before every project had such a list may not use it.
 - **Images.** Jobs run only from Apptainer (SIF) images, as one normal user, in the rootless sandbox of
   [#132](https://github.com/patchworklabsorg/krater/issues/132). A job gets internet access only through a relay
   that Krater's operator owns ([relay.md](relay.md)), so a team never sees the site's public address, and the sandbox

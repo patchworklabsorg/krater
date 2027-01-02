@@ -40,7 +40,7 @@ You can withdraw a project at any point before it's completed.
 | **Draft** | Only your team sees it. Save as often as you like; nothing is checked until you submit |
 | **Pending review** | Reviewers are looking at it. Discuss it in the project's Slack channel |
 | **Changes requested** | A reviewer rejected it with a reason. Edit the draft and submit again |
-| **Approved** | You have a budget and can run compute (once your team is verified) |
+| **Approved** | You have a budget and can run compute, once your team is verified and a reviewer has chosen where your jobs run |
 | **Approved · awaiting verification** | Approved, but the budget waits until every team member is verified in Weave |
 | **Approved · awaiting funding** or **· awaiting 3rd party review** | Approved, but Patchwork can't fund it yet. An admin releases it |
 | **Approved ·** and a partner's name, or **· Partner grant** | A partner funds your compute outside Krater's budget. Krater only shows what you used |
@@ -198,12 +198,14 @@ The project page shows three numbers:
 - **Estimated spend:** what your machines have cost, estimated live, and on Vast corrected hourly from its charges;
 - **Remaining:** ceiling minus spend.
 
-What can hold the budget back after approval:
+What can hold you back after approval:
 
 - **Verification.** Until every team member is verified in Weave, the budget is **held**: the project reads
   *Approved · awaiting verification*, the ceiling stays at $0, and the page lists who it's waiting on and why. Each of
   them gets a Slack message with a link to Weave's verification page. Krater checks every five minutes and adds the
   budget as soon as the last check passes. Nobody can override this in Krater.
+- **Nowhere to run yet.** A reviewer or admin chooses where your project's jobs run, usually with the approval. Until then you have your
+  budget, but can't run a job. The project page says so, and there's nothing you need to do.
 - **A funding hold.** A project approved as *awaiting funding* or *awaiting 3rd party review* keeps its budget held
   until an admin clears the hold. You can still start an amendment or ask for a top-up meanwhile, to change your
   answers or the amount: if it's approved, the new total is held in place of the old one.

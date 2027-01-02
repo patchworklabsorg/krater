@@ -13,6 +13,7 @@ from krater.models import (
     ComputeJobState,
     GpuPrice,
     Project,
+    ProjectComputeSettings,
     ProjectStatus,
     ReviewDecision,
     ReviewSource,
@@ -74,6 +75,7 @@ def submitted_project(session: Session, actor: Actor, **fields) -> Project:
 def approved_project(session: Session, weave, reviewer: Actor, actor: Actor, **fields) -> Project:
     """`submitted_project`, approved by `reviewer`."""
     project = approve(session, reviewer, submitted_project(session, actor, **fields), weave)
+    any_provider(session, project)
     assert project.status is ProjectStatus.APPROVED
     return project
 
@@ -90,6 +92,15 @@ def approve(session: Session, reviewer: Actor, project: Project, weave) -> Proje
     )
     session.refresh(project)
     return project
+
+
+def any_provider(session: Session, project: Project) -> None:
+    """Let `project` use every enabled provider but the opt-in ones, as a project approved before an admin had to
+    choose: it has no settings of its own. For tests about something other than where its jobs run."""
+    row = session.get(ProjectComputeSettings, project.id)
+    if row is not None:
+        session.delete(row)
+        session.flush()
 
 
 def compute_job(session: Session, project: Project, member: Actor, **fields) -> ComputeJob:

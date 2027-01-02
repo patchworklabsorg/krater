@@ -31,7 +31,8 @@ prices work differently there. This guide has the rest.
 
 ## The short version
 
-1. Get your project approved, with a budget, and every team member verified in Weave.
+1. Get your project approved, with a budget, and every team member verified in Weave. With the approval, the reviewer chooses
+   [where your jobs run](#where-your-jobs-run).
 2. Send your code (on partner compute, this step is [different](partner-compute.md#2-get-your-software-approved)): either a folder of it, chosen on the form or with `krater submit --code .` (it runs on a stock PyTorch image, nothing
    to build), or your own container image on a public registry (Docker Hub, GitHub Container Registry). See
    [Preparing your image](#preparing-your-image).
@@ -48,7 +49,8 @@ machine back when your job is done. It costs your project's budget. You never ne
 
 ### Where your jobs run
 
-Krater has machines from more than one place. **Its admins decide which of them your project may use**, one or several.
+Krater has machines from more than one place. **Whoever approves your project decides which of them it may use**, one or
+several. An admin can change that later.
 Don't count on a certain one: the job form shows yours, and not every place below is always
 turned on. If there is only one, it doesn't ask. If there are several, choose
 under **Where it runs**, or with `--provider` in a terminal.
@@ -99,13 +101,15 @@ Check these, in order. Each one stops a job from starting.
    project is *approved*, *pending completion review* or *completion changes requested*.
 2. **No funding hold.** A project approved as *awaiting funding* or *awaiting 3rd party review* can't start compute
    until an admin clears the hold.
-3. **Everyone on the team is verified in Weave.** That's ID verification for every member; anyone under 18 also
+3. **A reviewer or admin has chosen where your jobs run.** That's part of the approval. If it's still missing, the project page says so,
+   and the job form says that your project has nowhere to run jobs yet.
+4. **Everyone on the team is verified in Weave.** That's ID verification for every member; anyone under 18 also
    needs a parent or guardian's consent in Weave, and the guardian joins the verification call. Until then the
    budget is held and nothing starts. The project page and the new-job page list the team, who is verified and who
    isn't yet and why, with a link to Weave's verification page.
-4. **You're on the team.** Only the lead and members who accepted their invitation can queue jobs. Reviewers can see
+5. **You're on the team.** Only the lead and members who accepted their invitation can queue jobs. Reviewers can see
    your jobs, but not their files or output.
-5. **For a box: an SSH key.** Add your public key under **SSH keys** (in the menu under your name, `/account/ssh-keys`). It's the
+6. **For a box: an SSH key.** Add your public key under **SSH keys** (in the menu under your name, `/account/ssh-keys`). It's the
    contents of a `.pub` file, such as `~/.ssh/id_ed25519.pub`. Never paste a private key: Krater refuses it,
    and you should replace a key you've pasted anywhere.
 

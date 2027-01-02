@@ -146,9 +146,13 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
   the job form, in the API (`provider` in the submit body) or with `krater submit --provider`; with only one provider
   the project may use, the form shows no choice and the field may be left out. "Run again", `krater rerun` and job
   files carry it.
-- **Which providers a project may use** (`provider_settings.choices`): every enabled provider, narrowed by the
-  project's own list when an admin set one (`project_compute_settings.allowed_providers`, edited under **Providers**
-  on the project's compute settings page), and by each provider's own `gates(session, weave_client, project)`, which
+- **Which providers a project may use** (`provider_settings.choices`): the enabled ones on the project's own list
+  (`project_compute_settings.allowed_providers`), which the approver of its proposal chooses
+  (`choose_at_approval`; `choose_later` after an approval from Slack) and an admin changes under **Providers** on the project's compute settings page. An approval without a
+  choice leaves the list empty: nowhere (`start_without_choice`). An admin can empty it too, which turns the project off;
+  the audit log tells the two apart (`quilt_events.providers_chosen`). No list at all (null) is a project approved before
+  that choice came in, which may use every enabled provider but the `opt_in` ones. The list is narrowed by each
+  provider's own `gates(session, weave_client, project)`, which
   says why a project may not use it. Submit refuses a provider the project may not use with that reason. Members see
   only the ones it may use (`provider_settings.usable`): on the form, and in `GET /api/v1/projects/{id}/providers`,
   which gives each one's fixed price and longest max runtime.
@@ -254,7 +258,8 @@ It added these to the seam:
   and queues the job again.
 - `ProviderInfo.moves_jobs`: a person may move a running job between its machines ([scheduler.md](scheduler.md#moving-a-job-by-hand)).
   Its client is a `MovingProvider`: it says when an ended machine has really stopped, and which images a machine has.
-- `ProviderInfo.opt_in`: only projects whose own allowed providers name it may use it (`provider_settings.choices`).
+- `ProviderInfo.opt_in`: only projects whose own allowed providers name it may use it (`provider_settings.choices`). It matters only for
+  projects with no list, from before somebody had to choose: a list names every provider that the project may use.
 - `Launch.num_gpus`: the GPUs the job asked for, for a provider that shares a machine between jobs.
 - `ProviderInfo.clusters` and the `ClusterProvider` protocol (2026-12-23): `cluster_machines` lists the machines that a
   whole job could have, with what runs on them, and `create_group` rents several at once or none

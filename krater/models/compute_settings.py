@@ -128,7 +128,8 @@ class ProjectComputeSettings(Base):
     max_machines: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     job_idle_warn_minutes: Mapped[int | None] = mapped_column(sa.Integer, nullable=True)
     # The providers the project's jobs may run on, by name (`krater.services.provider_settings.allowed_for`). `None`:
-    # every enabled provider whose gates the project passes.
+    # every enabled provider whose gates the project passes (a project approved before somebody had to choose). Empty:
+    # nowhere, until a reviewer or admin chooses.
     allowed_providers: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
     # The place of the project's jobs in the queue (`krater.services.queue_priority`). Null: Normal.
     queue_priority: Mapped[int | None] = mapped_column(sa.SmallInteger, nullable=True)
