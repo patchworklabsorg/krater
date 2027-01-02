@@ -93,6 +93,15 @@ RAM isn't priced. `*_rate` is optional and is one instance's price per hour, not
 its summary reads "CPU only, 16 cores × 40h at $0.096/hr ... (Krater's CPU price, $0.006 per core-hour)". Only GPU
 estimates leave `cpu_cores` out. Krater Compute itself still rents GPU machines only.
 
+**Partner compute.** With `partner` among the enabled providers, each estimator asks where the work runs (`*_where`: `rented` or
+`partner`). For `partner` it asks for the machines at once (`*_machines`, 1 to 64: one job on all of them, or several jobs). It's
+priced at hours × machines × `provider_settings.machine_rate` (the admins' price of a machine's hour times the multiplier, the
+same figure that jobs pay): `rate_source: krater_machine_price`, with `rate_microusd` for one machine. `*_basis` and `*_rate` don't
+count, and it's always interruptible. The card stays a real card, each machine's, so nothing that reads a stored estimate takes
+"partner compute" for a GPU. The estimate also has `provider: "partner"`, `machines` and `other_gpu` (the team typed the card's
+name). A rented machine's has none of the three. The form never says which GPUs the partner has, since every member can open it. A
+saved draft keeps its partner estimate after partner compute is turned off.
+
 ## Estimator: Krater's own Vast samples first
 
 Whenever the worker has a Vast key, compute on or off, it samples Vast every hour (`krater.services.price_history`). The

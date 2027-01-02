@@ -305,8 +305,10 @@ The proposal form (`projects/_application.html`) asks, in three parts:
   (a checkbox that starts at no; ticking it asks what would, which submitting then needs. The gallery shows
   open-source work only, so reviewers see this early).
 - **Compute.** *How are you going to use the compute?*, *Where does your training data come from?* (the
-  Submission Criteria ask applicants to name their data sources), then two estimates priced at Vast's current rates: the **proof
-  of concept** and the **finished product**. Each is a card and about how many hours (plus rental type and safety
+  Submission Criteria ask applicants to name their data sources), then two estimates: the **proof
+  of concept** and the **finished product**. Each says where it runs: a rented machine at Vast's current rates, or, where
+  Krater has it, **partner compute**, whose one price for an hour of a machine is multiplied by the machines at once (1 to 64) and
+  the hours, whatever the GPUs. It is only what the team asks for: admins decide which providers a project uses. Each is a card and about how many hours (plus rental type and safety
   margin), and each can be overridden twice over: the team can give its own price per card-hour (also how a card
   Krater has no price for is estimated), and can request a different amount than the estimate. Instead of a card, the
   team can pick **CPU only**: the cores and RAM (GB) of each instance, and how many instances run at once (one
@@ -314,7 +316,8 @@ The proposal form (`projects/_application.html`) asks, in three parts:
   cores × instances × hours × the admins' **CPU price per core-hour** (`/admin/compute`), $0.05 until an admin sets
   one (maintainer decision, Dec 17, 2026). RAM isn't priced. The team can give one instance's price per hour instead. An estimate made before RAM and instances
   were asked is one instance with no RAM given (Krater Compute can't run CPU-only jobs yet either: this only lets
-  a proposal ask for them). Reviewers see the estimate, Krater's own price when the team gave theirs, and the amount requested, flagged
+  a proposal ask for them). Partner compute has no CPU-only machines, rental type or price of
+  the team's own. Reviewers see the estimate, Krater's own price when the team gave theirs, and the amount requested, flagged
   when they differ a lot.
 
 Only the proof of concept is approved at first: its amount is `budget_requested_cents`. The finished product's amount

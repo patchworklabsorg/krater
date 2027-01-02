@@ -105,12 +105,19 @@ Your name and Patchwork ID come from Weave. Then:
 
 - **How are you going to use the compute?** What you'll train or run, and roughly how.
 - **Where does your training data come from?** Name your data sources. The Submission Criteria ask for this.
-- **Two estimates**, each priced at what Vast charges now:
+- **Two estimates** of what it costs:
   - the **proof of concept**: the first step, and **the amount approval funds**;
   - the **finished product**: where the project is heading. This is for reviewers' information only; you'd ask for
     it later with an amendment.
 
-  For each, pick a **card** (a GPU model), **how many**, about how many **hours**, the **rental** type
+  For each, first choose **where it runs**, if the form asks. **A rented machine** is priced by its cards, at what Vast charges
+  now. **Partner compute** has [one price for a whole machine](partner-compute.md#what-it-costs): give the cards in each
+  machine and how many **machines at once**, for one job over several machines or for several jobs at the same time. Krater
+  multiplies them. You only say what suits your project: Krater's admins decide
+  [where its jobs run](compute-jobs.md#where-your-jobs-run). If they choose another place, its prices
+  count, and the same budget may last less long there.
+
+  For a rented machine, pick a **card** (a GPU model), **how many**, about how many **hours**, the **rental** type
   (interruptible is much cheaper and can pause) and a **safety margin**. Krater works out the cost as you fill these
   in and puts it in the amount to request; there's nothing to press. (Without JavaScript, an **Estimate** button does
   it instead; it doesn't save.) You can give your
@@ -188,7 +195,7 @@ Some projects need more than one approval; the project page says how many more i
 The project page shows three numbers:
 
 - **Ceiling:** the total budget granted so far;
-- **Estimated spend:** what your machines have cost, estimated live and corrected hourly from Vast's charges;
+- **Estimated spend:** what your machines have cost, estimated live, and on Vast corrected hourly from its charges;
 - **Remaining:** ceiling minus spend.
 
 What can hold the budget back after approval:

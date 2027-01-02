@@ -14,8 +14,9 @@ half an hour, for a few cents. This guide is the reference for everything after 
 prices work differently there. This guide has the rest.
 
 **Basics:** [The short version](#the-short-version) · [How it works](#how-it-works) ·
+[Where your jobs run](#where-your-jobs-run) ·
 [Before your first job](#before-your-first-job) · [Preparing your image](#preparing-your-image) ·
-[What your command sees](#what-your-command-sees)
+[What your command sees](#what-your-command-sees) · [Short-term and long-term storage](#short-term-and-long-term-storage)
 
 **Running a job:** [On the web](#submitting-a-job-on-the-web) · [Choosing a price](#choosing-a-price) ·
 [Models](#models) · [Inputs](#inputs) · [Data transfer](#data-transfer) · [After you queue it](#after-you-queue-it) ·
@@ -42,13 +43,35 @@ prices work differently there. This guide has the rest.
 
 ## How it works
 
-Krater rents GPU machines from [Vast.ai](https://vast.ai), a marketplace where hosts offer GPUs at their own prices,
-and pays for them from your project's budget. You never need a Vast account or a card: Krater holds the account,
-rents the machine, runs your container on it, and destroys the machine when your job is done.
+You say what to run and on which GPU. Krater finds a machine, runs your software on it, keeps your results, and gives the
+machine back when your job is done. It costs your project's budget. You never need an account or a card anywhere.
 
-Projects that an admin allows can also use **partner compute**: a partner's own GPU machines, while they are idle. It has a
-fixed price and no boxes, and it runs Apptainer instead of Docker. [Its own guide](partner-compute.md) says how to use it.
-What this guide says about bids, outbid machines and Vast doesn't hold there.
+### Where your jobs run
+
+Krater has machines from more than one place. **Its admins decide which of them your project may use**, one or several.
+Don't count on a certain one: the job form shows yours, and not every place below is always
+turned on. If there is only one, it doesn't ask. If there are several, choose
+under **Where it runs**, or with `--provider` in a terminal.
+
+| | Vast (`vast`) | Lambda (`lambda`) | Partner compute (`partner`) |
+| --- | --- | --- | --- |
+| **What it is** | A marketplace: many hosts, each with its own price | A cloud with large GPUs | A partner's own machines, while they are idle |
+| **Price of an hour** | You choose the most you'll pay | Fixed for each kind of machine. You choose the most you'll pay | One price for any machine. Nothing to choose |
+| **Internet traffic** | **Billed for each GB**, in and out | **Free** | **Free** |
+| **The machine's disk** | Billed by its size | Included | Included |
+| **Can the machine be taken away?** | Interruptible ones yes, on-demand ones no | No, only on demand | Yes, at any time |
+| **Your software** | A Docker image or a folder of code | A Docker image or a folder of code | A [definition file](#definition-files) |
+| **Boxes** | Yes | No | No |
+| **One job on several machines** | No | No | Yes, where an admin turned it on |
+
+A project can also get **Azure** (`azure`), for jobs that need no GPU. Traffic into its machines is free there, and traffic
+out is billed.
+
+- **What this guide says about bids and being outbid is about Vast.** The other places have no bids.
+- **For partner compute**, start with [its own guide](partner-compute.md).
+- **On Lambda**, a job runs only on demand: `krater submit ... --provider lambda --on-demand --limit 1.50` takes a machine that
+  costs $1.50 an hour or less.
+- **Need another place?** Ask in your project's Slack channel, and say what your job needs.
 
 There are two kinds of work:
 
@@ -61,9 +84,9 @@ There are two kinds of work:
 
 Machines are either **interruptible** or **on demand**:
 
-- **Interruptible** machines are rented by bidding. They're usually much cheaper, but someone who bids more can take
-  the GPU, which **pauses** your machine. Krater then raises your bid, waits, or moves your job to another machine,
-  depending on how you priced it.
+- **Interruptible** machines are cheaper, but can be taken from you while your job runs. On Vast you rent them by bidding, and
+  someone who bids more **pauses** your machine. Krater then raises your bid, waits, or moves your job to another machine,
+  depending on how you priced it. Partner machines are always interruptible: the partner can need one back.
 - **On demand** machines cost more, but nobody can take them from you.
 
 A machine is one host with 1 to 8 GPUs. A job runs on one, unless Krater allows [several](#several-machines).
@@ -145,7 +168,7 @@ Things to know:
   there is one: update those when you build the image again. Patchwork can later decide that they stop jobs too.
 - **Pin a version.** Use a tag such as `ghcr.io/you/train:v3`, not `latest`. The job page shows the exact digest each
   machine ran, so you can tell later which build a result came from.
-- **Big images cost time and money.** Every new machine pulls the whole image, and data into the machine is billed
+- **Big images cost time, and on Vast money.** Every new machine pulls the whole image, and Vast bills data into the machine
   (see [Data transfer](#data-transfer)). A 15 GB image pulled on every move adds up.
 - **Non-root images work.** If your image's user can't create `/krater/...`, Krater uses `/tmp/krater/...` instead,
   and the environment variables point there.
@@ -370,6 +393,39 @@ Krater sets these environment variables for your command:
 By default the directories are `/krater/checkpoints` and `/krater/outputs` (or `/tmp/krater/...` for a non-root
 image). Always read the variables rather than hard-coding a path.
 
+### Short-term and long-term storage
+
+There are two kinds of storage. **Most lost work comes from mixing them up.**
+
+| | **The machine's disk** (short-term) | **Project storage** (long-term) |
+| --- | --- | --- |
+| **Where** | In the machine that runs your job | In Krater |
+| **How long** | **Until the job ends or moves to another machine. Then it's gone** | Until you delete it, or [30 days after the project ends](#how-long-files-are-kept) |
+| **How much** | What you ask for with `--disk`: 32 GB by default, for each job | 50 GB for all your project's jobs together, unless an admin set another |
+| **What's there** | Everything your program reads and writes: `/krater`, `/tmp`, and the copies of your model and inputs | [Inputs](#inputs), uploaded checkpoints, uploaded outputs, logs, and workspaces of boxes |
+| **Who sees it** | Only your job | Your team, on the web and with `krater download` |
+
+Your program never writes to project storage itself. It writes to the disk, and **Krater uploads two folders** from there,
+and the log of what your program prints:
+
+| Folder on the disk | When Krater uploads it | If the machine is lost before that |
+| --- | --- | --- |
+| `$KRATER_CHECKPOINT_DIR` | Every 10 minutes, or as often as you set, and when your command ends | You lose what is newer than the last upload |
+| `$KRATER_OUTPUT_DIR` | **Only when your command ends**, or is stopped at a limit | **You lose all of it** |
+| Anywhere else, such as `/tmp` | Never | You lose it. You also lose it when all goes well |
+
+So:
+
+- **Results that take hours to make** go into the checkpoint folder as they are made, and into the output folder at the end.
+- **Ask for enough disk.** `--disk` must hold your model, your inputs, your checkpoints, your outputs and your temporary files
+  at the same time. On Vast and Lambda it must hold the Docker image too.
+- **Keep project storage free.** When it's full, uploads fail. Delete old checkpoints in your program, and finished jobs' files
+  [on their pages](#how-long-files-are-kept).
+
+**`$KRATER_SHARED_DIR` is neither.** Some machines have this folder, and it stays there after your job. But it's a cache:
+Krater may empty it, and your next job may get a machine that doesn't have it. Use it only for files that you can download
+again.
+
 ### Checkpoints: why they matter
 
 Your command can stop part-way through, for reasons that aren't its fault:
@@ -394,12 +450,12 @@ Rules for checkpoints:
 
 - **Write each checkpoint under a temporary name, then rename it.** Krater skips files ending in `.tmp` or
   `.partial`, so it never uploads a half-written one. A rename is atomic, so the finished file appears all at once.
-- **Keep only what you need.** Your project has a storage quota (50 GB unless an admin set another) shared by all its
-  jobs' checkpoints and outputs. Overwrite `latest.pt` rather than keeping every step.
+- **Keep only what you need.** Uploaded checkpoints fill your project's [long-term storage](#short-term-and-long-term-storage),
+  which has a quota (50 GB unless an admin set another) for all its jobs' checkpoints and outputs. Overwrite `latest.pt` rather than keeping every step.
 - **Save often; upload as often as the work is worth.** Saving into the folder is free, and an outbid machine keeps
   its disk: if it comes back, your command starts again with the newest files you saved. Only a move to another
   machine loses work, back to the last *upload*. Uploads happen every 10 minutes unless you set **Upload checkpoints
-  every** (1 to 60 minutes; `--checkpoint-upload` in the CLI). Each upload sends every changed file whole and is billed
+  every** (1 to 60 minutes; `--checkpoint-upload` in the CLI). Each upload sends every changed file whole. On Vast it is billed
   as data out, so a 1 GB checkpoint every 2 minutes is 30 GB an hour: at a typical host's few dollars per TB that's
   cents, at the $20 per TB Krater allows it's $0.60 an hour. Save every few minutes, and upload more often only when
   your checkpoints are small or your GPU time is dear.
@@ -506,7 +562,7 @@ runs** is the first question.
 | **Or any GPU with at least (GB of memory)** | Instead of models: any GPU with that much memory (1 to 256 GB). Useful when memory is what matters, such as "anything with 24 GB" |
 | **GPUs** | 1 to 8, all on one machine. Your code must use them itself (for example with `torchrun --nproc_per_node=N`) |
 | **Machines** (under *What to run*) | Only where a job may have several: [how that works](#several-machines) |
-| **Disk (GB)** | 8 to 2,000; 32 by default. It has to hold the image, your data, checkpoints and outputs. Disk is billed by the hour, so don't ask for far more than you need |
+| **Disk (GB)** | 8 to 2,000; 32 by default. This is the [short-term disk](#short-term-and-long-term-storage): it has to hold the model, your data, checkpoints, outputs and temporary files, and on Vast and Lambda the image. Vast bills it by the hour, and more machines can run a job that asks for less |
 
 Choose GPU models or a minimum memory: one of the two is required.
 
@@ -524,7 +580,10 @@ Open **Inputs, checkpoints and data transfer** for these. All are optional:
 nothing else to pay, and the price is the same whether the job uses one of the machine's GPUs or all of them. It counts
 against your budget like any other.
 
-Elsewhere, see [Choosing a price](#choosing-a-price). In short, choose an order type and fill in:
+**Lambda** has a fixed price for each kind of machine, with its disk and all data in it. There is no bidding: untick
+**Interruptible**, and give the most you'll pay for an hour.
+
+For Vast, see [Choosing a price](#choosing-a-price). In short, choose an order type and fill in:
 
 | Field | What it does |
 | --- | --- |
@@ -565,8 +624,9 @@ To see the price first, choose **Estimate the cost**: the form comes back filled
 nothing queued. It shows:
 
 - **Up to**: your max price for the max runtime, the most the machine can cost. Most jobs finish sooner and cost less.
-- **Data**: your data estimate at the transfer price cap, the most that data can cost.
-- **Recent prices** for the GPUs you named (not for "any GPU with this much memory"): the cheapest and typical full
+- **Data**, where it is billed: your data estimate at the transfer price cap, the most that data can cost. Lambda and partner
+  compute bill none.
+- **Recent prices**, on Vast, for the GPUs you named (not for "any GPU with this much memory"): the cheapest and typical full
   hourly price over the last day. If even the cheapest is above your max price, expect the job to wait.
 - **Right now on Vast**: Krater searches Vast for this exact job (its GPUs, count, disk, and interruptible or on
   demand) and shows the cheapest offer that fits, at what Krater would pay, a few seconds after the page loads. It's
@@ -598,6 +658,9 @@ On partner compute Krater knows every machine, so it can tell you before you que
   `krater show`. You don't have to wait for the download to find out.
 
 ## Choosing a price
+
+This is for Vast, where prices move all the time. Partner compute has one price, and Lambda one for each kind of machine
+([where your jobs run](#where-your-jobs-run)).
 
 ### Look at the market first
 
@@ -660,7 +723,16 @@ After **Wait at most**, the job does what you chose under **Then**:
 
 ## Data transfer
 
-Vast bills each GB into and out of a machine at the host's own price, **on top of** the hourly price. Data in
+What data costs depends on where your job runs:
+
+| Where | Data into the machine | Data out of it |
+| --- | --- | --- |
+| Lambda | Free | Free |
+| Partner compute | Free, but all jobs there share one line to the internet: [bring large files through Krater](partner-compute.md#4-bring-your-model-and-data) | Free |
+| Azure | Free | Billed |
+| Vast | **Billed** | **Billed** |
+
+**The rest of this section is about Vast.** It bills each GB at the host's own price, **on top of** the hourly price. Data in
 includes the image pull and the checkpoints Krater restores, again on every move. Data out includes checkpoints,
 outputs and anything your code uploads elsewhere.
 
@@ -742,7 +814,7 @@ Write the name exactly as your job will, with the same files after the colon. Mo
 - **It's read-only** on some machines. A program that changes the model writes the new one to `$KRATER_OUTPUT_DIR`.
 - **Size.** Krater refuses a model that is too large to store, and says how large it may be. Models that no job used for
   the longest time make room for new ones, and come again when a job needs them.
-- **Data transfer.** The model counts as data into the machine, as inputs do. It doesn't count towards your project's
+- **Data transfer.** On Vast the model counts as data into the machine, as inputs do. It doesn't count towards your project's
   storage quota, unless it's in your inputs.
 
 For one model over several machines, see [Several machines](#several-machines).
@@ -767,7 +839,8 @@ one per line). The runner copies them into `$KRATER_INPUT_DIR` before your comma
 `$KRATER_INPUT_DIR/data/train.csv` is there from the first line. If they can't be copied (deleted since you queued
 it, say) the job fails to start instead of running without them. A name that doesn't exist is refused when you queue.
 
-Inputs count toward the project's storage quota. Their size counts as data into the machine: in the estimate, when
+Inputs are in [long-term storage](#short-term-and-long-term-storage) and count toward the project's quota. Each job gets a copy
+on its machine's disk. On Vast, their size also counts as data into the machine: in the estimate, when
 choosing a host, and in the budget hold, without adding it to `--data-in`. They come from Krater's storage, so the
 download is as fast as the host's link allows. Partner machines keep files of 64 MB and more for your project's next job
 there. The job gets a copy, so it can change its inputs.
@@ -1224,7 +1297,7 @@ job is its name or the start of its id. If that matches more than one, the CLI l
 | Option | Meaning |
 | --- | --- |
 | `--name`, `--image` | Required (`--image` not with `--code`, `--definition` or `--sif`) |
-| `--provider NAME` | Where it runs, if your project can use more than one place: `vast`, or `partner` for [partner compute](partner-compute.md) |
+| `--provider NAME` | Where it runs, if your project can use [more than one place](#where-your-jobs-run): `vast`, `lambda`, `azure` or `partner` |
 | `--definition VERSION` | On partner compute: run the project's own [definition file](#definition-files) instead of an image |
 | `--sif NAME` | On partner compute: run a [SIF file that your team uploaded](#uploaded-sifs) instead of an image |
 | `--code FOLDER` | Send this folder of code and run the command inside it, on Krater's PyTorch image ([how](#no-image-send-a-folder-of-code)) |
@@ -1726,9 +1799,9 @@ answer so far as a checkpoint, as above: after a loss, the job reads it again an
 
 ## Your budget and compute
 
-- **Spend** is what Krater's machines have cost so far: the GPU while it runs, the disk from the moment it's rented,
-  the image pull, and data transfer as the machine reports it. It's estimated live and corrected every hour from
-  Vast's own charges. The project page shows
+- **Spend** is what Krater's machines have cost so far. On Vast that is the GPU while it runs, the disk from the moment it's
+  rented, the image pull, and data transfer as the machine reports it, estimated live and corrected every hour from
+  Vast's own charges. On Lambda and partner compute it is the hours of the machine and nothing else. The project page shows
   spend and what's left.
 - **A job needs at least an hour of budget to start**, and then holds the cost of its max runtime (or whatever is
   left) while it runs, so two jobs can't spend the same dollars. A short max runtime holds less.
@@ -1767,6 +1840,8 @@ answer so far as a checkpoint, as above: after a loss, the job reads it again an
 | Checkpoint missing after a move | It was written after the last upload (every 10 minutes), or under a name ending in `.tmp`. Save more often, then rename |
 | Box won't resume | Its old machine's GPU is taken. Use **Start it elsewhere from the saved workspace** |
 | `ssh: Permission denied (publickey)` | Your key isn't on the box. Add it under **SSH keys**: a running box picks up key changes within a few minutes. Check you're connecting as `root` with the matching private key |
+| A result is gone after the job ended | It was only on the machine's disk. Write it to `$KRATER_OUTPUT_DIR`, or to `$KRATER_CHECKPOINT_DIR` while the job runs: [the two kinds of storage](#short-term-and-long-term-storage) |
+| Stopped: "its files take ... GB, and it asked for ... GB of disk" | The machine's disk was too small for what the job wrote. Ask for more with `--disk`, or delete temporary files and old checkpoints as you go |
 | Packages gone after a box restart | Only `/workspace` is kept. Install into `/workspace` or into your image |
 | A stopped box is still spending | Its disk bills until it's resumed or destroyed. End it to stop that now (its workspace stays), or let Krater destroy it after 24 hours |
 | My old box's files are gone | Its workspace keeps them: continue it in a new box (**Workspace** on the form, or `--workspace`), or download it from **Stored files**. A box that ended before 18 November 2026 kept its last save too |
@@ -1785,13 +1860,13 @@ Admins can change the defaults per project.
 | --- | --- |
 | GPUs per machine | 1 to 8 |
 | Machines per job | 1. On partner compute, as many as an admin allows ([several machines](#several-machines)) |
-| Disk | 8 to 2,000 GB; 32 by default |
+| Disk of a machine ([short-term](#short-term-and-long-term-storage)) | 8 to 2,000 GB; 32 by default |
 | GPU memory filter | 1 to 256 GB |
 | Command | Up to 2,000 characters |
 | Wait for a price | Up to 7 days; 12 hours by default |
 | Max runtime | Up to 30 days on partner compute, 7 days elsewhere; 8 hours by default |
 | Hourly cap per machine | $5 by default |
-| Data transfer price cap | $20 per TB each way by default |
+| Data transfer price cap, where data is billed | $20 per TB each way by default |
 | Data transfer warning | 10% of the budget by default |
 | Outbid: raise the bid after | 5 minutes by default |
 | Outbid: move after (target and max) | 30 minutes by default |
@@ -1800,7 +1875,7 @@ Admins can change the defaults per project.
 | Machine never starts | Failed after 30 minutes, or 3 bad hosts. On partner compute: 3 hours for the download, then one more try, or 4 attempts in a row |
 | Runner silent | Failed after 30 minutes by default. A partner machine that is silent for 5 minutes is lost, and the job moves |
 | Machine stops itself without Krater | After 3 hours by default. Not on partner compute |
-| Storage quota (checkpoints and outputs) | 50 GB per project by default |
+| Project storage ([long-term](#short-term-and-long-term-storage)) | 50 GB per project by default, for inputs, checkpoints, outputs, logs and workspaces |
 | Log kept per attempt | 16 MB |
 | Checkpoint upload | Every 10 minutes and at exit |
 | Download links | 15 minutes |
