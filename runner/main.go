@@ -428,6 +428,8 @@ func run(whole context.Context, cfg Config, api *API, storageHTTP *http.Client, 
 	}
 	if info.Cluster != nil {
 		checkpoints.Steps, checkpoints.Later = true, info.Cluster.Fetches
+	} else if info.FreesCheckpoints {
+		checkpoints.Rotation = &rotation{}
 	}
 	outputs := NewSyncer(api, "outputs", cfg.OutputDir, storageHTTP)
 	outputs.Files = cfg.Files
@@ -1201,7 +1203,7 @@ func syncLoop(ctx context.Context, s *Syncer, every time.Duration) {
 var syncAgain = time.Minute
 
 func pushOnce(ctx context.Context, s *Syncer) error {
-	n, err := s.Push(ctx)
+	n, err := s.PushTimed(ctx)
 	switch {
 	case s.Area == "logs" && errors.As(err, new(*noConnection)): // the line's own words are enough
 	case err != nil && ctx.Err() == nil:

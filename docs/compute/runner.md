@@ -763,6 +763,24 @@ reaches a running box within about six minutes. An older runner reads its keys o
 then. A batch job has no sshd. On partner compute, where shells are on, the member who queued it or
 an admin with a reason can open [a shell in it](shell.md). Elsewhere an admin reads its logs and files on the job page.
 
+### Checkpoints that the job deleted
+
+A job on one machine that keeps its newest few numbered checkpoints (`save_total_limit`) would fill the project's storage
+with the ones it deleted. So since Jan 2, 2027 the runner deletes their stored copies (`runner/rotate.go`). The stored copy is
+the only backup, and many programs delete the old checkpoint before they write the new one. A stored file goes only when:
+
+- this runner had it on the disk, and it was gone at two timed pushes in a row;
+- a file or folder with the same name but for its numbers is there and newer, and all of it was stored by the earlier of the
+  two pushes and hasn't changed since;
+- the whole checkpoint folder could be looked at, and no link or file took the place of a folder;
+- the command is still running: only the timer's push (`Syncer.PushTimed`) deletes, never the last one or a save that Krater
+  asked for.
+
+The runner does this only when the answer to `/start` has `frees_checkpoints`, as an older Krater refuses the delete. Krater
+refuses it from a machine whose job has ended or has a newer attempt (`runner_api.delete_files`). It also leaves a file whose
+name the job that this one started from has too (`--checkpoints-from`): the next attempt would get that older file instead. No
+other job reads these files meanwhile, since `--checkpoints-from` and `job:ID/` inputs take only finished jobs.
+
 ## What a member's job sees
 
 | Variable | Meaning |
@@ -815,8 +833,9 @@ project's files for up to 10 minutes (`krater/compute/stored_usage.py`): uploads
 reservations, so a project can't go over, and files deleted elsewhere stay counted until the next listing. Checked against SeaweedFS 4.47 on
 2026-10-11: a body of the signed size gets 200, a bigger or smaller one 403, for single PUTs and parts alike.
 Unfinished multipart uploads are aborted hourly once their job has ended (SeaweedFS lists no start time, so age
-alone can't decide). A machine can delete stored files only from its own box's workspace, while the box isn't finished, and a
-cluster's machine its own `step-<number>/` checkpoints ([clusters.md](clusters.md)); never other checkpoints, outputs,
+alone can't decide). A machine can delete stored files only from its own box's workspace, while the box isn't finished, a
+cluster's machine its own `step-<number>/` checkpoints ([clusters.md](clusters.md)), and the newest machine of an unfinished job
+on one machine that job's checkpoints ([above](#checkpoints-that-the-job-deleted)); never another job's checkpoints, outputs,
 logs or the project's inputs. The organization's Vast key never reaches a machine.
 
 ## Tests

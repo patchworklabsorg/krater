@@ -425,8 +425,8 @@ So:
 - **Results that take hours to make** go into the checkpoint folder as they are made, and into the output folder at the end.
 - **Ask for enough disk.** `--disk` must hold your model, your inputs, your checkpoints, your outputs and your temporary files
   at the same time. On Vast and Lambda it must hold the Docker image too.
-- **Keep project storage free.** When it's full, uploads fail. In a job on one machine, **write each checkpoint over the last one**
-  (`latest.pt`): Krater keeps every file that it uploaded, also when your program deletes its own copy. Delete finished jobs' files
+- **Keep project storage free.** When it's full, uploads fail. **Write each checkpoint over the last one** (`latest.pt`), or
+  number them and [delete old ones in your program](#deleting-old-checkpoints). Delete finished jobs' files
   [on their pages](#deleting-a-jobs-files).
 
 **`$KRATER_SHARED_DIR` is neither.** Some machines have this folder, and it stays there after your job. But it's a cache:
@@ -499,9 +499,18 @@ torch.save(model.state_dict(), os.path.join(out_dir, "model.pt"))
 
 With Hugging Face `Trainer`, point `output_dir` at `$KRATER_CHECKPOINT_DIR`, set `save_total_limit=1` or `2`, and
 pass `resume_from_checkpoint=True` when `KRATER_RESUMED` is `1`. Save the final model to `$KRATER_OUTPUT_DIR`.
-**`save_total_limit` cleans up only the machine's disk.** Each `checkpoint-<step>` that Krater uploaded stays in your project's
-storage until the job has ended and you delete it. So save seldom enough that all of them fit (50 GB for the whole project,
-unless an admin set another).
+
+#### Deleting old checkpoints
+
+When your program deletes a numbered checkpoint, such as `checkpoint-100/` or `ckpt_100.pt`, Krater deletes its stored copy too.
+That's what `save_total_limit` and similar settings of other libraries do. The stored copy is your only backup, so Krater is
+careful:
+
+- A newer checkpoint with the same name but another number must be stored completely, such as `checkpoint-300/`.
+- It takes up to two uploads (20 minutes by default) after the newer one is stored. So leave room for two or three checkpoints
+  more than you keep.
+- A checkpoint that you delete just before the job ends can stay in storage.
+- Files with no number in their name stay stored, such as `best.pt`, and so does everything if you empty the whole folder.
 
 If a running job on an interruptible machine hasn't stored a checkpoint for two upload intervals (plus five minutes
 before the first one), Krater posts once per attempt in the project's Slack channel, mentioning whoever submitted
@@ -1070,8 +1079,8 @@ job uses). A job that reads what they delete fails, and a running job may lose i
 
 A job that started from another one's checkpoints stored only what it changed. So if you delete the first job's
 checkpoints, a job that later starts from the second one gets only the second one's part. The job's page says when
-that is so. On a job on one machine, deleting a file inside the running job doesn't free storage: the stored copy
-stays until you delete it here.
+that is so. While a job runs, [deleting an old checkpoint in your program](#deleting-old-checkpoints) frees its stored
+copy.
 
 #### After the project ends
 

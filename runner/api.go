@@ -53,6 +53,8 @@ type StartInfo struct {
 	Inputs bool `json:"inputs"`
 	// A smoke test: set KRATER_SMOKE=1 and stop the command after this many seconds (0: an ordinary job).
 	SmokeSeconds int `json:"smoke_seconds"`
+	// Krater lets this machine delete the job's stored checkpoints that it replaced (rotate.go); false from an older one.
+	FreesCheckpoints bool `json:"frees_checkpoints"`
 	// What to do when the job is done (nil from an older Krater: wait, as before).
 	Lifecycle *Lifecycle `json:"lifecycle"`
 	// One of the machines of a cluster job (cluster.go); nil: the job has one machine.
@@ -373,7 +375,7 @@ func (a *API) CompleteUpload(ctx context.Context, area, name, uploadID string, e
 	return a.post(ctx, "/files/"+area+"/complete", body, nil)
 }
 
-// Delete removes stored files of an area (Krater allows it for a box's workspace only).
+// Delete removes stored files of an area. Krater allows it for a box's workspace and a job's own checkpoints only.
 func (a *API) Delete(ctx context.Context, area string, names []string) error {
 	return a.post(ctx, "/files/"+area+"/delete", map[string]any{"names": names}, nil)
 }

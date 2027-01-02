@@ -49,6 +49,8 @@ type Syncer struct {
 	// Steps: this is a cluster's machine, whose checkpoints are folders step-<n>. One that the job deleted here, when a
 	// later one is stored, goes from storage too: with a folder for each step nothing is ever written over.
 	Steps bool
+	// Rotation, when set, frees the stored copies of numbered checkpoints that the job deleted here (rotate.go).
+	Rotation *rotation
 	// Later: Restore only learns which step folders are stored. One of the cluster's machines may have a newer step, and
 	// what this machine needs it gets when all of them know that (RestoreSteps).
 	Later bool
@@ -389,6 +391,11 @@ func parallel(n int, fn func(i int)) {
 func (s *Syncer) Push(ctx context.Context) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.push(ctx)
+}
+
+// push is Push for a caller that holds mu.
+func (s *Syncer) push(ctx context.Context) (int, error) {
 	if s.Manifest {
 		return s.pushWorkspace(ctx)
 	}
@@ -397,6 +404,7 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 	still := map[string]fileStamp{}    // of `uploaded`, what is still there
 	here := map[int64]bool{}           // the steps with files here: true when its DONE is stored as it is now
 	finished := map[string]fileStamp{} // the DONE of each step
+	seen := map[string]fileStamp{}     // with Rotation: everything here but folders
 	walkErr := s.files().WalkDir(s.Dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -404,11 +412,7 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 			}
 			return err
 		}
-		if d.IsDir() || !d.Type().IsRegular() {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
+		if d.IsDir() {
 			return nil
 		}
 		rel, err := filepath.Rel(s.Dir, path)
@@ -416,11 +420,24 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 			return nil
 		}
 		name := filepath.ToSlash(rel)
+		if s.Rotation != nil {
+			seen[name] = unsettled
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
 		if isPartial(name) {
 			// Still being written (the usual pattern: write to a temporary name, then rename).
 			return nil
 		}
 		stamp := stampOf(info)
+		if s.Rotation != nil {
+			seen[name] = stamp
+		}
 		n, file, ofStep := stepOf(name)
 		if ofStep {
 			here[n] = here[n]
@@ -449,6 +466,9 @@ func (s *Syncer) Push(ctx context.Context) (int, error) {
 				}
 			}
 		}
+	}
+	if s.Rotation != nil {
+		s.Rotation.saw(seen, s.uploaded, walkErr == nil)
 	}
 	if walkErr != nil && !errors.Is(walkErr, errPartWalked) {
 		return 0, walkErr

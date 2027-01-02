@@ -55,8 +55,8 @@ torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "s
 os.replace(latest + ".tmp", latest)
 ```
 
-Your project has a storage quota (50 GB unless an admin set another), and Krater keeps every checkpoint file it
-uploaded, also when your program deletes its own copy. So write each checkpoint over the last one, as above.
+Your project has a storage quota (50 GB unless an admin set another), so write each checkpoint over the
+last one, as above. Or number them and [delete old ones in your program](compute-jobs.md#deleting-old-checkpoints).
 
 ## Secrets
 
