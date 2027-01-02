@@ -156,6 +156,8 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
   out the fields that don't count. Without the script the whole form still works: `_follow_provider` ignores them.
 - **A fixed price** (`ProviderInfo.machine_hour_microusd`, which admins can change) is for an hour of a machine.
   `compute_jobs.prepare` sets it as the job's target and max, and the provider's offers ask the same.
+- **Who bills data** (`ProviderInfo.bills_data`): no provider with `free_data` (Lambda) or a fixed price for a machine. For them the
+  form asks for no data estimate, `job_costs.estimate` adds no data, and nobody is asked to confirm what the transfer costs.
 - `ProviderInfo.display_title(session, project)`, when set, is what members on that project call the provider
   (`title_for`); `title` is what admins see.
 

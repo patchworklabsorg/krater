@@ -1342,7 +1342,7 @@ queues nothing.
 
 | Command | What it does |
 | --- | --- |
-| `krater show <job>` | State, machine and recent events. `--json` also has the id of each machine of a job on several |
+| `krater show <job>` | State, machine and recent events. `krater --json show <job>` also has the id of each machine of a job on several |
 | `krater projects` | Your projects |
 | `krater run` | Tries a job in Docker [on your own computer](#trying-it-before-paying). It can't run a definition file: give the same Docker image with `--image` |
 | `krater models list\|fetch\|cancel <project> [NAME]` | The [models](#models) that Krater has or fetches for you |
@@ -1369,7 +1369,7 @@ queues nothing.
 | `krater secrets list\|set\|rm <project> [NAME]` | Project secrets |
 | `krater whoami`, `krater logout` | Who you're signed in as; sign out |
 
-Every command takes `--json` for scripts. More detail is in [compute/cli.md](../compute/cli.md).
+Every command takes `--json` for scripts, before its name: `krater --json jobs`. More detail is in [compute/cli.md](../compute/cli.md).
 
 ## Recipes
 
@@ -1720,8 +1720,8 @@ The job's page has a table of its machines. Choose one to see its output, use an
 the end of each machine's output on one page. The example's result is on machine
 1: `krater download two-test results/ --only outputs`. When the whole job has ended, your next job can also use the result
 without a download: `--input job:<its id>/outputs/` ([more about this](#files-of-another-job)). **The id that `krater submit` prints
-is machine 1's**, so a script can use it. The other machines have ids of their own: see their pages, or `krater show <job>
---json` under `cluster`.
+is machine 1's**, so a script can use it. The other machines have ids of their own: see their pages, or `krater --json
+show <job>` under `cluster`.
 
 `krater logs`, `krater download` and `krater delete-files` are about machine 1 too, unless you add `--machine 2`.
 
@@ -1753,6 +1753,8 @@ a server that never ends by itself is fine on any machine but the first.
 | `KRATER_RESUME_STEP` | The newest step of which every machine has, or can get, its finished checkpoint. Not set when there is none |
 
 For `torchrun` it also sets `PET_NNODES`, `PET_NODE_RANK`, `PET_NPROC_PER_NODE`, `PET_MASTER_ADDR` and `PET_MASTER_PORT`.
+`PET_NPROC_PER_NODE` is the word `auto`, not a number. A program that needs the number of GPUs must count them, for example with
+`torch.cuda.device_count()`.
 An option that you give, or a variable that your job sets, comes first. If each machine should run a `torchrun` of its own
 that doesn't know the others, give it `--nnodes 1`.
 
