@@ -78,6 +78,7 @@ def pricing_index(
             "show_history": settings.compute_on
             or db_session.scalar(sa.select(sa.exists().where(GpuPriceSample.id.is_not(None)))),
             "cap_cents": settings.compute_max_hourly_cost_cents,
+            "partner_price": estimator_form.partner_option(db_session)["price"],
         },
     )
 
@@ -96,6 +97,8 @@ def estimate(
     estimator_cpu_cores: Annotated[str, Form()] = "",
     estimator_cpu_memory_gb: Annotated[str, Form()] = "",
     estimator_cpu_instances: Annotated[str, Form()] = "",
+    estimator_where: Annotated[str, Form()] = "",
+    estimator_machines: Annotated[str, Form()] = "",
 ):
     """JSON estimate for the application form's compute estimators
     (`krater/web/static/js/budget-estimator.js`). Signed-in members only, like every other draft-form
@@ -116,6 +119,8 @@ def estimate(
             estimator_cpu_cores=estimator_cpu_cores,
             estimator_cpu_memory_gb=estimator_cpu_memory_gb,
             estimator_cpu_instances=estimator_cpu_instances,
+            estimator_where=estimator_where,
+            estimator_machines=estimator_machines,
         )
     except ValidationFailed as exc:
         return JSONResponse({"errors": exc.errors}, status_code=422)

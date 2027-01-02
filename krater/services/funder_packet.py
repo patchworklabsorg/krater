@@ -128,6 +128,8 @@ class GpuEstimate:
     cpu_cores: int | None = None
     memory_gb: float | None = None
     instances: int = 1
+    #: Partner compute: how many machines at once, with `count` GPUs each.
+    machines: int = 1
 
     @property
     def core_hours(self) -> float:
@@ -141,7 +143,11 @@ class GpuEstimate:
         if self.cpu_cores:
             shape = pricing.cpu_shape_text(self.cpu_cores, self.memory_gb, self.instances)
             return f"CPU only, {shape} for {_hours(self.hours)} ({_count(self.core_hours)} core-hours), {kind}"
-        return f"{self.count}× {self.name} for {_hours(self.hours)} ({self.count * self.hours:g} GPU-hours), {kind}"
+        gpu_hours = self.machines * self.count * self.hours
+        shape = f"{self.count}× {self.name}"
+        if self.machines > 1:
+            shape = pricing.machines_text(self.machines, self.count, self.name)
+        return f"{shape} for {_hours(self.hours)} ({gpu_hours:g} GPU-hours), {kind}"
 
 
 def _count(value: float) -> str:
@@ -372,6 +378,7 @@ def _gpu(estimate: dict | None, ask: dict | None = None) -> GpuEstimate | None:
         cpu_cores=int(ask["cpu_cores"]) if ask.get("cpu_cores") else None,
         memory_gb=float(ask["memory_gb"]) if ask.get("cpu_cores") and ask.get("memory_gb") else None,
         instances=int(ask.get("instances") or 1) if ask.get("cpu_cores") else 1,
+        machines=int(ask.get("machines") or 1) if compute_requests.is_partner(ask) else 1,
     )
 
 

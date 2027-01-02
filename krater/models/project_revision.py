@@ -166,7 +166,18 @@ class ProjectRevision(UUIDPrimaryKeyMixin, CreatedAtMixin, Base):
 
 #: What a team chooses in an estimate, as opposed to the prices Krater works out: an admin may change these. A
 #: CPU-only estimate (`cpu_cores` set) asks for `instances` of `cpu_cores` cores and `memory_gb` GB of RAM each.
-ASK_KEYS = ("accelerator_name", "accelerator_count", "cpu_cores", "memory_gb", "instances", "hours")
+#: One for partner compute (`provider` "partner") asks for `machines` machines at once, each with `accelerator_count`
+#: GPUs.
+ASK_KEYS = (
+    "accelerator_name",
+    "accelerator_count",
+    "cpu_cores",
+    "memory_gb",
+    "instances",
+    "provider",
+    "machines",
+    "hours",
+)
 
 
 def team_ask(estimate: dict | None) -> dict | None:

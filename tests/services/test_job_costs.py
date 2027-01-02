@@ -187,3 +187,19 @@ def test_the_job_ended_notice_splits_the_cost(db_session: Session, member: Actor
 
     (message,) = slack_client.messages.values()
     assert "It cost about $3.50 (GPU $3.00, disk $0.10, data $0.40)" in message["blocks"][0]["text"]["text"]
+
+
+def test_lambda_bills_no_data_and_has_no_vast_prices(db_session) -> None:
+    _sample(db_session, at=NOW - timedelta(hours=1), low=200_000, median=300_000, rental="ondemand")
+    asks = {"data_in_gb": 500, "data_out_gb": 100, "interruptible": False}
+
+    on_vast = job_costs.estimate(
+        db_session, _spec(provider="vast", **asks), transfer_cap_microusd_per_gb=CAP, now=NOW, inputs_bytes=10**12
+    )
+    on_lambda = job_costs.estimate(
+        db_session, _spec(provider="lambda", **asks), transfer_cap_microusd_per_gb=CAP, now=NOW, inputs_bytes=10**12
+    )
+
+    assert on_vast.data_cents == 3_200 and on_vast.market is not None
+    assert on_lambda.data_cents == 0 and on_lambda.market is None
+    assert on_lambda.total_up_to_cents == 400

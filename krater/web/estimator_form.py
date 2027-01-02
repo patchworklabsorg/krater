@@ -25,12 +25,16 @@ from krater.services.errors import ValidationFailed
 OTHER_GPU = "other"
 #: The `<select>` value for a machine with no GPU: the team gives its cores, priced at Krater's price per core-hour.
 CPU_ONLY = "cpu"
+#: The "Where it runs" values: a rented machine, priced by its cards, or partner compute, priced by the machine.
+RENTED, PARTNER = "rented", pricing.PARTNER
 # Far above any real proposal; they keep nonsense like "1e308" out of the arithmetic.
 MAX_ESTIMATE_HOURS = 100_000
 MAX_MARGIN_PERCENT = 1000
 #: The posted fields of one estimator, without its prefix (`estimator_` on the JSON endpoint, `poc_`/`full_` on the
 #: application form).
 FIELDS = (
+    "where",
+    "machines",
     "gpu",
     "gpu_other",
     "gpu_count",
@@ -74,6 +78,17 @@ def cpu_core_price_text(session: Session) -> str | None:
     return None if microusd is None else _dollars_text(microusd)
 
 
+def partner_option(session: Session) -> dict[str, str | int | None]:
+    """What the form says of partner compute: its price for an hour of a machine as text (`None`: Krater has none now,
+    so the form doesn't offer it) and the most machines. Never which GPUs there are: any member can open the form."""
+    rate = pricing.partner_machine_rate_microusd(session)
+    return {
+        "key": PARTNER,
+        "price": None if rate is None else _dollars_text(rate),
+        "most_machines": pricing.MAX_MACHINES,
+    }
+
+
 def default_estimator_values(settings: Settings, prefix: str = "estimator") -> dict[str, str]:
     """Blank field values for one estimator on a fresh form -- no GPU/hours chosen yet, interruptible basis (what
     Krater Compute rents by default), the configured default safety margin, Krater's own hourly price."""
@@ -81,6 +96,8 @@ def default_estimator_values(settings: Settings, prefix: str = "estimator") -> d
     values[f"{prefix}_basis"] = pricing.BASIS_SPOT
     values[f"{prefix}_margin_percent"] = str(settings.budget_estimate_default_margin_percent)
     values[f"{prefix}_gpu_count"] = "1"
+    values[f"{prefix}_where"] = RENTED
+    values[f"{prefix}_machines"] = "1"
     return values
 
 
@@ -93,6 +110,9 @@ def values_from_estimate(estimate: dict | None, settings: Settings, prefix: str)
     name, count = estimate["accelerator_name"], int(estimate["accelerator_count"])
     from_member = estimate.get("rate_source") == pricing.SOURCE_MEMBER
     instances = 1
+    if estimate.get("provider") == PARTNER:
+        values[f"{prefix}_where"] = PARTNER
+        values[f"{prefix}_machines"] = str(estimate.get("machines") or 1)
     if estimate.get("cpu_cores"):
         values[f"{prefix}_gpu"] = CPU_ONLY
         values[f"{prefix}_cpu_cores"] = str(estimate["cpu_cores"])
@@ -100,7 +120,7 @@ def values_from_estimate(estimate: dict | None, settings: Settings, prefix: str)
         values[f"{prefix}_cpu_instances"] = str(instances)
         if estimate.get("memory_gb"):
             values[f"{prefix}_cpu_memory_gb"] = f"{float(estimate['memory_gb']):g}"
-    elif from_member and estimate.get("market_rate_cents") is None:
+    elif (from_member and estimate.get("market_rate_cents") is None) or estimate.get("other_gpu"):
         values[f"{prefix}_gpu"] = OTHER_GPU
         values[f"{prefix}_gpu_other"] = name
         values[f"{prefix}_gpu_count"] = str(count)
@@ -185,6 +205,8 @@ def parse_and_estimate(
     estimator_cpu_cores: str = "",
     estimator_cpu_memory_gb: str = "",
     estimator_cpu_instances: str = "",
+    estimator_where: str = "",
+    estimator_machines: str = "",
 ) -> pricing.BudgetEstimate:
     """Validate the raw posted strings and compute the estimate.
 
@@ -194,13 +216,26 @@ def parse_and_estimate(
     `estimator_cpu_cores` cores and `estimator_cpu_memory_gb` GB of RAM each, at Krater's price per core-hour;
     `estimator_rate` is then one instance's price per hour, in place of Krater's CPU price.
 
+    `estimator_where` is `PARTNER` for partner compute: `estimator_machines` machines at once, each at Krater's one
+    price for an hour of a machine. The rental and the team's own price don't count there.
+
     Raises `ValidationFailed` (field name -> message, keyed the same as the form's `name=` attributes)
     for anything wrong -- an empty/unparseable field, an unknown GPU key, or a GPU Krater currently has
     no pricing for -- so callers can always show it as a field error next to the widget rather than a
     generic 500.
     """
     errors: dict[str, str] = {}
-    rate_override_microusd = None
+    rate_override_microusd = partner_machines = None
+    if estimator_where == PARTNER:
+        estimator_rate, estimator_basis = "", pricing.BASIS_SPOT
+        try:
+            partner_machines = int(estimator_machines or "1")
+        except ValueError:
+            errors["estimator_machines"] = "Enter a whole number of machines."
+        if estimator_gpu == CPU_ONLY:  # said alone: the form shows no errors of fields that are still empty
+            raise ValidationFailed({"estimator_gpu": pricing.PARTNER_HAS_NO_CPU_ONLY})
+    elif estimator_where not in ("", RENTED):
+        errors["estimator_where"] = "Choose where it runs."
     if estimator_rate.strip():
         try:
             rate_override_microusd = parse_hourly_rate(estimator_rate)
@@ -240,7 +275,7 @@ def parse_and_estimate(
         except ValueError:
             errors["estimator_gpu_count"] = "Between 1 and 16 cards."
             accelerator_count = 1
-        if not estimator_rate.strip():
+        if not estimator_rate.strip() and estimator_where != PARTNER:
             errors["estimator_rate"] = "Give this card's price per hour."
     else:
         parsed = pricing.parse_gpu_key(estimator_gpu)
@@ -278,6 +313,8 @@ def parse_and_estimate(
         cpu_cores=cpu_cores,
         cpu_memory_gb=cpu_memory_gb,
         cpu_instances=cpu_instances,
+        partner_machines=partner_machines,
+        other_gpu=estimator_gpu == OTHER_GPU,
     )
 
 
@@ -311,6 +348,16 @@ def summary_text_from_dict(data: dict) -> str:
             f"CPU only, {shape} × {float(data['hours']):g}h at {rate} ({basis_label}) "
             f"+ {data['margin_percent']}% margin = {format_cents(data['total_cents'])} ({source})"
         )
+    if data.get("provider") == PARTNER:
+        machines = int(data.get("machines") or 1)
+        shape = pricing.machines_text(machines, data["accelerator_count"], data["accelerator_name"])
+        rate = f"{_rate_text(data)}/hr"
+        if machines > 1:
+            rate += f" each, {_dollars_text(_rate_microusd(data) * machines)}/hr in all"
+        return (
+            f"Partner compute, {shape} × {float(data['hours']):g}h at {rate} + {data['margin_percent']}% margin = "
+            f"{format_cents(data['total_cents'])} (one price for a machine, whatever its GPUs; data and disk included)"
+        )
     if data.get("rate_source") == pricing.SOURCE_MEMBER:
         market = data.get("market_rate_cents")
         source = "the team's own hourly price" + (
@@ -336,6 +383,9 @@ __all__ = [
     "FIELDS",
     "cpu_core_price_text",
     "OTHER_GPU",
+    "PARTNER",
+    "RENTED",
+    "partner_option",
     "default_estimator_values",
     "gpu_options",
     "is_blank",

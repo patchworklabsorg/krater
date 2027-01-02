@@ -19,9 +19,10 @@ from datetime import UTC, datetime, timedelta
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from krater.config import get_settings
 from krater.models import GpuPrice, GpuPriceSample
 from krater.pricing.catalog import FakeCatalog, GpuOffer, LiveCatalog
-from krater.services import compute_settings
+from krater.services import compute_settings, provider_settings
 from krater.services.errors import ValidationFailed
 
 #: `estimate_cost`'s `basis` values: which of a `GpuPrice` row's rates to price the estimate at.
@@ -36,6 +37,13 @@ SOURCE_SAMPLES = "krater_samples"
 SOURCE_MEMBER = "member"
 # A CPU-only machine at the admins' price per core-hour (`/admin/compute`, `cpu_core_hour_microusd`).
 SOURCE_CPU_PRICE = "krater_cpu_price"
+# Partner compute's one price for an hour of a machine, whatever its GPUs (`provider_settings.machine_rate`).
+SOURCE_MACHINE_PRICE = "krater_machine_price"
+#: `BudgetEstimate.provider` of an estimate for partner compute.
+PARTNER = "partner"
+#: The most machines at once that an estimate for partner compute can ask for.
+MAX_MACHINES = provider_settings.CLUSTER_MOST
+PARTNER_HAS_NO_CPU_ONLY = "Partner compute has no CPU-only machines: choose a GPU, or a rented machine."
 #: `BudgetEstimate.accelerator_name` for a CPU-only machine (`cpu_cores` set), priced per core-hour.
 CPU_ONLY_NAME = "CPU only"
 #: The most cores a CPU-only estimate can ask for, per instance: Vast's biggest hosts list 512.
@@ -241,6 +249,13 @@ class BudgetEstimate:
     cpu_cores: int | None = None
     cpu_memory_gb: float | None = None
     cpu_instances: int | None = None
+    # Partner compute (`PARTNER`; `None`: a rented machine): `machines` machines at once, for one job over all of them
+    # or for several jobs, with `accelerator_count` GPUs each. The rate is one machine's, whatever its GPUs.
+    provider: str | None = None
+    machines: int | None = None
+    # The team typed the card's name, as Krater's price list doesn't have it. Kept for partner compute only: elsewhere
+    # the team's own price says so.
+    other_gpu: bool = False
 
     def as_dict(self) -> dict:
         data = {
@@ -264,6 +279,8 @@ class BudgetEstimate:
             data["instances"] = self.cpu_instances or 1
             if self.cpu_memory_gb is not None:
                 data["memory_gb"] = self.cpu_memory_gb
+        if self.provider is not None:
+            data |= {"provider": self.provider, "machines": self.machines or 1, "other_gpu": self.other_gpu}
         return data
 
 
@@ -277,6 +294,13 @@ def cpu_shape_text(cores, memory_gb=None, instances=None) -> str:
     if instances == 1:
         return shape
     return f"{instances:,} instances of {shape} each"
+
+
+def machines_text(machines, count, name) -> str:
+    """Whole machines in words: `"1 machine with 2× RTX 3090"`, `"8 machines with 2× RTX 3090 each"`."""
+    gpus = f"{count or 1}× {name or '?'}"
+    machines = int(machines or 1)
+    return f"1 machine with {gpus}" if machines == 1 else f"{machines:,} machines with {gpus} each"
 
 
 def _normalized(name: str) -> str:
@@ -370,6 +394,14 @@ def cpu_core_rate_microusd(session: Session) -> int:
     return compute_settings.org_limits(session).cpu_core_hour_microusd or DEFAULT_CPU_CORE_HOUR_MICROUSD
 
 
+def partner_machine_rate_microusd(session: Session) -> int | None:
+    """What an hour of one partner machine counts against a budget, in micro-dollars; `None` while Krater has no partner
+    compute."""
+    if PARTNER not in get_settings().compute_provider_names:
+        return None
+    return provider_settings.machine_rate(session, PARTNER)
+
+
 def on_demand_rate(session: Session, *, accelerator_name: str, now: datetime) -> tuple[int, str] | None:
     """What renting one `accelerator_name` costs per hour, on demand: `(rate_cents, source)` from Krater's own Vast
     samples (`SOURCE_SAMPLES`), else the catalog (`SOURCE_CATALOG`); `None` when Krater has no price for it. What
@@ -390,6 +422,8 @@ def estimate_cost(
     cpu_cores: int | None = None,
     cpu_memory_gb: float | None = None,
     cpu_instances: int = 1,
+    partner_machines: int | None = None,
+    other_gpu: bool = False,
     now: datetime | None = None,
 ) -> BudgetEstimate:
     """Recompute a budget estimate from Krater's own Vast samples, or else its current `GpuPrice` (catalog) row.
@@ -407,6 +441,10 @@ def estimate_cost(
     the admins' price per core-hour (`SOURCE_CPU_PRICE`), whatever the basis. RAM isn't priced. With no price set,
     it needs `rate_override_microusd`, then the price of one instance per hour.
 
+    `partner_machines` makes it partner compute: that many machines at once, at Krater's fixed price for an hour of a
+    machine (`SOURCE_MACHINE_PRICE`), whichever GPU it has and however many of them a job uses. The card is then only
+    what the team asks for, so it needs no price (`other_gpu`: the team typed its name). It is always interruptible.
+
     Raises `ValidationFailed` (field name -> message, matching every other form-validating service
     call) for bad input or an accelerator/basis Krater has no current pricing for -- callers show these
     as field errors next to the estimator's own inputs, distinct from the budget field itself.
@@ -422,6 +460,16 @@ def estimate_cost(
             errors["estimator_cpu_instances"] = f"Between 1 and {MAX_CPU_INSTANCES:,} instances."
         if cpu_memory_gb is not None and not 0 < cpu_memory_gb <= MAX_CPU_MEMORY_GB:
             errors["estimator_cpu_memory_gb"] = f"Up to {MAX_CPU_MEMORY_GB:,} GB."
+    machine_rate_microusd = None
+    if partner_machines is not None:
+        basis, rate_override_microusd = BASIS_SPOT, None
+        machine_rate_microusd = partner_machine_rate_microusd(session)
+        if machine_rate_microusd is None:
+            errors["estimator_where"] = "Krater has no partner compute right now. Choose a rented machine."
+        if not 1 <= partner_machines <= MAX_MACHINES:
+            errors["estimator_machines"] = f"Between 1 and {MAX_MACHINES} machines."
+        if cpu_cores is not None:
+            errors["estimator_gpu"] = PARTNER_HAS_NO_CPU_ONLY
     if not accelerator_name or accelerator_count <= 0:
         errors["estimator_gpu"] = "Choose a GPU type."
     if hours <= 0:
@@ -436,6 +484,26 @@ def estimate_cost(
         raise ValidationFailed(errors)
 
     now = now or datetime.now(UTC)
+    if machine_rate_microusd is not None:
+        subtotal_cents = round(machine_rate_microusd * partner_machines * hours / 10_000)
+        margin_cents = round(subtotal_cents * margin_percent / 100)
+        return BudgetEstimate(
+            accelerator_name=accelerator_name,
+            accelerator_count=accelerator_count,
+            hours=hours,
+            basis=basis,
+            margin_percent=margin_percent,
+            rate_cents=round(machine_rate_microusd / 10_000),
+            subtotal_cents=subtotal_cents,
+            margin_cents=margin_cents,
+            total_cents=subtotal_cents + margin_cents,
+            refreshed_at=now,
+            rate_source=SOURCE_MACHINE_PRICE,
+            rate_microusd=machine_rate_microusd,
+            provider=PARTNER,
+            machines=partner_machines,
+            other_gpu=other_gpu,
+        )
     if cpu_cores is not None:
         market = _MarketRate(core_rate_microusd * cpu_cores * cpu_instances, now, SOURCE_CPU_PRICE, basis, False)
     else:
@@ -500,6 +568,12 @@ __all__ = [
     "MAX_CPU_MEMORY_GB",
     "DEFAULT_CPU_CORE_HOUR_MICROUSD",
     "MAX_CPU_CORES",
+    "MAX_MACHINES",
+    "PARTNER_HAS_NO_CPU_ONLY",
+    "PARTNER",
+    "machines_text",
+    "partner_machine_rate_microusd",
+    "SOURCE_MACHINE_PRICE",
     "SOURCE_CPU_PRICE",
     "SOURCE_CATALOG",
     "SOURCE_MEMBER",

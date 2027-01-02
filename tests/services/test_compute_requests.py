@@ -414,3 +414,59 @@ def test_a_reason_too_long_to_post_is_refused(db_session: Session, admin: Actor,
         )
 
     assert set(caught.value.errors) == {"reason"}
+
+
+def _partner_estimate(machines: int = 8) -> dict:
+    return {**estimate(), "provider": "partner", "machines": machines, "accelerator_count": 2, "other_gpu": False}
+
+
+def test_an_admin_changes_how_many_partner_machines_and_the_packet_counts_them_all(
+    db_session: Session, weave, admin: Actor, reviewer: Actor, member: Actor
+) -> None:
+    project = approved_project(db_session, weave, reviewer, member, budget_estimate=_partner_estimate())
+    revision = project.approved_revision
+    assert compute_requests.ask_text(revision.poc_ask) == (
+        "8 machines with 2× RTX4090 each on partner compute for 10 hours"
+    )
+
+    _adjust(db_session, admin, project, poc=AskChange(machines=4))
+
+    assert revision.estimate_adjusted == {"machines": 4}
+    [row] = funder_packet.build(db_session, weave, admin, project_ids=[project.id]).rows
+    assert row.gpu.text == "4 machines with 2× RTX4090 each for 10 hours (80 GPU-hours), interruptible"
+
+
+def test_partner_machines_made_cpu_only_are_no_longer_partner_compute(
+    db_session: Session, admin: Actor, member: Actor
+) -> None:
+    project = draft_project(db_session, member, budget_estimate=_partner_estimate())
+
+    _adjust(db_session, admin, project, poc=AskChange(accelerator_name="CPU only", cpu_cores=4))
+
+    assert compute_requests.ask_text(project.current_revision.poc_ask) == "CPU only, 4 cores for 10 hours"
+    assert not compute_requests.is_partner(project.current_revision.poc_ask)
+
+
+@pytest.mark.parametrize("machines", [0, 65])
+def test_a_bad_number_of_machines_is_refused(db_session: Session, admin: Actor, member: Actor, machines: int) -> None:
+    partner = draft_project(db_session, member, budget_estimate=_partner_estimate())
+    with pytest.raises(ValidationFailed) as refused:
+        _adjust(db_session, admin, partner, poc=AskChange(machines=machines))
+    assert set(refused.value.errors) == {"poc_machines"}
+
+
+def test_only_partner_compute_has_a_number_of_machines(db_session: Session, admin: Actor, member: Actor) -> None:
+    with pytest.raises(ValidationFailed) as refused:
+        _adjust(db_session, admin, draft_project(db_session, member), poc=AskChange(machines=2))
+    assert set(refused.value.errors) == {"poc_machines"}
+
+
+def test_a_team_that_changes_its_machines_replaces_the_admins_change(
+    db_session: Session, admin: Actor, member: Actor
+) -> None:
+    project = draft_project(db_session, member, budget_estimate=_partner_estimate())
+    _adjust(db_session, admin, project, poc=AskChange(hours=40.0))
+
+    projects.update_draft(db_session, member, project=project, budget_estimate=_partner_estimate(machines=2))
+
+    assert project.current_revision.estimate_adjusted is None

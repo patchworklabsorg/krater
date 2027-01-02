@@ -264,6 +264,8 @@ class ProviderInfo:
     #: no price to choose, no bid and no charge for data. This is the default; admins set it
     #: (`provider_settings.machine_rate`). `None`: each machine has its own price.
     machine_hour_microusd: int | None = None
+    #: It bills nothing for data into or out of a machine (Lambda). One with `machine_hour_microusd` doesn't either.
+    free_data: bool = False
     #: The longest max runtime a job may ask for: the default, which admins set (`provider_settings.max_runtime`).
     max_runtime_minutes: int = DEFAULT_MAX_RUNTIME_MINUTES
     #: Its machines can run a cluster job together (docs/compute/clusters.md): its client is a `ClusterProvider`. Off
@@ -281,6 +283,11 @@ class ProviderInfo:
     #: Jobs there can have a shell (`krater.compute.job_shell`), once an admin turns shells on for the provider. Its
     #: machines run the job in a sandbox, and the runner beside it.
     shells: bool = False
+
+    @property
+    def bills_data(self) -> bool:
+        """Whether a job there pays for its data, on top of the hours."""
+        return not self.free_data and self.machine_hour_microusd is None
 
     def title_for(self, session: Any, project: Any) -> str:
         """What members on `project` call this provider; `title` unless the provider names itself per project."""
@@ -452,6 +459,7 @@ register(
         cpu_only=True,
         funding="credits",
         bills_up_to_terminate=True,
+        free_data=True,
     )
 )
 
