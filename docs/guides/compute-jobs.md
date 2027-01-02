@@ -1797,7 +1797,7 @@ command = "bash worker.sh"
 ```
 
 **Models and large inputs.** Name them with [`--model`](#models) and [`--input`](#inputs), and don't download them in the
-command. The machines reach each other much faster than the internet, so Krater downloads each file once and the machines
+command. All jobs share one line to the internet, so Krater downloads each file once and the machines
 pass it on to each other. With a model, the command starts when all of them have it. A machine that replaces a lost one
 gets its files from the others.
 
