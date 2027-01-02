@@ -42,7 +42,8 @@ Members' side of all this: [Using Krater](using-krater.md) and [Running jobs and
   the **Review this proposal** form.
 
 Use the web form when you want to [approve for less or more](#approving-for-less-or-more) or with a
-[funding hold](#funding-holds): the Slack button always approves the full amount, with no hold.
+[funding hold](#funding-holds): the Slack button always approves the full amount, with no hold. **Admins: approve proposals
+on the web**, where the form also asks [where the project's jobs may run](#choosing-where-its-jobs-run). Slack can't ask that.
 
 ### What you're deciding
 
@@ -50,7 +51,7 @@ There are three kinds of review, each under the same approval policy:
 
 | Stage | What it asks for | Approval |
 | --- | --- | --- |
-| **Proposal** | The proof of concept's budget | Grants that budget (or less), and the project becomes approved |
+| **Proposal** | The proof of concept's budget | Grants that budget (or another amount), and the project becomes approved. An admin also [chooses where its jobs run](#choosing-where-its-jobs-run) |
 | **Amendment** | A new total budget for an approved project | Adds the difference (or cuts, if the new total is lower). Rejecting changes nothing |
 | **Completion** | The final write-up for the gallery | Completes the project: publishes it, reclaims unspent budget, destroys its machines |
 
@@ -127,6 +128,24 @@ cancel them. Such a job fails if it loses its machine.
 - **Approval doesn't wait for verification.** You can approve a project whose team isn't verified yet. Its budget is
   held until they are (see below).
 
+## Choosing where its jobs run
+
+**A new project can't run any job until an admin chooses where.** That's part of approving its proposal: an admin sees
+**Where may its jobs run?** on the **Approve** form, and under **Decide without waiting for reviewers**. Tick at least one place.
+With more than one, the team chooses for each job.
+
+- **You're a reviewer, not an admin:** approve as usual. Your approval counts, and the project waits for an admin to choose. So
+  does a project approved with Slack's button, also when an admin pressed it.
+- **An admin finds the waiting projects** on `/admin` under **Nowhere to run jobs**, with a link to the setting. The project's
+  page and the decision in Slack say it too.
+- **With several approvals**, an admin's choice is kept whoever approves last.
+- **To change it later**, use [the project's compute settings](#each-projects-providers). Approving an amendment
+  doesn't ask, and changes nothing about it.
+
+What the application asks for under **Where it runs** in its estimate is what the team would like. The places differ in
+price, in what traffic and disk cost, and in the software they run: [all of them compared](compute-jobs.md#where-your-jobs-run).
+For partner compute there is [more to set](#allow-partner-compute).
+
 ## Approving for less, or more
 
 A team may ask for more than you want to fund at first, or less than the work needs. On the web **Approve** form (or
@@ -178,7 +197,7 @@ Krater grants no budget and starts no compute until Weave has cleared **every** 
 Until then an approval's budget is **held**. The project reads *Approved · awaiting verification*, its page lists who
 it's waiting on and why, and each of them gets a Slack DM with a link to Weave's verification page. Krater checks
 every five minutes and releases the budget, credited to the approver, once everyone is cleared. `/admin` lists
-every held grant at the top.
+every held grant.
 
 This is a safety rule: **no admin can override it** in Krater. Verification is done in Weave. While a grant is held,
 nothing else may change the project's budget: no amendment, adjustment or reclaim.
@@ -190,6 +209,7 @@ nothing else may change the project's budget: no amendment, adjustment or reclai
 | Section | What it shows |
 | --- | --- |
 | Status counts | How many projects are in each status |
+| **Nowhere to run jobs** | Approved projects for which no admin has chosen [where their jobs run](#choosing-where-its-jobs-run). Only there when there are any |
 | **Budget held** | Every held grant: the amount, and who or what it's waiting on |
 | **Partner grants** | Every project a partner funds outside Krater's budget |
 | **All projects** | Search by title or the lead's Patchwork ID, filter by status; ceiling, spend and remaining for each |
@@ -335,22 +355,26 @@ Under **Providers**, each provider has its own stop switch and two settings, eac
   The organization's spending caps and the credit reserve still count the provider's own prices.
 - **Data transfer price cap.** Replaces the global cap for that provider; blank uses the global one.
 
-**Choose where each project's jobs run.** A project's own compute settings page has a **Providers** section: tick the ones its
-jobs may use. **Until you do, it is on "Every enabled provider"**, so the project can rent on Vast and everything else that is on.
-With more than one, members choose for each job. Jobs already queued
-or running keep theirs. "Every enabled provider" leaves out partner compute: see
-[Allow partner compute](#allow-partner-compute).
+### Each project's providers
 
-The page also shows Vast's daily search quota and any hourly spend check that didn't match Vast's charges.
+You choose where a project's jobs run [when you approve it](#choosing-where-its-jobs-run). To change that, or to choose for a
+project that has nowhere yet, open **Compute settings for this project** on its Admin card, and go to **Providers**. Jobs already
+queued or running keep theirs.
+
+Projects approved before this choice was part of the approval may still be on **Every enabled provider**: everything that is on, except partner
+compute. Choose **Only these** to limit one.
+
+`/admin/compute` also shows Vast's daily search quota and any hourly spend check that didn't match Vast's charges.
 
 ## Allow partner compute
 
 Each project needs an admin's yes for partner compute. What the team does is in
 [Running on partner compute](partner-compute.md).
 
-1. Open **Compute settings for this project** on the project's Admin card, and go to **Providers**. Choose **Only these**, tick
-   **Partner compute**, and tick **Vast.ai** or **Lambda** too only if the team should also be able to rent there. Give a reason.
-2. On the same page, set what the team asked for: **Machines at once** (4 by default; the machines of a job on several don't
+1. Tick **Partner compute** when you [approve the project](#choosing-where-its-jobs-run). Tick **Vast.ai** or **Lambda** too only if the
+   team should also be able to rent there. For a project that is approved already, open **Compute settings for this project** on its
+   Admin card, go to **Providers**, choose **Only these** and tick them there, with a reason.
+2. In the project's compute settings, set what the team asked for: **Machines at once** (4 by default; the machines of a job on several don't
    count) and the **Storage quota** (50 GB by default, for the checkpoints, outputs and inputs of all its jobs).
 3. [Review its definition file](#definition-files), and [have it built](#build-a-definition-file) once the project is approved and
    its team verified. Before that, the team can't queue a job there.

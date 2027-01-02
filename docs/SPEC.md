@@ -38,9 +38,10 @@ continue in a later box, browse and download. The organization's Vast key never 
 runs with compute off (`KRATER_COMPUTE_MODE=off`) until the paid checks in [compute/README.md](compute/README.md) pass.
 
 Each job runs on one provider (added Nov 26, 2026). Krater can have several enabled (`KRATER_COMPUTE_PROVIDERS`), and
-the member picks one per job from those the project may use: every enabled provider, unless an admin limited the
-project to some of them, and only those whose own checks the project passes. With one provider, nothing changes for
-members. A provider the project may not use is never shown to them (decided Dec 23, 2026), and the job form asks only
+the member picks one per job from those the project may use: the ones an admin chose for the project when its proposal was
+approved or later (see "Proposal & review workflow", step 4), and only those whose own checks the project passes. A project
+approved before that choice came in, and that never got one, may use every enabled provider, except one that needs an admin's yes for
+each project (partner compute). With one provider to choose from, the job form doesn't ask. A provider the project may not use is never shown to them (decided Dec 23, 2026), and the job form asks only
 for what the chosen provider can do. "Run again" on a job whose provider the project has lost asks where to run it, so a
 job never moves to another provider, and its price, by itself.
 
@@ -432,6 +433,14 @@ once a week (`krater.services.draft_reminders`, issue #126). It is **off** until
    the larger of the request and the largest amount a counting approval chose), so granting more never needs fewer
    approvals than asking for it would. Slack's Approve button grants the amount asked for, and its review message
    says so.
+   **Choosing where its jobs run** (decided Jan 1, 2027). A project has nowhere to run jobs until an admin chooses, and
+   that is part of approving its proposal. Both approve forms ask an admin, who ticks at least one of the enabled
+   providers; the choice is saved at once as the project's list, with an audit event, also while the policy waits for
+   more approvals. An approval by a reviewer who isn't an admin, or with Slack's button, counts as always and chooses
+   nothing: the project is approved with an empty list and runs nothing until an admin chooses in its compute settings.
+   Until then its page, the decision in Slack and `/admin` ("Nowhere to run jobs") say so, naming no provider, and its
+   budget stays committed in Quilt. Amendments and completions never change the list. Nothing is asked while compute
+   is off, or for a project a partner grant funds.
 5. **Reject.** A reason is required. The project moves to `changes_requested`, and the submitter edits and resubmits
    (step 2, same project, new revision).
 6. **Amend.** An `approved` project can have its scope or budget amended. This creates an `amendment` revision reviewed

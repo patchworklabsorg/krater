@@ -145,9 +145,11 @@ Azure (`AzureClient` against `FakeAzure`) and `FakeCloud`.
   the job form, in the API (`provider` in the submit body) or with `krater submit --provider`; with only one provider
   the project may use, the form shows no choice and the field may be left out. "Run again", `krater rerun` and job
   files carry it.
-- **Which providers a project may use** (`provider_settings.choices`): every enabled provider, narrowed by the
-  project's own list when an admin set one (`project_compute_settings.allowed_providers`, edited under **Providers**
-  on the project's compute settings page), and by each provider's own `gates(session, weave_client, project)`, which
+- **Which providers a project may use** (`provider_settings.choices`): the enabled ones on the project's own list
+  (`project_compute_settings.allowed_providers`), which an admin chooses with the approval of its proposal
+  (`choose_at_approval`) and changes under **Providers** on the project's compute settings page. An approval without a
+  choice leaves the list empty: nowhere (`start_without_choice`). No list at all (null) is a project approved before
+  that choice came in, which may use every enabled provider but the `opt_in` ones. The list is narrowed by each provider's own `gates(session, weave_client, project)`, which
   says why a project may not use it. Submit refuses a provider the project may not use with that reason. Members see
   only the ones it may use (`provider_settings.usable`): on the form, and in `GET /api/v1/projects/{id}/providers`,
   which gives each one's fixed price and longest max runtime.

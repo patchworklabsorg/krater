@@ -16,6 +16,9 @@ A provider without a row has the defaults. Every change needs an admin and a rea
 
 Which providers a project's jobs may use (`allowed_for`, `choices`, `resolve`): every enabled provider whose gates the
 project passes, narrowed by the project's own list when an admin set one (`ProjectComputeSettings.allowed_providers`).
+Approving a proposal gives the project a list: what an admin chose with the approval (`choose_at_approval`), or else an
+empty one (`start_without_choice`), so it runs nothing until an admin chooses. A project approved before that rule
+(Jan 1, 2027) keeps having none.
 """
 
 from __future__ import annotations
@@ -25,15 +28,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
+import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from krater import providers
 from krater.compute import relays
 from krater.config import Settings, get_settings
-from krater.models import ComputeProviderSettings, Project, ProjectComputeSettings
+from krater.models import ComputeProviderSettings, OspoolGrant, Project, ProjectComputeSettings, ProjectStatus
 from krater.models.compute_settings import MULTIPLIER_MAX_BP, MULTIPLIER_MIN_BP, MULTIPLIER_ONE_BP
 from krater.providers.pricing import multiply_microusd
-from krater.services import audit, quilt_events
+from krater.services import audit, grants, quilt_events
 from krater.services.actor import Actor
 from krater.services.compute_halt import STOP_EMERGENCY, STOP_MODES, STOP_REGULAR
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
@@ -469,6 +473,82 @@ def set_allowed(session: Session, actor: Actor, project: Project, names: list[st
     quilt_events.sync_project(session, project)
 
 
+#: The reason on the audit event of a choice made with an approval, which has no reason of its own.
+CHOSEN_AT_APPROVAL = "Chosen with the approval."
+
+
+def offered_at_approval(session: Session, project: Project, *, settings: Settings | None = None) -> list[str]:
+    """The providers to offer an admin who approves `project`'s proposal, by name: the enabled ones, and any that is
+    already on its list. Empty when there is nothing to choose: compute is off, or a partner grant funds the project."""
+    enabled = [info.name for info in providers.enabled(settings or get_settings())]
+    if not enabled or grants.partner_funded(session, project):
+        return []
+    return enabled + [name for name in allowed_for(session, project) or [] if name not in enabled]
+
+
+def check_choice(actor: Actor, names: list[str] | None) -> None:
+    """Refuse a choice made with an approval that can't stand, before anything is written. `None` is no choice."""
+    if names is None:
+        return
+    if not actor.is_admin:
+        raise NotAllowed("Only an admin may choose where a project's jobs run.")
+    if not names:
+        raise ValidationFailed({"compute_providers": "Choose at least one place where its jobs may run."})
+    if any(providers.info(name) is None for name in names):
+        raise ValidationFailed({"compute_providers": "Choose from the places in the list."})
+
+
+def choose_at_approval(session: Session, actor: Actor, project: Project, names: list[str] | None) -> None:
+    """Save an admin's choice made with an approval. At once, also while the approval policy waits for more approvals:
+    nothing runs before the project is approved."""
+    check_choice(actor, names)
+    if names is not None:
+        set_allowed(session, actor, project, names, reason=CHOSEN_AT_APPROVAL)
+
+
+def start_without_choice(session: Session, project: Project) -> None:
+    """Give a project whose proposal is being approved an empty list, unless an admin chose one: it has nowhere to run
+    jobs until an admin does. Not an admin's change, so no audit event. The caller holds the project's lock."""
+    row = session.get(ProjectComputeSettings, project.id, populate_existing=True)
+    if row is None:
+        row = ProjectComputeSettings(project_id=project.id)
+        session.add(row)
+    if row.allowed_providers is None:
+        row.allowed_providers = []
+    session.flush()
+
+
+def without_source(session: Session, *, settings: Settings | None = None) -> list[Project]:
+    """The approved projects that can't run a job until an admin chooses where, longest approved first. None while
+    compute is off."""
+    if not providers.enabled(settings or get_settings()):
+        return []
+    return list(
+        session.scalars(
+            sa.select(Project)
+            .join(ProjectComputeSettings, ProjectComputeSettings.project_id == Project.id)
+            .where(
+                Project.status == ProjectStatus.APPROVED,
+                Project.admin_test.is_(False),
+                ProjectComputeSettings.allowed_providers == [],
+                ~sa.exists().where(OspoolGrant.project_id == Project.id),
+            )
+            .order_by(Project.created_at, Project.id)
+        )
+    )
+
+
+def needs_source(session: Session, project: Project, *, settings: Settings | None = None) -> bool:
+    """Whether `project` is one of `without_source`."""
+    return (
+        project.status is ProjectStatus.APPROVED
+        and not project.admin_test
+        and allowed_for(session, project) == []
+        and bool(providers.enabled(settings or get_settings()))
+        and not grants.partner_funded(session, project)
+    )
+
+
 def allows(session: Session, project: Project, info: providers.ProviderInfo) -> bool:
     """Whether `project`'s list lets it use `info`. An `opt_in` provider needs the list to name it."""
     allowed = allowed_for(session, project)
@@ -573,6 +653,7 @@ __all__ = [
     "AUDIT_PAUSE",
     "AUDIT_RESUME",
     "AUDIT_UPDATE",
+    "CHOSEN_AT_APPROVAL",
     "Choice",
     "ProviderSettings",
     "allowed_for",

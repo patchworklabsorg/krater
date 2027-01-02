@@ -30,7 +30,7 @@ from krater.services.compute_jobs import JobSpec
 from krater.services.errors import InvalidState, NotAllowed, ValidationFailed
 from krater.services.quilt_events import BUDGET_COMMITTED
 from krater.weave import StubWeaveClient
-from tests.factories import new_project
+from tests.factories import any_provider, new_project
 from tests.services.conftest import add_to_team
 
 NOW = datetime(2026, 11, 7, 12, 0, tzinfo=UTC)
@@ -197,6 +197,7 @@ def test_an_admin_can_hold_a_funded_project_later_and_compute_stops_starting(
     monkeypatch.setattr(get_settings(), "compute_mode", "vast")
     project = _review(db_session, reviewer, _submitted(db_session, member), weave)
     assert budget.ceiling_cents(db_session, project) == 10_000
+    any_provider(db_session, project)
 
     funding_holds.set_hold(
         db_session, admin, project=project, hold=THIRD_PARTY, reason="OSPool review.", weave_client=weave, now=NOW

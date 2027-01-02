@@ -340,12 +340,13 @@ def sync_project(session: Session, project: Project) -> None:
 def needs_no_cash(session: Session, project: Project) -> bool:
     """Whether `project`'s budget can't become cash spend: an admin limits its jobs to providers that Patchwork pays no
     cash for (`ProjectComputeSettings.allowed_providers`, `providers.not_cash`), and none of its earlier jobs or
-    machines is left on a cash provider. Jobs queued before the change keep their provider."""
+    machines is left on a cash provider. Jobs queued before the change keep their provider. An empty list is no choice
+    yet, and the admin may choose a cash provider, so the money stays set aside."""
     allowed = session.scalar(
         sa.select(ProjectComputeSettings.allowed_providers).where(ProjectComputeSettings.project_id == project.id)
     )
     not_cash = providers.not_cash()
-    if allowed is None or not set(allowed) <= set(not_cash):
+    if not allowed or not set(allowed) <= set(not_cash):
         return False
     cash_job = sa.exists().where(
         ComputeJob.project_id == project.id,

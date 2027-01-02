@@ -16,6 +16,25 @@
   </div>
 {% endmacro %}
 
+{% macro compute_choice_field(form) %}
+  {% set ticked = posted.compute_providers if error_form == form and posted.compute_providers is defined else compute_chosen %}
+  <div class="field">
+    <input type="hidden" name="compute_choice" value="yes">
+    <fieldset class="choice-list choice-list--stacked">
+      <legend class="field-label">Where may its jobs run?</legend>
+      {% for info in compute_offered %}
+        <label class="choice">
+          <input type="checkbox" name="compute_provider" value="{{ info.name }}"{% if info.name in ticked %} checked{% endif %}>
+          {{ info.title }}
+        </label>
+      {% endfor %}
+    </fieldset>
+    <p class="field-hint">Tick at least one. With more than one, the team chooses for each job. You can change this later in
+      the project's compute settings.</p>
+    {% if error_form == form and errors.compute_providers %}<p class="field-error">{{ errors.compute_providers }}</p>{% endif %}
+  </div>
+{% endmacro %}
+
 {% macro grant_amount_field(field_id, form, with_reason) %}
   {% set amendment = summary.current_revision.kind.value == "amendment" %}
   {% if ospool_grant %}
@@ -165,6 +184,14 @@
       member has passed ID verification in Weave.{% endif %}
     Krater couldn't reach Weave to check that the team is verified. Krater checks again before it adds any budget or
     starts any compute.</p>
+{% endif %}
+
+{% if needs_source %}
+  <div class="guardian-banner" role="status">
+    <p><strong>This project can't run jobs until a Krater admin chooses where.</strong>
+      {% if is_admin %}<a href="/admin/compute/projects/{{ project.id }}#providers">Choose where its jobs run</a>.
+      {% elif is_team %}You don't have to do anything for that. If it takes long, ask in the project's Slack channel.{% endif %}</p>
+  </div>
 {% endif %}
 
 {% if show_residency %}
@@ -548,6 +575,8 @@
   <form method="post" action="/projects/{{ project.id }}/review" class="form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="decision" value="approve">
+    {% if compute_offered and is_admin %}{{ compute_choice_field("review_approve") }}
+    {% elif compute_offered %}<p class="field-hint">An admin chooses where its jobs run, now or after your approval.</p>{% endif %}
     {% if can_grant_less or can_hold_funding %}
       {% if can_grant_less and ospool_grant %}{{ grant_amount_field("review-budget", "review_approve", true) }}{% endif %}
       <details class="estimator__more"{% if error_form == "review_approve" %} open{% endif %}>
@@ -760,6 +789,7 @@
     <form method="post" action="/projects/{{ project.id }}/admin-decide" class="form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       {{ macros.reason_field("admin-decide-reason", error_form == "admin_decide", posted, errors) }}
+      {% if compute_offered %}{{ compute_choice_field("admin_decide") }}{% endif %}
       {% if can_grant_less %}{{ grant_amount_field("admin-decide-budget", "admin_decide", false) }}{% endif %}
       {% if can_hold_funding %}{{ funding_hold_field("admin-decide-funding-hold", "admin_decide") }}{% endif %}
       <div class="action-row">

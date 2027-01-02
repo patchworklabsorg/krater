@@ -15,7 +15,7 @@ from krater.models import ReviewDecision
 from krater.services import projects
 from krater.services.actor import Actor
 from krater.vast import FakeVast, VastClient
-from tests.factories import new_project
+from tests.factories import any_provider, new_project
 from tests.services.conftest import admin, make_actor, make_user, member, weave  # noqa: F401
 
 #: The current test's stub Weave, for module helpers that take no fixtures (`_submit`, `_pass` in
@@ -86,4 +86,5 @@ def _approved(db_session: Session, member: Actor, admin: Actor, weave, title: st
         weave_client=weave,
     )
     db_session.refresh(project)
+    any_provider(db_session, project)
     return project

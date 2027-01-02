@@ -40,7 +40,7 @@ You can withdraw a project at any point before it's completed.
 | **Draft** | Only your team sees it. Save as often as you like; nothing is checked until you submit |
 | **Pending review** | Reviewers are looking at it. Discuss it in the project's Slack channel |
 | **Changes requested** | A reviewer rejected it with a reason. Edit the draft and submit again |
-| **Approved** | You have a budget and can run compute (once your team is verified) |
+| **Approved** | You have a budget and can run compute, once your team is verified and an admin has chosen where your jobs run |
 | **Approved · awaiting verification** | Approved, but the budget waits until every team member is verified in Weave |
 | **Approved · awaiting funding** or **· awaiting 3rd party review** | Approved, but Patchwork can't fund it yet. An admin releases it |
 | **Approved · Partner grant** | A partner funds your compute outside Krater's budget. Krater only shows what you used |
