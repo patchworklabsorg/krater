@@ -76,6 +76,32 @@ neither. So a copied token never gives one site's machines and jobs to another.
 - **`shells`** (optional, `false`): whether the partner agreed that members open a [shell](shell.md) in their own jobs on
   its machines. It is never one with root or `sudo`.
 
+### A busy source from a file
+
+`krater.partner.busy_file:busy` reads the busy times that something outside Krater writes, for example a timer that reads
+the partner's own calendar. Krater then needs no login for that calendar, and it still knows the busy times when it
+restarts while the calendar is down. Set `KRATER_PARTNER_BUSY_DIR` to a folder that both the portal and the worker can
+read. The writer puts `<code>.json` there for each site, and replaces it in one step (write a new file, then rename it):
+
+```json
+{
+  "fetched_at": "2027-01-05T12:00:00+00:00",
+  "until": "2027-02-03T05:00:00+00:00",
+  "busy": [["2027-01-06T22:00:00+00:00", "2027-01-07T02:00:00+00:00"]]
+}
+```
+
+- **`busy`**: when the site is not free, with any extra time before and after an event already added.
+- **`until`**: the end of the period that the writer looked at. After it, the site counts as busy.
+- **`fetched_at`**: when the writer read the calendar. 24 hours later the file is too old, and the site counts as busy.
+  Krater knows that time in advance, so running jobs save first.
+
+Each time needs a UTC offset. If the file is missing or any part of it is wrong, the source fails, as described above:
+Krater uses its last answer for up to an hour, and then starts nothing new there. If it restarts, it has no last answer,
+and jobs that already run carry on through busy times. So check the file before each restart, and have the writer leave the last good file in place when it
+can't read the calendar.
+Mount the folder in a container, not the file: a mounted file stays the old one after a rename.
+
 ## Several partners
 
 Every site has its own token, time zone, windows, blackouts and busy source, and its own machines. One site's token
