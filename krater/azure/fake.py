@@ -352,7 +352,11 @@ class FakeAzure:
         if not tail:
             return _forbidden(method, path)  # nor on the group itself
         if tail == ["resources"] and method == "GET":
-            return self._page(self._resources(), query, f"/resourceGroups/{self.resource_group}/resources")
+            return self._page(
+                self._resources(expanded="provisioningstate" in query.get("$expand", "").lower()),
+                query,
+                f"/resourceGroups/{self.resource_group}/resources",
+            )
         if tail[:3] == ["providers", "microsoft.resources", "deployments"]:
             if len(tail) == 3 and method == "GET":
                 records = [self._deployment_json(m) for m in self.machines.values() if m.record]
@@ -381,20 +385,24 @@ class FakeAzure:
             f"/providers/{PART_TYPES[part]}/{Names(machine.name).part(part)}"
         )  # ARM may upper-case the group in ids
 
-    def _resources(self) -> list[dict[str, Any]]:
+    def _resources(self, *, expanded: bool = False) -> list[dict[str, Any]]:
+        """The group's resources, as `GET .../resources` lists them; with `$expand=provisioningState`, each says
+        whether Azure is deleting it."""
         found = []
         for machine in self.machines.values():
             names = (["vm"] if machine.vm is not None else []) + list(machine.parts)
             for part in names:
-                found.append(
-                    {
-                        "id": self._id(machine, part),
-                        "name": Names(machine.name).part(part),
-                        "type": PART_TYPES[part],
-                        "location": machine.location,
-                        "tags": {} if part == "disk" else {LABEL_TAG: machine.name},
-                    }
-                )
+                resource = {
+                    "id": self._id(machine, part),
+                    "name": Names(machine.name).part(part),
+                    "type": PART_TYPES[part],
+                    "location": machine.location,
+                    "tags": {} if part == "disk" else {LABEL_TAG: machine.name},
+                }
+                if expanded:
+                    deleting = machine.vm_delete is not None if part == "vm" else machine.parts[part].deleting
+                    resource["provisioningState"] = "Deleting" if deleting else "Succeeded"
+                found.append(resource)
         return found
 
     def _delete_part(self, machine: _Machine | None, part: str) -> httpx.Response:

@@ -872,3 +872,21 @@ def test_the_clean_up_never_deletes_a_machine_whose_record_is_there(fake: FakeAz
 
     assert fake.vm(instance_id) is not None and "vm" in _left(fake, instance_id)
     assert _arm(fake, "DELETE") == []
+
+
+def test_a_vm_azure_is_still_deleting_is_left_to_finish(fake: FakeAzure, client: AzureClient, caplog) -> None:
+    # On real Azure, the listing right after a destroy still sees the VM, in "Deleting".
+    instance_id = _running(fake, client)
+    assert client.destroy_instance(instance_id) is True
+    before = len(_arm(fake, "DELETE"))
+
+    with caplog.at_level(logging.WARNING, logger="krater.azure.client"):
+        client.list_instances()
+
+    assert len(_arm(fake, "DELETE")) == before  # not deleted again
+    assert "whose machine was destroyed" not in caplog.text  # and no alarm about a VM left behind
+    fake.settle()
+    for _ in range(3):
+        client.list_instances()
+        fake.settle()
+    assert fake.left() == []
