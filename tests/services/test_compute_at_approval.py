@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -11,6 +13,7 @@ from krater.models import (
     ApprovalPolicy,
     ApprovalStage,
     AuditEvent,
+    OspoolGrant,
     Project,
     ProjectStatus,
     QuiltOutbox,
@@ -179,6 +182,39 @@ def test_an_amendment_of_an_older_project_changes_nothing(db_session, member, re
 
     assert provider_settings.allowed_for(db_session, project) is None
     assert _usable(db_session, weave, project) == ["vast", "lambda"]
+
+
+def test_a_project_that_a_partner_grant_funds_needs_no_choice(db_session, member, reviewer, admin, weave) -> None:
+    project = approve(db_session, reviewer, submitted_project(db_session, member), weave)
+    assert provider_settings.needs_source(db_session, project)
+    db_session.add(
+        OspoolGrant(
+            project_id=project.id,
+            ospool_project_name="Patchwork_Rover",
+            counted_from=date(2027, 1, 1),
+            gpu_name="RTX 3090",
+            actor_id=admin.user.id,
+            reason="Their grant.",
+        )
+    )
+    db_session.flush()
+
+    assert not provider_settings.needs_source(db_session, project)
+    assert provider_settings.without_source(db_session) == []
+    assert provider_settings.offered_at_approval(db_session, project) == []
+
+
+def test_the_review_message_says_where_to_choose_for_a_proposal_only(db_session, member, reviewer, weave) -> None:
+    def note() -> str:
+        blocks, _ = slack_notify._review_message(project, project.current_revision)
+        return str(blocks)
+
+    project = submitted_project(db_session, member)
+    assert "An admin chooses where its jobs run there too" in note()
+    approve(db_session, reviewer, project, weave)
+    projects.start_amendment(db_session, member, project=project)
+    assert "grants the amount asked for" in note()
+    assert "where its jobs run" not in note()
 
 
 def test_nothing_is_asked_while_compute_is_off(db_session, member, reviewer, weave, monkeypatch) -> None:

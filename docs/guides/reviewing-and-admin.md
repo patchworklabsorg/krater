@@ -355,6 +355,8 @@ Under **Providers**, each provider has its own stop switch and two settings, eac
   The organization's spending caps and the credit reserve still count the provider's own prices.
 - **Data transfer price cap.** Replaces the global cap for that provider; blank uses the global one.
 
+`/admin/compute` also shows Vast's daily search quota and any hourly spend check that didn't match Vast's charges.
+
 ### Each project's providers
 
 You choose where a project's jobs run [when you approve it](#choosing-where-its-jobs-run). To change that, or to choose for a
@@ -363,8 +365,6 @@ queued or running keep theirs.
 
 Projects approved before this choice was part of the approval may still be on **Every enabled provider**: everything that is on, except partner
 compute. Choose **Only these** to limit one.
-
-`/admin/compute` also shows Vast's daily search quota and any hourly spend check that didn't match Vast's charges.
 
 ## Allow partner compute
 

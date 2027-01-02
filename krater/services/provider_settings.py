@@ -519,7 +519,7 @@ def start_without_choice(session: Session, project: Project) -> None:
 
 
 def without_source(session: Session, *, settings: Settings | None = None) -> list[Project]:
-    """The approved projects that can't run a job until an admin chooses where, longest approved first. None while
+    """The approved projects that can't run a job until an admin chooses where, oldest project first. None while
     compute is off."""
     if not providers.enabled(settings or get_settings()):
         return []

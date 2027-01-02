@@ -95,11 +95,11 @@ def approve(session: Session, reviewer: Actor, project: Project, weave) -> Proje
 
 
 def any_provider(session: Session, project: Project) -> None:
-    """Let `project` use every enabled provider but the opt-in ones, as a project approved before 2027 may: for tests
-    about something other than where its jobs run."""
+    """Let `project` use every enabled provider but the opt-in ones, as a project approved before an admin had to
+    choose: it has no settings of its own. For tests about something other than where its jobs run."""
     row = session.get(ProjectComputeSettings, project.id)
     if row is not None:
-        row.allowed_providers = None
+        session.delete(row)
         session.flush()
 
 
